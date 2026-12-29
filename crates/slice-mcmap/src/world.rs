@@ -20,7 +20,7 @@ use crate::surface::{self, Edits, Surface};
 use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCALE};
 
 /// Çizim değişince artır: eski önbellek geçersiz olur.
-const RENDER_VERSION: u64 = 2;
+const RENDER_VERSION: u64 = 3;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 const CHUNKS: i32 = draw::BLOCKS / 16;
