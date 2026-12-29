@@ -58,8 +58,10 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 - `/v1/servers/{server}/worlds/{world}/solid/{x}/{z}.bin`: 32×32 blok, biçimi `slice_proto::solid`. `/v1/servers/{server}/atlas.png`: parçaların dokusu. İkisi de `Bearer` ister. Orada bitmiş chunk yoksa 404.
 - Parçayı `slice-mcmap` örer (sentetik dünyada ortalama 23 ms, 240 KB). Aynı anda en çok üç parça örülür; karolarla sırası ayrıdır.
-- Örülenler bellekte tutulur: en çok 128 MB, arayüz kapanınca boşalır. Dünyanın herhangi bir bölge dosyası yeniden yazılınca hepsi eskimiş sayılır, yani oyuncu varken önbellek az işe yarar.
-- Yalnızca kuşbakışı görünüşü değiştiren kayıtlar `Event::Tiles` ile duyurulur. Yer altındaki ya da çatı altındaki değişiklik, parça yeniden istenince görünür.
+- Örülenler bellekte tutulur: en çok 128 MB, arayüz kapanınca boşalır. `Map::stamp` değişince parça eskimiş sayılır.
+- Yer altındaki ya da çatı altındaki değişiklik kuşbakışı karoyu değiştirmez. Bu yüzden her yenilemede, istenmiş parçalardan eskiyenler yeniden örülüp eskisiyle karşılaştırılır; farklıysa zoom 0 karosu `Event::Tiles` ile duyurulur. Bir seferde en çok 16 parça, son istenenler önce.
+- `/v1/servers/{server}/worlds/{world}/close/{x}/{z}.png`: 32×32 blokluk yakın karo, 512×512 PNG. Özgün dokular inmemişse 404. Zoom 0 karosu değişince içindeki 4×4 yakın karo da eskir.
+- `Ask::Places` ilk soruda bütün dünyayı okur, bağlantıdaki öteki istekleri bekletmez.
 
 ### Arazi üretimi
 

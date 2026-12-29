@@ -590,8 +590,12 @@ impl Service {
                 };
                 if was_open {
                     let maps = self.maps();
+                    let id = instance.id.clone();
                     let look = move || maps.refresh(&instance.id, &instance.folder);
-                    let _ = tokio::task::spawn_blocking(look).await;
+                    let more = tokio::task::spawn_blocking(look).await;
+                    if more.unwrap_or(false) {
+                        were_open.insert(id);
+                    }
                 }
             }
         }
@@ -683,8 +687,14 @@ impl Service {
                 radius,
             } => self.explore(&server, world, center, radius).await,
             Ask::StopExplore { server } => self.stop_explore(&server).await,
-            // Yapıları `slice-mcmap` okuyacak.
-            Ask::Places { .. } => Err("Bu özellik henüz hazır değil.".into()),
+            Ask::Places { server, world } => {
+                let folder = self.map_folder(&server).ok_or("Böyle bir sunucu yok.")?;
+                let maps = self.maps();
+                let read = move || maps.places(&server, &folder, world);
+                let places = tokio::task::spawn_blocking(read).await;
+                let places = places.map_err(|_| "Yapılar okunamadı.")?;
+                Ok(Reply::Places { places })
+            }
             Ask::Textures { server } => Ok(Reply::Textures {
                 textures: self.textures(&server)?,
             }),

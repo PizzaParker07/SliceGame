@@ -1051,6 +1051,8 @@ async fn the_map_opens_when_the_world_appears() {
     start(c, &id).await;
     let region = folder.join("world/dimensions/minecraft/overworld/region");
     let mut land = synth::Synth::new();
+    land.starts
+        .push(((1, 1), "minecraft:village_plains", [100, 200, 110, 210]));
     for (x, z) in (-32..32).flat_map(|x| (-32..32).map(move |z| (x, z))) {
         land.column(x, z, -64, 63, "minecraft:stone");
         land.set(x, 64, z, "minecraft:grass_block");
@@ -1092,9 +1094,44 @@ async fn the_map_opens_when_the_world_appears() {
     assert_eq!(piece().await, before);
     assert_eq!(get("overworld/solid/99/0.bin", TOKEN).await.status(), 404);
     assert_eq!(get("overworld/solid/0/0.png", TOKEN).await.status(), 404);
-    land.set(-10, 64, 10, "minecraft:stone");
+    let told = async |c: &mut Client| {
+        c.event(|e| match e {
+            Event::Tiles { tiles, .. } => {
+                let ours = |t: &&Tile| (t.zoom, t.x, t.z) == (0, -1, 0);
+                tiles.iter().find(ours).map(|_| tiles.len())
+            }
+            _ => None,
+        })
+        .await
+    };
+    c.events.clear();
+    for (x, z) in (-12..-7).flat_map(|x| (8..13).map(move |z| (x, z))) {
+        land.set(x, 70, z, "stone");
+    }
+    land.save(-1, 0);
     land.write(&region, synth::Format::New);
-    assert_ne!(piece().await, before);
+    told(c).await;
+    let roofed = piece().await;
+    assert_ne!(roofed, before);
+    // Çatının altındaki değişiklik kuşbakışı görünmez, yine de duyurulur.
+    c.events.clear();
+    land.set(-10, 65, 10, "gold_block");
+    land.save(-1, 0);
+    land.write(&region, synth::Format::New);
+    assert_eq!(told(c).await, 1, "yalnızca o karo");
+    assert_ne!(piece().await, roofed);
+
+    let ask = Ask::Places {
+        server: id.clone(),
+        world: World::Overworld,
+    };
+    let village = Place {
+        kind: "minecraft:village_plains".into(),
+        x: 105,
+        z: 205,
+    };
+    let places = vec![village];
+    assert_eq!(c.ask(ask).await, Ok(Reply::Places { places }));
 
     // Hazırlık sürerken silmek klasörü geride bırakmamalı.
     let stop = Ask::Stop { server: id.clone() };
@@ -3346,6 +3383,10 @@ async fn the_map_wears_the_textures() {
         "worlds/overworld/solid/0/0.bin",
         "atlas.png",
     ];
+    let near = client.get(format!("{base}/worlds/overworld/close/0/0.png"));
+    let near = near.header("authorization", format!("Bearer {TOKEN}"));
+    let status = async || near.try_clone().unwrap().send().await.unwrap().status();
+    assert_eq!(status().await, 404, "dokusuz yakın karo yok");
     let mut plain = Vec::new();
     for path in paths {
         plain.push(get(path).await);
@@ -3372,6 +3413,10 @@ async fn the_map_wears_the_textures() {
     let atlas = image::load_from_memory(&get("atlas.png").await).unwrap();
     let purple = image::Rgba([200, 0, 200, 255]);
     assert!(atlas.to_rgba8().pixels().any(|p| *p == purple));
+
+    assert_eq!(status().await, 200);
+    let bare = format!("{base}/worlds/overworld/close/0/0.png");
+    assert_eq!(client.get(bare).send().await.unwrap().status(), 401);
 
     // Servis yeniden açılınca da dokulu.
     let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
