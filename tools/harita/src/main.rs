@@ -457,7 +457,10 @@ fn main() {
         }
         let count = (m.r / 9.0) as usize;
         for _ in 0..count {
-            let (a, d) = (rnd(0.0, std::f32::consts::TAU), rnd(0.0, 1.0).sqrt() * 0.72 * m.r);
+            let (a, d) = (
+                rnd(0.0, std::f32::consts::TAU),
+                rnd(0.0, 1.0).sqrt() * 0.72 * m.r,
+            );
             let big = if rnd(0.0, 1.0) > 0.7 { 1.9 } else { 1.0 };
             let c = roofs[(rnd(0.0, 6.99)) as usize];
             let swap = if rnd(0.0, 1.0) > 0.5 { 1.571 } else { 0.0 };
