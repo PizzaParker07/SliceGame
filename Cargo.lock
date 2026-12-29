@@ -5408,6 +5408,7 @@ version = "0.0.1"
 dependencies = [
  "flate2",
  "png",
+ "serde_json",
  "slice-proto",
 ]
 

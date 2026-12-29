@@ -3,11 +3,14 @@
 
 use std::time::{Duration, Instant};
 
-use slice_mcmap::{Map, Piece, World};
+use std::sync::Arc;
+
+use slice_mcmap::{Atlas, Map, Piece, World};
 use slice_proto::solid::Vertex;
 
 const USAGE: &str = "Kullanım: parca <dünya klasörü> <çıktı.png> [--dunya overworld|nether|end]
-             [--merkez X Z] [--yaricap PARÇA] [--uzaklik BLOK] [--don DERECE] [--egim DERECE]";
+             [--merkez X Z] [--yaricap PARÇA] [--uzaklik BLOK] [--don DERECE] [--egim DERECE]
+             [--dokular KLASÖR]";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -22,6 +25,7 @@ fn main() -> Result<(), Failure> {
     let mut args = std::env::args().skip(1);
     let (world, target) = (args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?);
     let mut kind = World::Overworld;
+    let mut textures = None;
     let (mut centre, mut radius) = ([0i32, 0], 3);
     let (mut distance, mut turn, mut tilt) = (110.0f32, 35.0f32, 38.0f32);
     while let Some(option) = args.next() {
@@ -39,6 +43,7 @@ fn main() -> Result<(), Failure> {
             "--yaricap" => radius = value()?.parse::<i32>()?.clamp(0, 16),
             "--uzaklik" => distance = value()?.parse()?,
             "--don" => turn = value()?.parse()?,
+            "--dokular" => textures = Some(value()?),
             "--egim" => tilt = value()?.parse()?,
             _ => return Err(USAGE.into()),
         }
@@ -47,6 +52,12 @@ fn main() -> Result<(), Failure> {
     let cache = std::env::temp_dir().join(format!("slice-mcmap-parca-{}", std::process::id()));
     let map = Map::open(world, &cache)?;
     let _ = std::fs::remove_dir_all(&cache);
+    if let Some(folder) = textures {
+        let start = Instant::now();
+        let atlas = Atlas::from_folder(folder);
+        println!("atlas: {:?}, {:.0?}", atlas.size(), start.elapsed());
+        map.set_atlas(Arc::new(atlas));
+    }
     let mut pieces = Vec::new();
     let (mut times, mut sizes): (Vec<Duration>, Vec<usize>) = Default::default();
     let (px, pz) = (centre[0].div_euclid(32), centre[1].div_euclid(32));

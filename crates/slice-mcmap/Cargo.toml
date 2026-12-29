@@ -9,3 +9,5 @@ slice-proto.workspace = true
 # Saf Rust sıkıştırma; ikisi de zaten Cargo.lock'ta.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 png = "0.18"
+# Oyunun blok modelleri JSON.
+serde_json.workspace = true

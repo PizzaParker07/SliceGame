@@ -4,8 +4,11 @@
 //! birleşince doku gerilmeden sürer; çizenin bunu bilmesi gerekmez.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::assets::{Assets, Tile};
+use crate::biomes;
 use crate::blocks::{self, Layer, Props, Style, Texture, Tint};
 use crate::model::{self, Fluid, Model, Paint, Shape, Side, Spot, State};
 use crate::png_file;
@@ -47,52 +50,122 @@ const PATTERNS: [Pattern; 19] = [
     Rough, Smooth, Grass, Leaves, Planks, Bricks, LogTop, Bark, Crop, Lava, Ice, Flower, Tuft,
     Glow, Rail, Pad, Glass, Stained, Water,
 ];
-/// Atlasın bir satırındaki yuva.
-const PER_ROW: usize = 8;
-
-pub struct Atlas {
-    width: usize,
-    height: usize,
+/// Dokuların konduğu büyük resim. Yuvalar soldan sağa, yukarıdan aşağı dolar.
+pub struct Sheet {
+    per_row: usize,
+    count: usize,
     rgba: Vec<u8>,
-    models: RwLock<HashMap<String, Arc<Model>>>,
 }
 
-fn spot(pattern: Pattern) -> Spot {
-    let slot = pattern as usize;
-    [slot % PER_ROW * SLOT, slot / PER_ROW * SLOT].map(|v| v as u16)
+impl Sheet {
+    fn new(per_row: usize) -> Self {
+        Self {
+            per_row,
+            count: 0,
+            rgba: Vec::new(),
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.per_row * SLOT
+    }
+
+    /// Dokuyu ekler, yuvasını döndürür.
+    pub fn add(&mut self, tile: &Tile) -> usize {
+        let slot = self.count;
+        self.count += 1;
+        let width = self.width();
+        let rows = self.count.div_ceil(self.per_row) * SLOT;
+        self.rgba.resize(rows * width * 4, 0);
+        let [left, top] = self.spot(slot).map(usize::from);
+        for v in 0..SLOT {
+            let row: Vec<u8> = (0..SLOT)
+                .flat_map(|u| tile[v % PIXELS * PIXELS + u % PIXELS])
+                .collect();
+            let at = ((top + v) * width + left) * 4;
+            self.rgba[at..at + row.len()].copy_from_slice(&row);
+        }
+        slot
+    }
+
+    pub fn spot(&self, slot: usize) -> Spot {
+        [slot % self.per_row * SLOT, slot / self.per_row * SLOT].map(|v| v as u16)
+    }
+}
+
+pub struct Atlas {
+    sheet: Sheet,
+    /// Kendi desenlerimizin ilk yuvası.
+    patterns: usize,
+    /// Biyom başına çim, yaprak ve su rengi.
+    palette: Vec<[[u8; 3]; 3]>,
+    assets: Option<Assets>,
+    models: RwLock<HashMap<String, Arc<Model>>>,
 }
 
 impl Atlas {
     /// Oyunun dosyaları olmadan: kendi desenlerimiz ve 2B haritadaki renklerimiz.
     pub fn plain() -> Self {
-        let (width, height) = (PER_ROW * SLOT, PATTERNS.len().div_ceil(PER_ROW) * SLOT);
-        let mut rgba = vec![0; width * height * 4];
-        for pattern in PATTERNS {
-            let [left, top] = spot(pattern).map(usize::from);
-            for v in 0..SLOT {
-                for u in 0..SLOT {
-                    let at = ((top + v) * width + left + u) * 4;
-                    let (gray, alpha) = texel(pattern, u % PIXELS, v % PIXELS);
-                    rgba[at..at + 4].copy_from_slice(&[gray, gray, gray, alpha]);
-                }
-            }
-        }
+        let mut sheet = Sheet::new(8);
+        let patterns = add_patterns(&mut sheet);
         Self {
-            width,
-            height,
-            rgba,
+            sheet,
+            patterns,
+            palette: biomes::own(),
+            assets: None,
             models: RwLock::default(),
         }
     }
 
+    /// Oyunun çıkarılmış dosyalarından: `dir/assets/minecraft/{blockstates,models,textures}`.
+    /// Hiç doku yoksa [`Atlas::plain`] ile aynıdır; eksik ya da bozuk bloklar düz renge düşer.
+    /// Modeller gerektikçe okunur, klasör atlas kullanıldığı sürece kalmalıdır.
+    pub fn from_folder(dir: impl AsRef<Path>) -> Self {
+        let mut sheet = Sheet::new(32);
+        let Some(mut assets) = Assets::open(dir.as_ref(), &mut sheet) else {
+            return Self::plain();
+        };
+        let patterns = add_patterns(&mut sheet);
+        let palette = assets.palette().unwrap_or_else(biomes::own);
+        assets.bake_grass(&mut sheet, &palette);
+        Self {
+            sheet,
+            patterns,
+            palette,
+            assets: Some(assets),
+            models: RwLock::default(),
+        }
+    }
+
+    /// Özgün dokular mı, kendi desenlerimiz mi?
+    pub fn is_original(&self) -> bool {
+        self.assets.is_some()
+    }
+
     /// Bütün atlas, RGBA PNG.
     pub fn png(&self) -> Vec<u8> {
-        png_file::encode(&self.rgba, self.width).unwrap_or_default()
+        png_file::encode(&self.sheet.rgba, self.sheet.width()).unwrap_or_default()
     }
 
     /// Genişlik ve yükseklik, piksel.
     pub fn size(&self) -> (u32, u32) {
-        (self.width as u32, self.height as u32)
+        let width = self.sheet.width();
+        (width as u32, (self.sheet.rgba.len() / 4 / width) as u32)
+    }
+
+    pub(crate) fn biome(&self, index: u8) -> &[[u8; 3]; 3] {
+        let last = self.palette.len() - 1;
+        &self.palette[(index as usize).min(last)]
+    }
+
+    /// `Paint::Baked` için o biyomun dokusu.
+    pub(crate) fn baked(&self, first: u16, biome: u8) -> Spot {
+        let last = self.palette.len() - 1;
+        self.sheet.spot(first as usize + (biome as usize).min(last))
+    }
+
+    fn spot(&self, pattern: Pattern) -> Spot {
+        self.sheet.spot(self.patterns + pattern as usize)
     }
 
     pub(crate) fn model(&self, state: &State) -> Arc<Model> {
@@ -105,7 +178,7 @@ impl Atlas {
             return model.clone();
         }
         drop(models);
-        let model = Arc::new(plain_model(state));
+        let model = Arc::new(self.build(state));
         let mut models = self.models.write().unwrap_or_else(PoisonError::into_inner);
         if models.len() >= MAX_MODELS {
             models.clear();
@@ -113,19 +186,239 @@ impl Atlas {
         models.entry(key).or_insert(model).clone()
     }
 
+    fn build(&self, state: &State) -> Model {
+        let own = self.plain_model(state);
+        let Some(assets) = &self.assets else {
+            return own;
+        };
+        // Hava ve sıvının kendisi modelden gelmez.
+        let name = state
+            .name
+            .rsplit_once(':')
+            .map_or(state.name, |(_, name)| name);
+        if matches!(name, "water" | "lava" | "bubble_column") {
+            return own;
+        }
+        let Some(mut model) = assets.model(state, &self.sheet) else {
+            return own;
+        };
+        (model.fluid, model.level) = (own.fluid, own.level);
+        model.group = if !model.blocks_view() && (own.group == 2 || model.cube.is_some()) {
+            own.group.max(own_group(name))
+        } else {
+            0
+        };
+        if own.group == 2 {
+            model.group = 2;
+            model.covers = [false; 6];
+        }
+        model
+    }
+
     /// Sıvının yüzü; `Fluid::None` için anlamsızdır.
     pub(crate) fn fluid(&self, fluid: Fluid) -> Side {
-        match fluid {
-            Fluid::Lava => Side {
-                spot: spot(Lava),
-                paint: Paint::Fixed([0xd9, 0x60, 0x1a]),
+        let own = |name: &str| self.assets.as_ref()?.texture(name);
+        let (name, pattern, paint, rgb) = match fluid {
+            Fluid::Lava => {
+                let rgb = Paint::Fixed([0xd9, 0x60, 0x1a]);
+                ("block/lava_still", Lava, Paint::Fixed([255; 3]), rgb)
+            }
+            _ => ("block/water_still", Water, Paint::Water, Paint::Water),
+        };
+        match own(name) {
+            Some(picture) => Side {
+                spot: self.sheet.spot(picture.slot),
+                paint,
             },
-            _ => Side {
-                spot: spot(Water),
-                paint: Paint::Water,
+            None => Side {
+                spot: self.spot(pattern),
+                paint: rgb,
             },
         }
     }
+
+    fn plain_model(&self, state: &State) -> Model {
+        let mut props = Props::default();
+        for (name, value) in &state.props {
+            props.set(name, value);
+        }
+        let wet = props.waterlogged;
+        // Biçim ayrıca hesaplanıyor; rengin su altında kaybolmasına gerek yok.
+        props.waterlogged = false;
+        let style = blocks::style(state.name, props);
+        let name = state
+            .name
+            .rsplit_once(':')
+            .map_or(state.name, |(_, name)| name);
+        let mut model = match style.layer {
+            Layer::Air => Model::empty(),
+            Layer::Water => Model {
+                fluid: Fluid::Water,
+                ..Model::empty()
+            },
+            _ if name == "lava" => Model {
+                fluid: Fluid::Lava,
+                ..Model::empty()
+            },
+            _ => self.shaped(state, name, &style),
+        };
+        if wet {
+            model.fluid = Fluid::Water;
+        }
+        // 0 kaynak, 1..=7 gittikçe alçalan akıntı, 8 ve üstü düşen su.
+        let level: i16 = state.get("level").parse().unwrap_or(0);
+        if (1..8).contains(&level) && !wet {
+            model.level = (14 - level * 2).max(1);
+        }
+        model
+    }
+
+    fn shaped(&self, state: &State, name: &str, style: &Style) -> Model {
+        let stained =
+            name.contains("stained_glass") || matches!(name, "tinted_glass" | "nether_portal");
+        let pattern = match style.texture {
+            Texture::Rough => Rough,
+            Texture::Smooth => Smooth,
+            Texture::Grass => Grass,
+            Texture::Leaves => Leaves,
+            Texture::Planks => Planks,
+            Texture::Bricks => Bricks,
+            Texture::LogTop => LogTop,
+            Texture::Crop if style.layer == Layer::Over => Tuft,
+            Texture::Crop => Crop,
+            Texture::Lava => Lava,
+            Texture::Ice => Ice,
+            Texture::Flower => Flower,
+            Texture::Tuft => Tuft,
+            Texture::Torch => Glow,
+            Texture::Post => Smooth,
+            Texture::Rail => Rail,
+            Texture::Pad => Pad,
+            Texture::Cover => Smooth,
+            Texture::Glass if stained => Stained,
+            Texture::Glass => Glass,
+        };
+        let paint = Paint::of(style.tint, style.rgb);
+        let side = Side {
+            spot: self.spot(pattern),
+            paint,
+        };
+        let mut sides = [side; 6];
+        match style.texture {
+            Texture::Grass => {
+                let dirt = Paint::Fixed([0x86, 0x60, 0x43]);
+                for dir in [0, 1, 2, 4, 5] {
+                    sides[dir] = Side {
+                        spot: self.spot(Rough),
+                        paint: dirt,
+                    };
+                }
+            }
+            // Kütüğün kabuğu yanlarda, halkası uçlardadır.
+            Texture::LogTop if name.ends_with("_log") || name.ends_with("_stem") => {
+                let upright = Props::default();
+                let bark = blocks::style(
+                    state.name,
+                    Props {
+                        lying: true,
+                        ..upright
+                    },
+                );
+                let inside = blocks::style(state.name, upright);
+                let around = Side {
+                    spot: self.spot(Bark),
+                    paint: Paint::Fixed(bark.rgb),
+                };
+                let ring = Side {
+                    spot: self.spot(LogTop),
+                    paint: Paint::Fixed(inside.rgb),
+                };
+                let ends = match state.get("axis") {
+                    "x" => [0, 1],
+                    "z" => [4, 5],
+                    _ => [2, 3],
+                };
+                sides = [around; 6];
+                for dir in ends {
+                    sides[dir] = ring;
+                }
+            }
+            _ => {}
+        }
+
+        // Biçimi adından belli olmayan ince şeyler görünüşünden anlaşılır.
+        let mut shape = model::shape(state);
+        if matches!(shape, Shape::Cube) && style.layer == Layer::Over {
+            shape = match style.texture {
+                Texture::Flower | Texture::Tuft | Texture::Crop => Shape::Cross,
+                Texture::Torch => Shape::Boxes(vec![[6, 0, 6, 10, 12, 10]]),
+                Texture::Post => Shape::Boxes(vec![[5, 0, 5, 11, 14, 11]]),
+                Texture::Rail | Texture::Pad => Shape::Flat(vec![model::DOWN]),
+                Texture::Cover => Shape::Boxes(vec![[0, 0, 0, 16, 1, 16]]),
+                _ => Shape::Cube,
+            };
+        }
+        let mut model = match shape {
+            Shape::Cube => Model::cube(sides),
+            Shape::Boxes(boxes) => {
+                let mut model = Model::empty();
+                for bounds in boxes {
+                    model::add_box(&mut model, bounds, sides);
+                }
+                model
+            }
+            Shape::Cross => {
+                let mut model = Model::empty();
+                model::add_cross(&mut model, side);
+                model
+            }
+            Shape::Flat(walls) => {
+                let mut model = Model::empty();
+                for dir in walls {
+                    // Yüzeyden bir pay içeride, titreşmesin.
+                    let sheet = model::corners([1, 1, 1, 15, 15, 15], dir);
+                    let full = model::corners(model::FULL, dir);
+                    let axis = dir / 2;
+                    let at = std::array::from_fn(|i| {
+                        std::array::from_fn(|k| if k == axis { sheet[i][k] } else { full[i][k] })
+                    });
+                    model::add_sheet(&mut model, at, side, dir as u8);
+                }
+                model
+            }
+        };
+        if matches!(pattern, Glass | Stained | Ice) {
+            model.covers = [false; 6];
+            model.clear = matches!(pattern, Stained) || name == "ice" || name.contains("frosted");
+            if matches!(pattern, Ice) && !model.clear {
+                model.covers = [model.cube.is_some(); 6];
+            }
+            model.group = own_group(name);
+        }
+        if style.tint == Tint::Foliage || pattern == Leaves {
+            model.group = 2;
+        }
+        model
+    }
+}
+
+fn add_patterns(sheet: &mut Sheet) -> usize {
+    let first = sheet.count;
+    for pattern in PATTERNS {
+        sheet.add(&std::array::from_fn(|i| {
+            let (gray, alpha) = texel(pattern, i % PIXELS, i / PIXELS);
+            [gray, gray, gray, alpha]
+        }));
+    }
+    first
+}
+
+/// Aynı türden saydam bloklar arasında yüz görünmesin diye addan bir küme.
+fn own_group(name: &str) -> u32 {
+    let hash = name
+        .bytes()
+        .fold(17u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    hash | 1
 }
 
 /// Bizim çizdiğimiz desen: gri ton ve saydamlık.
@@ -223,173 +516,6 @@ fn texel(pattern: Pattern, u: usize, v: usize) -> (u8, u8) {
     }
 }
 
-fn plain_model(state: &State) -> Model {
-    let mut props = Props::default();
-    for (name, value) in &state.props {
-        props.set(name, value);
-    }
-    let wet = props.waterlogged;
-    // Biçim ayrıca hesaplanıyor; rengin su altında kaybolmasına gerek yok.
-    props.waterlogged = false;
-    let style = blocks::style(state.name, props);
-    let name = state
-        .name
-        .rsplit_once(':')
-        .map_or(state.name, |(_, name)| name);
-    let mut model = match style.layer {
-        Layer::Air => Model::empty(),
-        Layer::Water => Model {
-            fluid: Fluid::Water,
-            ..Model::empty()
-        },
-        _ if name == "lava" => Model {
-            fluid: Fluid::Lava,
-            ..Model::empty()
-        },
-        _ => shaped(state, name, &style),
-    };
-    if wet {
-        model.fluid = Fluid::Water;
-    }
-    // 0 kaynak, 1..=7 gittikçe alçalan akıntı, 8 ve üstü düşen su.
-    let level: i16 = state.get("level").parse().unwrap_or(0);
-    if (1..8).contains(&level) && !wet {
-        model.level = (14 - level * 2).max(1);
-    }
-    model
-}
-
-fn shaped(state: &State, name: &str, style: &Style) -> Model {
-    let stained =
-        name.contains("stained_glass") || matches!(name, "tinted_glass" | "nether_portal");
-    let pattern = match style.texture {
-        Texture::Rough => Rough,
-        Texture::Smooth => Smooth,
-        Texture::Grass => Grass,
-        Texture::Leaves => Leaves,
-        Texture::Planks => Planks,
-        Texture::Bricks => Bricks,
-        Texture::LogTop => LogTop,
-        Texture::Crop if style.layer == Layer::Over => Tuft,
-        Texture::Crop => Crop,
-        Texture::Lava => Lava,
-        Texture::Ice => Ice,
-        Texture::Flower => Flower,
-        Texture::Tuft => Tuft,
-        Texture::Torch => Glow,
-        Texture::Post => Smooth,
-        Texture::Rail => Rail,
-        Texture::Pad => Pad,
-        Texture::Cover => Smooth,
-        Texture::Glass if stained => Stained,
-        Texture::Glass => Glass,
-    };
-    let paint = Paint::of(style.tint, style.rgb);
-    let side = Side {
-        spot: spot(pattern),
-        paint,
-    };
-    let mut sides = [side; 6];
-    match style.texture {
-        Texture::Grass => {
-            let dirt = Paint::Fixed([0x86, 0x60, 0x43]);
-            for dir in [0, 1, 2, 4, 5] {
-                sides[dir] = Side {
-                    spot: spot(Rough),
-                    paint: dirt,
-                };
-            }
-        }
-        // Kütüğün kabuğu yanlarda, halkası uçlardadır.
-        Texture::LogTop if name.ends_with("_log") || name.ends_with("_stem") => {
-            let upright = Props::default();
-            let bark = blocks::style(
-                state.name,
-                Props {
-                    lying: true,
-                    ..upright
-                },
-            );
-            let inside = blocks::style(state.name, upright);
-            let around = Side {
-                spot: spot(Bark),
-                paint: Paint::Fixed(bark.rgb),
-            };
-            let ring = Side {
-                spot: spot(LogTop),
-                paint: Paint::Fixed(inside.rgb),
-            };
-            let ends = match state.get("axis") {
-                "x" => [0, 1],
-                "z" => [4, 5],
-                _ => [2, 3],
-            };
-            sides = [around; 6];
-            for dir in ends {
-                sides[dir] = ring;
-            }
-        }
-        _ => {}
-    }
-
-    // Biçimi adından belli olmayan ince şeyler görünüşünden anlaşılır.
-    let mut shape = model::shape(state);
-    if matches!(shape, Shape::Cube) && style.layer == Layer::Over {
-        shape = match style.texture {
-            Texture::Flower | Texture::Tuft | Texture::Crop => Shape::Cross,
-            Texture::Torch => Shape::Boxes(vec![[6, 0, 6, 10, 12, 10]]),
-            Texture::Post => Shape::Boxes(vec![[5, 0, 5, 11, 14, 11]]),
-            Texture::Rail | Texture::Pad => Shape::Flat(vec![model::DOWN]),
-            Texture::Cover => Shape::Boxes(vec![[0, 0, 0, 16, 1, 16]]),
-            _ => Shape::Cube,
-        };
-    }
-    let mut model = match shape {
-        Shape::Cube => Model::cube(sides),
-        Shape::Boxes(boxes) => {
-            let mut model = Model::empty();
-            for bounds in boxes {
-                model::add_box(&mut model, bounds, sides);
-            }
-            model
-        }
-        Shape::Cross => {
-            let mut model = Model::empty();
-            model::add_cross(&mut model, side);
-            model
-        }
-        Shape::Flat(walls) => {
-            let mut model = Model::empty();
-            for dir in walls {
-                // Yüzeyden bir pay içeride, titreşmesin.
-                let sheet = model::corners([1, 1, 1, 15, 15, 15], dir);
-                let full = model::corners(model::FULL, dir);
-                let axis = dir / 2;
-                let at = std::array::from_fn(|i| {
-                    std::array::from_fn(|k| if k == axis { sheet[i][k] } else { full[i][k] })
-                });
-                model::add_sheet(&mut model, at, side, dir as u8);
-            }
-            model
-        }
-    };
-    if matches!(pattern, Glass | Stained | Ice) {
-        model.covers = [false; 6];
-        model.clear = matches!(pattern, Stained) || name == "ice" || name.contains("frosted");
-        if matches!(pattern, Ice) && !model.clear {
-            model.covers = [model.cube.is_some(); 6];
-        }
-        // Aynı türden camlar arasında yüz görünmez.
-        let bytes = name.bytes();
-        let hash = bytes.fold(17u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-        model.group = hash | 1;
-    }
-    if style.tint == Tint::Foliage || pattern == Leaves {
-        model.group = 2;
-    }
-    model
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,7 +541,8 @@ mod tests {
     #[test]
     fn the_atlas_repeats_each_pattern() {
         let atlas = Atlas::plain();
-        let pixel = |u: usize, v: usize| &atlas.rgba[(v * atlas.width + u) * 4..][..4];
+        let pixel =
+            |u: usize, v: usize| &atlas.sheet.rgba[(v * atlas.sheet.width() + u) * 4..][..4];
         for (u, v) in [(0, 0), (5, 9), (300, 77)] {
             assert_eq!(pixel(u, v), pixel(u / 64 * 64 + (u + 16) % 64, v));
         }
