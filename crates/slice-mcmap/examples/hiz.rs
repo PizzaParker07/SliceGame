@@ -47,5 +47,15 @@ fn main() {
             }
         }
     }
+    let map = Map::open(&world, &cache).expect("dünya açılamadı");
+    let start = Instant::now();
+    let count = map.places(World::Overworld).len();
+    let first = start.elapsed();
+    let start = Instant::now();
+    map.places(World::Overworld);
+    println!(
+        "Yapılar: {count} tane, ilk {first:.1?}, sonra {:.1?}",
+        start.elapsed()
+    );
     let _ = std::fs::remove_dir_all(&cache);
 }

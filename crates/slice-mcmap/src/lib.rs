@@ -21,6 +21,7 @@ mod blocks;
 mod draw;
 mod model;
 mod nbt;
+mod places;
 mod png_file;
 mod region;
 mod solid;
@@ -33,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 pub use atlas::Atlas;
-pub use slice_proto::World;
 pub use slice_proto::solid::Piece;
+pub use slice_proto::{Place, World};
 
 use world::Dimension;
 
@@ -242,6 +243,14 @@ impl Map {
     /// verdiği zoom 0 karosunun içindeki 4×4 parça eskimiş olur.
     pub fn solid(&self, world: World, x: i32, z: i32) -> Option<Piece> {
         self.dimension(world).solid(&self.atlas(), x, z)
+    }
+
+    /// Oyunun yerleştirdiği yapılar (köy, tapınak, kale...), ada ve yere göre sıralı, tekrarsız.
+    /// Henüz kimsenin gitmediği yarım chunk'lardakiler de vardır.
+    ///
+    /// İlk çağrı bütün chunk'ları okur ve uzun sürebilir; sonrakiler yalnızca yenileri.
+    pub fn places(&self, world: World) -> Vec<Place> {
+        self.dimension(world).places()
     }
 
     fn dimension(&self, world: World) -> &Dimension {

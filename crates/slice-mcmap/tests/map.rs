@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, World};
+use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, Place, World};
 use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
 
@@ -431,6 +431,7 @@ fn damage(format: Format) {
         let map = folder.open();
         map.tile(World::Overworld, 0, 0, 0);
         map.solid(World::Overworld, 0, 0);
+        map.places(World::Overworld);
     }
 }
 
@@ -1439,4 +1440,53 @@ fn tiles_use_original_textures_when_present() {
     map.set_atlas(own);
     assert!(map.tile(World::Overworld, 0, 0, 0).unwrap() == plain);
     assert!(map.tile(World::Overworld, 1, 0, 0).unwrap() == far);
+}
+
+#[test]
+fn structures_are_found_once() {
+    let place = |kind: &str, x, z| Place {
+        kind: kind.into(),
+        x,
+        z,
+    };
+    for format in [Format::New, Format::Old, Format::Level] {
+        let folder = Folder::new();
+        let region = folder.region("overworld");
+        let mut w = flat(-2..3, -1..2);
+        w.starts = vec![
+            ((0, 0), "minecraft:village_plains", [4, 2, 14, 12]),
+            // Yarım chunk'ta ve eski, ad alanı yazılmamış ad.
+            ((-2, -1), "Stronghold", [-30, -14, -26, -10]),
+            ((1, 1), "aether:gold_dungeon", [20, 20, 30, 30]),
+            // Aynı yapı komşu chunk'ta da kayıtlı.
+            ((2, 1), "aether:gold_dungeon", [20, 20, 30, 30]),
+            // Uydurma kutu: chunk'ın ortası sayılır.
+            (
+                (2, 0),
+                "minecraft:igloo",
+                [i32::MAX - 100, 0, i32::MAX - 100, 0],
+            ),
+        ];
+        w.proto = vec![(-2, -1)];
+        w.write(&region, format);
+        let map = folder.open();
+        let expected = [
+            place("aether:gold_dungeon", 25, 25),
+            place("minecraft:igloo", 40, 8),
+            place("minecraft:stronghold", -28, -12),
+            place("minecraft:village_plains", 9, 7),
+        ];
+        assert_eq!(map.places(World::Overworld), expected);
+        assert_eq!(map.places(World::Overworld), expected);
+        assert!(map.places(World::Nether).is_empty());
+
+        // Yeni chunk eklenir, silinen bölgedekiler gider.
+        w.starts
+            .push(((40, 0), "minecraft:monument", [640, 0, 650, 10]));
+        w.save(40, 0);
+        w.write(&region, format);
+        assert_eq!(map.places(World::Overworld).len(), 5);
+        std::fs::remove_file(region.join("r.1.0.mca")).unwrap();
+        assert_eq!(map.places(World::Overworld), expected);
+    }
 }

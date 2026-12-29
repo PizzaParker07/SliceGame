@@ -11,6 +11,7 @@ let map = Map::open("servers/koy-smp/world", "cache/koy-smp")?;
 let png = map.tile(World::Overworld, 0, -1, 0); // Option<Vec<u8>>, orada chunk yoksa None
 let degisen = map.refresh();                    // Vec<Tile>, bütün zoom'larıyla
 let dolu = map.tiles(World::Overworld, 0);      // haritanın sınırlarını bulmak için
+let yapilar = map.places(World::Overworld);     // köy, tapınak... yarım chunk'lardakiler dahil
 ```
 
 - `Map` birden çok iş parçacığından aynı anda çağrılabilir. Çağrılar beklemelidir; servis onları
@@ -20,6 +21,8 @@ let dolu = map.tiles(World::Overworld, 0);      // haritanın sınırlarını bu
   bellekteyse karoyu değişmiş saydırmaz.
 - Silinen karo da `refresh()` listesinde gelir; `tile()` artık `None` döndürür.
 - Zoom 0..=8. Zoom 0'da 128×128 blok = 512×512 PNG.
+- `places()` ilk çağrıda bütün chunk'ları okur, sonra yalnızca yenileri; arka planda çağrılmalı.
+  Yer, yapının ilk parçasının ortasıdır. Sonuç diske saklanmaz.
 - Önbellek silinebilir. Servis kapalıyken değişen dünya kendiliğinden anlaşılır.
 
 ## Sahne: değişiklik uygulanmış parça

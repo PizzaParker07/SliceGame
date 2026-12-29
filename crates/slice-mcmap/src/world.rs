@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use slice_proto::World;
 use slice_proto::solid::Piece;
+use slice_proto::{Place, World};
 
 use crate::MAX_ZOOM;
 use crate::atlas::{Atlas, PIXELS};
 use crate::blocks::{self, AIR};
 use crate::draw::{self, TILE};
 use crate::nbt::Broken;
+use crate::places::Places;
 use crate::png_file;
 use crate::region::{self, Header, ReadError, Region, Stamp};
 use crate::solid;
@@ -67,6 +68,7 @@ pub struct Dimension {
     refreshing: Mutex<()>,
     /// Üst zoom'lar tek tek kurulur; her biri kendi içinde koşut çalışır.
     building: Mutex<()>,
+    places: Mutex<Places>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -143,7 +145,7 @@ pub fn region_dir(world: &Path, kind: World) -> PathBuf {
 }
 
 /// `job(0..count)` işlerini çekirdeklere böler ve bitmelerini bekler.
-fn spread(count: usize, job: impl Fn(usize) + Sync) {
+pub fn spread(count: usize, job: impl Fn(usize) + Sync) {
     let next = AtomicUsize::new(0);
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     std::thread::scope(|scope| {
@@ -251,6 +253,7 @@ impl Dimension {
             state: Mutex::default(),
             refreshing: Mutex::default(),
             building: Mutex::default(),
+            places: Mutex::default(),
         }
     }
 
@@ -535,6 +538,10 @@ impl Dimension {
             chunk.map(|c| c.surface(&Edits::new())).transpose()
         };
         read().map_err(|_: Broken| ReadError::Broken)
+    }
+
+    pub fn places(&self) -> Vec<Place> {
+        lock(&self.places).read(&region_dir(&self.world, self.kind))
     }
 
     // ---- 3B ----
