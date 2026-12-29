@@ -14,6 +14,9 @@ pub struct Sources {
     pub paper: String,
     pub mojang: String,
     pub adoptium: String,
+    pub modrinth: String,
+    /// Eklentiler ve simgeler yalnızca buradan iner.
+    pub modrinth_files: String,
 }
 
 impl Default for Sources {
@@ -22,6 +25,8 @@ impl Default for Sources {
             paper: "https://fill.papermc.io/v3".into(),
             mojang: "https://piston-meta.mojang.com".into(),
             adoptium: "https://api.adoptium.net/v3".into(),
+            modrinth: "https://api.modrinth.com/v2".into(),
+            modrinth_files: "https://cdn.modrinth.com".into(),
         }
     }
 }
@@ -222,7 +227,7 @@ fn newest(version: String, builds: Vec<Build>) -> Option<PaperBuild> {
     })
 }
 
-fn web_error(error: &reqwest::Error) -> String {
+pub fn web_error(error: &reqwest::Error) -> String {
     if let Some(status) = error.status() {
         return format!("İndirme sunucusu {} yanıtı verdi.", status.as_u16());
     }

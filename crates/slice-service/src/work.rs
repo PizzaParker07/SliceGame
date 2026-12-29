@@ -35,17 +35,41 @@ const RETRY: Duration = Duration::from_secs(30 * 60);
 pub struct Busy {
     work: Work,
     cancel: Arc<AtomicBool>,
-    /// Sunucunun dosyaları değişiyor: ayarlara da dokunulmasın.
-    pub restoring: bool,
-    /// Güncellemenin yedeği; `CancelInstall` bunu da bırakır.
-    updating: bool,
+    kind: Kind,
 }
 
-pub const BUSY: &str = "Yedekleme sürüyor. Bitmesini bekleyin.";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Backup,
+    /// Güncellemenin yedeği; `CancelInstall` bunu da bırakır.
+    Update,
+    /// Sunucunun dosyaları değişiyor: ayarlara da dokunulmasın.
+    Restore,
+    Plugin,
+    /// Bir anlık iş, haberi yapılmaz.
+    Quiet,
+}
+
+fn news(server: &ServerId, kind: Kind, work: Option<Work>, error: Option<String>) -> Option<Event> {
+    let server = server.clone();
+    match kind {
+        Kind::Quiet => None,
+        Kind::Plugin => Some(Event::PluginWork {
+            server,
+            work,
+            error,
+        }),
+        Kind::Backup | Kind::Update | Kind::Restore => Some(Event::BackupWork {
+            server,
+            work,
+            error,
+        }),
+    }
+}
 
 /// İşin sahibi. `finish` çağrılmadan düşerse (panik) iş yine de biter.
-struct Job {
-    instance: Arc<Instance>,
+pub struct Job {
+    pub instance: Arc<Instance>,
     cancel: Arc<AtomicBool>,
     shown: Mutex<(String, f32)>,
     /// Alt adımın bütün iş içindeki yeri.
@@ -53,16 +77,13 @@ struct Job {
 }
 
 impl Job {
-    fn begin(
+    pub fn begin(
         instance: &Arc<Instance>,
         data: &mut Data,
         step: &str,
-        restoring: bool,
-        updating: bool,
+        kind: Kind,
     ) -> Result<Self> {
-        if data.busy.is_some() {
-            return Err(BUSY.into());
-        }
+        not_busy(data)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let work = Work {
             step: step.into(),
@@ -71,14 +92,9 @@ impl Job {
         data.busy = Some(Busy {
             work: work.clone(),
             cancel: cancel.clone(),
-            restoring,
-            updating,
+            kind,
         });
-        instance.send(Event::BackupWork {
-            server: instance.id.clone(),
-            work: Some(work),
-            error: None,
-        });
+        instance.tell(news(&instance.id, kind, Some(work), None));
         Ok(Self {
             instance: instance.clone(),
             cancel,
@@ -87,11 +103,11 @@ impl Job {
         })
     }
 
-    fn span(&self, from: f32, to: f32) {
+    pub fn span(&self, from: f32, to: f32) {
         *self.span.lock().unwrap_or_else(PoisonError::into_inner) = (from, to);
     }
 
-    fn report(&self, step: &str, part: f32) {
+    pub fn report(&self, step: &str, part: f32) {
         let (from, to) = *self.span.lock().unwrap_or_else(PoisonError::into_inner);
         let done = from + (to - from) * part.clamp(0.0, 1.0);
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
@@ -107,21 +123,18 @@ impl Job {
         let mut data = self.instance.lock();
         if let Some(busy) = &mut data.busy {
             busy.work = work.clone();
-            self.instance.send(Event::BackupWork {
-                server: self.instance.id.clone(),
-                work: Some(work),
-                error: None,
-            });
+            self.instance
+                .tell(news(&self.instance.id, busy.kind, Some(work), None));
         }
     }
 
     fn cancelled(&self) -> Option<String> {
         self.cancel
             .load(Ordering::SeqCst)
-            .then(|| "Yedekleme iptal edildi.".into())
+            .then(|| "İptal edildi.".into())
     }
 
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         self.cancelled().map_or(Ok(()), Err)
     }
 
@@ -131,12 +144,8 @@ impl Job {
 }
 
 fn end(instance: &Instance, data: &mut Data, error: Option<String>) {
-    if data.busy.take().is_some() {
-        instance.send(Event::BackupWork {
-            server: instance.id.clone(),
-            work: None,
-            error,
-        });
+    if let Some(busy) = data.busy.take() {
+        instance.tell(news(&instance.id, busy.kind, None, error));
     }
 }
 
@@ -150,24 +159,20 @@ impl Drop for Job {
                 .as_ref()
                 .is_some_and(|b| Arc::ptr_eq(&b.cancel, &self.cancel))
         {
-            end(
-                &self.instance,
-                &mut data,
-                Some("Yedekleme yarıda kaldı.".into()),
-            );
+            end(&self.instance, &mut data, Some("İş yarıda kaldı.".into()));
         }
     }
 }
 
 /// Engelleyen işi ayrı iş parçacığında yapar.
-async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     job: &Arc<Job>,
     act: impl FnOnce(&Job) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let job = job.clone();
     tokio::task::spawn_blocking(move || act(&job))
         .await
-        .map_err(|_| "Yedekleme beklenmedik şekilde durdu.")?
+        .map_err(|_| "İş beklenmedik şekilde durdu.")?
 }
 
 impl Busy {
@@ -175,19 +180,35 @@ impl Busy {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    pub fn cancel_update(&self) -> bool {
-        if self.updating {
-            self.cancel();
-        }
-        self.updating
+    pub fn is_restoring(&self) -> bool {
+        self.kind == Kind::Restore
     }
 
-    pub fn event(&self, server: &ServerId) -> Event {
-        Event::BackupWork {
-            server: server.clone(),
-            work: Some(self.work.clone()),
-            error: None,
+    pub fn cancel_update(&self) -> bool {
+        self.cancel_if(&[Kind::Update])
+    }
+
+    fn cancel_if(&self, kinds: &[Kind]) -> bool {
+        let fits = kinds.contains(&self.kind);
+        if fits {
+            self.cancel();
         }
+        fits
+    }
+
+    pub fn event(&self, server: &ServerId) -> Option<Event> {
+        news(server, self.kind, Some(self.work.clone()), None)
+    }
+}
+
+/// Aynı sunucuda aynı anda tek iş.
+pub fn not_busy(data: &Data) -> Result<()> {
+    match data.busy.as_ref().map(|busy| busy.kind) {
+        None => Ok(()),
+        Some(Kind::Plugin | Kind::Quiet) => {
+            Err("Eklenti değişikliği sürüyor. Bitmesini bekleyin.".into())
+        }
+        Some(_) => Err("Yedekleme sürüyor. Bitmesini bekleyin.".into()),
     }
 }
 
@@ -228,9 +249,21 @@ impl Service {
         };
         // Yanıtta süren iş yok; yeni bağlanan arayüz onu buradan öğrenir.
         if let Some(busy) = &instance.lock().busy {
-            instance.send(busy.event(server));
+            instance.tell(busy.event(server));
         }
         Ok(reply)
+    }
+
+    pub(crate) fn cancel_backup(&self, server: &ServerId) -> Result<Reply> {
+        let instance = self.instance(server)?;
+        let data = instance.lock();
+        let kinds = [Kind::Backup, Kind::Update, Kind::Restore];
+        let busy = data.busy.as_ref();
+        if busy.is_some_and(|busy| busy.cancel_if(&kinds)) {
+            Ok(Reply::Done)
+        } else {
+            Err("Süren bir yedekleme yok.".into())
+        }
     }
 
     pub(crate) fn plan_backups(&self, server: &ServerId, plan: &BackupPlan) -> Result<Reply> {
@@ -244,9 +277,7 @@ impl Service {
     pub(crate) fn delete_backup(&self, server: &ServerId, backup: &str) -> Result<Reply> {
         let instance = self.instance(server)?;
         let data = instance.lock();
-        if data.busy.is_some() {
-            return Err(BUSY.into());
-        }
+        not_busy(&data)?;
         self.shelf(server).remove(backup)?;
         self.publish(self.backups_event(server));
         Ok(Reply::Done)
@@ -264,7 +295,7 @@ impl Service {
         let instance = self.instance(server)?;
         let mut data = instance.lock();
         open_for_backup(&data)?;
-        let job = Job::begin(&instance, &mut data, "Hazırlanıyor", false, false)?;
+        let job = Job::begin(&instance, &mut data, "Hazırlanıyor", Kind::Backup)?;
         Ok(Arc::new(job))
     }
 
@@ -277,7 +308,7 @@ impl Service {
     }
 
     /// Yedeği alır, denetler, listeye koyar. İşi bitirmek çağırana düşer.
-    async fn make_backup(&self, job: &Arc<Job>, reason: BackupReason) -> Result<Backup> {
+    pub(crate) async fn make_backup(&self, job: &Arc<Job>, reason: BackupReason) -> Result<Backup> {
         let instance = &job.instance;
         let shelf = self.shelf(&instance.id);
         let folder = instance.folder().to_owned();
@@ -302,10 +333,14 @@ impl Service {
                 job.report("Dünya kaydediliyor", 0.02);
                 let (ask, answer) = oneshot::channel();
                 (input.try_send(Input::Hold(ask))).map_err(|_| "Sunucu komutları okumuyor.")?;
-                // Burada iptal edilirse yanıt beklenir; `Held` düşünce kayıt açılır.
-                let held = answer
-                    .await
-                    .map_err(|_| "Sunucu kapandığı için yedek alınamadı.")??;
+                // İptalde yanıt beklenmez; `Held` sahipsiz gelince düşer ve kayıt açılır.
+                let held = tokio::select! {
+                    held = answer => held.map_err(|_| "Sunucu kapandığı için yedek alınamadı.")??,
+                    () = until_cancelled(job) => {
+                        job.check()?;
+                        return Err("İptal edildi.".into());
+                    }
+                };
                 Some(held)
             }
             None => None,
@@ -403,7 +438,7 @@ impl Service {
             self.begin_install(&instance, &mut data, None);
             return Ok(Reply::Done);
         }
-        let job = Job::begin(&instance, &mut data, "Yeni sürüm aranıyor", false, true)?;
+        let job = Job::begin(&instance, &mut data, "Yeni sürüm aranıyor", Kind::Update)?;
         let (service, job) = (self.clone(), Arc::new(job));
         tokio::spawn(async move { service.back_up_and_update(job).await });
         Ok(Reply::Done)
@@ -451,7 +486,7 @@ impl Service {
         let mut data = instance.lock();
         must_be_closed(&data, "Geri dönmek")?;
         let backup = self.shelf(server).find(backup)?;
-        let job = Job::begin(&instance, &mut data, "Yedek açılıyor", true, false)?;
+        let job = Job::begin(&instance, &mut data, "Yedek açılıyor", Kind::Restore)?;
         let (service, job) = (self.clone(), Arc::new(job));
         tokio::spawn(async move {
             let result = service.try_restore(&job, &backup).await;
@@ -561,6 +596,7 @@ impl Service {
             Ok(())
         })
         .await;
+        self.publish_plugins(instance).await;
         self.maps().reopen(&instance.id);
         let (maps, id) = (self.maps(), instance.id.clone());
         let _ = tokio::task::spawn_blocking(move || maps.refresh(&id, &folder)).await;
@@ -627,14 +663,14 @@ impl Service {
 }
 
 /// İşin son sahibi bırakır; engelleyen görev hâlâ elinde tutuyorsa da iş biter.
-fn end_job(job: Arc<Job>, data: &mut Data, error: Option<String>) {
+pub fn end_job(job: Arc<Job>, data: &mut Data, error: Option<String>) {
     match Arc::try_unwrap(job) {
         Ok(job) => job.finish(data, error),
         Err(job) => end(&job.instance, data, error),
     }
 }
 
-async fn until_cancelled(job: &Job) {
+pub async fn until_cancelled(job: &Job) {
     while job.cancelled().is_none() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }

@@ -155,6 +155,9 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         paper: root.clone(),
         mojang: root.clone(),
         adoptium: root,
+        // Eklenti testleri kendi sahte Modrinth'ini kurar; ötekiler ağa çıkmasın.
+        modrinth: "http://127.0.0.1:9".into(),
+        modrinth_files: "http://127.0.0.1:9".into(),
     }
 }
 
@@ -1363,4 +1366,560 @@ async fn a_crash_during_a_backup_is_reported() {
         "{state:?}"
     );
     w.service.shutdown().await;
+}
+
+// ---- Eklentiler ----
+
+#[derive(Default)]
+struct Shop {
+    /// Kapalıysa her isteğe 503.
+    offline: AtomicBool,
+    /// Sıradaki isteğe 429.
+    limited: AtomicBool,
+    /// "ana" projesinin 2.0'ı yayımlandı mı?
+    second: AtomicBool,
+    /// Gelen adresler ve gövdeler.
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+fn plugin_jar(name: &str, version: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("plugin.yml", options).unwrap();
+    write!(zip, "name: {name}\nversion: {version}\nmain: a.B\n").unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+fn sha512(bytes: &[u8]) -> String {
+    files::hex(&sha2::Sha512::digest(bytes))
+}
+
+/// (proje, sürüm, tür, tarih, dosya adı, gerektirdikleri)
+type Release = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+const RELEASES: [Release; 9] = [
+    (
+        "ana",
+        "1.0",
+        "release",
+        "2026-01-01",
+        "Ana-1.0.jar",
+        &["bir"],
+    ),
+    (
+        "ana",
+        "2.0",
+        "release",
+        "2026-02-01",
+        "Ana-2.0.jar",
+        &["bir"],
+    ),
+    ("ana", "3.0", "beta", "2026-03-01", "Ana-3.0.jar", &["bir"]),
+    // Döngü: bir → iki → ana
+    ("bir", "1.0", "beta", "2026-01-01", "Bir-1.0.jar", &["iki"]),
+    (
+        "iki",
+        "1.0",
+        "alpha",
+        "2026-01-01",
+        "Iki-1.0.jar",
+        &["ana", "bir"],
+    ),
+    ("kotuad", "1.0", "release", "2026-01-01", "../kotu.jar", &[]),
+    ("kotuozet", "1.0", "release", "2026-01-01", "Ozet.jar", &[]),
+    ("baskayer", "1.0", "release", "2026-01-01", "Yer.jar", &[]),
+    (
+        "eklentidegil",
+        "1.0",
+        "release",
+        "2026-01-01",
+        "Degil.jar",
+        &[],
+    ),
+];
+
+fn release_file(project: &str, version: &str) -> Vec<u8> {
+    match project {
+        "eklentidegil" => b"duz dosya".to_vec(),
+        _ => plugin_jar(project, version),
+    }
+}
+
+impl Shop {
+    fn answer(&self, base: &str, uri: &str, body: &str) -> axum::response::Response {
+        self.asked.lock().unwrap().push(format!("{uri} {body}"));
+        if self.offline.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        if self.limited.swap(false, Ordering::SeqCst) {
+            return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "2")]).into_response();
+        }
+        let project = |id: &str| {
+            serde_json::json!({"id": id, "slug": id, "title": format!("Adı {id}"), "downloads": 7,
+                "icon_url": (id == "ana").then(|| format!("{base}/simge"))})
+        };
+        let version = |r: &Release| {
+            let file = release_file(r.0, r.1);
+            let host = if r.0 == "baskayer" {
+                "http://ornek.com"
+            } else {
+                base
+            };
+            let hash = if r.0 == "kotuozet" {
+                sha512(b"baska")
+            } else {
+                sha512(&file)
+            };
+            let needs = r.5.iter().map(|p| {
+                serde_json::json!({"project_id": p, "version_id": null, "file_name": null,
+                    "dependency_type": "required"})
+            });
+            serde_json::json!({"id": format!("{}-{}", r.0, r.1.replace('.', "")),
+                "project_id": r.0, "version_number": r.1, "version_type": r.2,
+                "date_published": r.3, "loaders": ["paper"], "game_versions": ["26.3"],
+                "dependencies": needs.collect::<Vec<_>>(),
+                "files": [{"url": format!("{host}/dosya/{}/{}", r.0, r.1), "filename": r.4,
+                    "primary": true, "size": file.len(), "hashes": {"sha512": hash}}]})
+        };
+        let second = self.second.load(Ordering::SeqCst);
+        let shown = RELEASES.iter().filter(|r| second || r.1 != "2.0");
+        let path = uri.split('?').next().unwrap();
+        let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
+        let json = match parts.as_slice() {
+            ["search"] => serde_json::json!({"total_hits": 41, "hits": [
+                {"project_id": "ana", "title": "Adı ana", "description": "a", "author": "ali",
+                 "downloads": 7, "icon_url": format!("{base}/simge")}]}),
+            ["project", "yok"] => return StatusCode::NOT_FOUND.into_response(),
+            ["project", id] => project(id),
+            ["projects"] => ["ana", "bir", "iki"].map(project).as_slice().into(),
+            ["project", id, "version"] => shown.filter(|r| r.0 == *id).map(version).collect(),
+            ["version_files"] => {
+                let found = RELEASES
+                    .iter()
+                    .map(|r| (sha512(&release_file(r.0, r.1)), version(r)));
+                found.filter(|(hash, _)| body.contains(hash)).collect()
+            }
+            ["version_files", "update"] => {
+                let mut latest =
+                    shown.filter(|r| r.0 == "ana" && body.contains(&format!("[\"{}\"]", r.2)));
+                let Some(latest) = latest.next_back() else {
+                    return "{}".into_response();
+                };
+                let mine = RELEASES.iter().filter(|r| r.0 == "ana");
+                let mine = mine.map(|r| sha512(&release_file(r.0, r.1)));
+                let mine = mine.filter(|hash| body.contains(hash));
+                mine.map(|hash| (hash, version(latest))).collect()
+            }
+            ["dosya", project, number] => return release_file(project, number).into_response(),
+            ["simge"] => {
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::RgbImage::new(300, 300)
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                return png.into_inner().into_response();
+            }
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        json.to_string().into_response()
+    }
+}
+
+async fn world_with_shop(change: impl FnOnce(&mut Config)) -> (World1, Arc<Shop>) {
+    let shop = Arc::new(Shop::default());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (behind, root) = (shop.clone(), base.clone());
+    let router = Router::new().fallback(move |request: Request| {
+        let (behind, root) = (behind.clone(), root.clone());
+        async move {
+            let uri = request.uri().to_string();
+            let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            behind.answer(&root, &uri, std::str::from_utf8(&body).unwrap())
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let world = world_with(|config| {
+        config.sources.modrinth = base.clone();
+        config.sources.modrinth_files = base;
+        change(config);
+    });
+    (world.await, shop)
+}
+
+impl Client {
+    async fn plugins(&mut self, server: &ServerId) -> Vec<Plugin> {
+        let ask = Ask::Plugins {
+            server: server.clone(),
+        };
+        match self.ask(ask).await {
+            Ok(Reply::Plugins { plugins }) => plugins,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn offer(&mut self, server: &ServerId, project: &str) -> Result<PluginOffer, String> {
+        let ask = Ask::PluginOffer {
+            server: server.clone(),
+            project: project.into(),
+        };
+        match self.ask(ask).await? {
+            Reply::PluginOffer { offer } => Ok(offer),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn plugin_work(&mut self) -> Result<(), String> {
+        self.event(|e| match e {
+            Event::PluginWork {
+                work: None, error, ..
+            } => Some(error.clone().map_or(Ok(()), Err)),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn install(&mut self, server: &ServerId, project: &str) -> Result<(), String> {
+        let offer = self.offer(server, project).await?;
+        self.events.clear();
+        self.done(Ask::InstallPlugin {
+            server: server.clone(),
+            project: offer.project,
+            release: offer.release,
+        })
+        .await;
+        self.plugin_work().await
+    }
+}
+
+#[tokio::test]
+async fn plugins_are_found_installed_updated_and_deleted() {
+    let (mut w, shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let jars = || names(&folder.join("plugins"));
+
+    let find = |text: &str| Ask::FindPlugins {
+        server: id.clone(),
+        text: text.into(),
+        skip: 20,
+    };
+    let Ok(Reply::FoundPlugins { found, total }) = c.ask(find("köy & evi")).await else {
+        panic!()
+    };
+    assert_eq!(
+        (found[0].author.as_str(), found[0].installed, total),
+        ("ali", false, 41)
+    );
+    let asked = shop.asked.lock().unwrap().last().unwrap().clone();
+    for part in [
+        "offset=20",
+        "limit=20",
+        "versions%3A26.3",
+        "categories%3Abukkit",
+        "%26+evi",
+    ] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
+
+    // Öneri görülmeden kurulmaz.
+    let install = Ask::InstallPlugin {
+        server: id.clone(),
+        project: "ana".into(),
+        release: "ana-10".into(),
+    };
+    assert!(c.ask(install).await.unwrap_err().contains("yeniden açın"));
+    let offer = c.offer(&id, "ana").await.unwrap();
+    // 3.0 daha yeni ama beta; döngüdeki her proje bir kez.
+    assert_eq!(
+        (offer.version.as_str(), offer.channel),
+        ("1.0", Channel::Release)
+    );
+    assert_eq!(offer.needs, ["Adı bir", "Adı iki"]);
+    assert_eq!(
+        (offer.author.as_str(), offer.page.as_str()),
+        ("ali", "https://modrinth.com/plugin/ana")
+    );
+
+    start(c, &id).await;
+    c.install(&id, "ana").await.unwrap();
+    assert_eq!(jars(), ["Ana-1.0.jar", "Bir-1.0.jar", "Iki-1.0.jar"]);
+    assert!(!folder.join("slice-eklenti").exists());
+    assert!(
+        c.backups(&id).await.is_empty(),
+        "yeni kurulum yedek istemez"
+    );
+    let list = c.plugins(&id).await;
+    assert_eq!(
+        list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["ana", "bir", "iki"]
+    );
+    assert!(list.iter().all(|p| p.on && p.waits && p.project.is_some()));
+    let Ok(Reply::FoundPlugins { found, .. }) = c.ask(find("")).await else {
+        panic!()
+    };
+    assert!(found[0].installed);
+    assert_eq!(c.offer(&id, "bir").await.unwrap().needs, [""; 0]);
+
+    // Yeniden başlayınca beklemez.
+    c.events.clear();
+    c.done(Ask::Restart { server: id.clone() }).await;
+    c.states(|s| matches!(s, State::Running { .. })).await;
+    assert!(c.plugins(&id).await.iter().all(|p| !p.waits));
+
+    let switch = |file: &str, on| Ask::SwitchPlugin {
+        server: id.clone(),
+        file: file.into(),
+        on,
+    };
+    c.done(switch("Bir-1.0.jar", false)).await;
+    assert_eq!(jars(), ["Ana-1.0.jar", "Bir-1.0.jar.kapali", "Iki-1.0.jar"]);
+    for bad in ["../server.jar", "yok.jar", "Bir-1.0.jar.kapali"] {
+        assert!(c.ask(switch(bad, false)).await.is_err(), "{bad}");
+    }
+
+    // Güncelleme: önce yedek, sonra tek sürüm.
+    let update = |file: &str| Ask::UpdatePlugin {
+        server: id.clone(),
+        file: file.into(),
+    };
+    c.events.clear();
+    c.done(update("Ana-1.0.jar")).await;
+    assert!(c.plugin_work().await.unwrap_err().contains("güncel"));
+    shop.second.store(true, Ordering::SeqCst);
+    c.done(update("Ana-1.0.jar")).await;
+    c.plugin_work().await.unwrap();
+    assert_eq!(jars(), ["Ana-2.0.jar", "Bir-1.0.jar.kapali", "Iki-1.0.jar"]);
+    fs::create_dir(folder.join("plugins/ana")).unwrap();
+    c.done(Ask::DeletePlugin {
+        server: id.clone(),
+        file: "Ana-2.0.jar".into(),
+    })
+    .await;
+    c.plugin_work().await.unwrap();
+    assert_eq!(jars(), ["Bir-1.0.jar.kapali", "Iki-1.0.jar", "ana"]);
+    let two = [BackupReason::BeforeUpdate, BackupReason::BeforeUpdate];
+    assert_eq!(reasons(&c.backups(&id).await), two);
+
+    // Hiçbir istekte sunucunun adı, kimliği ya da oyuncu yok.
+    let asked = shop.asked.lock().unwrap().join("\n");
+    assert!(
+        !asked.contains("koy-smp") && !asked.contains("SMP"),
+        "{asked}"
+    );
+}
+
+#[tokio::test]
+async fn dangerous_downloads_are_refused() {
+    let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    for (project, reason) in [
+        ("kotuad", "dosya adı"),
+        ("baskayer", "Modrinth dışından"),
+        ("kotuozet", "bozuk indi"),
+        ("eklentidegil", "eklentisi değil"),
+        ("yok", "404"),
+        ("../search", "kimliği geçersiz"),
+    ] {
+        let error = c.install(&id, project).await.unwrap_err();
+        assert!(error.contains(reason), "{project}: {error}");
+        assert!(!folder.join("kotu.jar").exists());
+        let left = fs::read_dir(folder.join("plugins"))
+            .into_iter()
+            .flatten()
+            .count();
+        assert_eq!(left, 0, "{project}");
+        let drafts = fs::read_dir(folder.join("slice-eklenti"))
+            .into_iter()
+            .flatten()
+            .count();
+        assert_eq!(drafts, 0, "{project}");
+    }
+
+    // Aynı adı taşıyan, elle konmuş dosya ezilmez.
+    fs::create_dir_all(folder.join("plugins")).unwrap();
+    fs::write(folder.join("plugins/Iki-1.0.jar"), "benim").unwrap();
+    let error = c.install(&id, "ana").await.unwrap_err();
+    assert!(error.contains("zaten var"), "{error}");
+    assert_eq!(names(&folder.join("plugins")), ["Iki-1.0.jar"]);
+}
+
+#[tokio::test]
+async fn the_list_works_without_a_network() {
+    let (mut w, shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let plugins = w.home.0.join("servers").join(&id.0).join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(plugins.join("Eski.jar"), plugin_jar("ana", "1.0")).unwrap();
+    fs::write(plugins.join("Bozuk-3.jar"), "x").unwrap();
+    shop.offline.store(true, Ordering::SeqCst);
+    let list = c.plugins(&id).await;
+    let brief: Vec<_> = list
+        .iter()
+        .map(|p| (p.name.as_str(), p.version.as_str(), p.project.is_some()))
+        .collect();
+    assert_eq!(brief, [("ana", "1.0", false), ("Bozuk", "3", false)]);
+    assert!(c.offer(&id, "ana").await.unwrap_err().contains("503"));
+
+    // Ağ gelince proje ve yeni sürüm kendiliğinden öğrenilir.
+    shop.offline.store(false, Ordering::SeqCst);
+    shop.second.store(true, Ordering::SeqCst);
+    c.events.clear();
+    c.plugins(&id).await;
+    let known = c
+        .event(|e| match e {
+            Event::Plugins { plugins, .. } => plugins.iter().find(|p| p.newer.is_some()).cloned(),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        (known.project.as_deref(), known.newer.as_deref()),
+        (Some("ana"), Some("2.0"))
+    );
+
+    // Tanınan dosya diske yazılır: servis yeniden açılınca ağ olmadan da bilinir.
+    shop.offline.store(true, Ordering::SeqCst);
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let second = Service::open(config(&w.home.0, sources)).unwrap();
+    let Ok(Reply::Plugins { plugins }) = second.answer(Ask::Plugins { server: id.clone() }).await
+    else {
+        panic!()
+    };
+    assert_eq!(plugins[0].project.as_deref(), Some("ana"));
+
+    // İstek sınırı: süre dolana kadar hiç sorulmaz.
+    shop.offline.store(false, Ordering::SeqCst);
+    shop.limited.store(true, Ordering::SeqCst);
+    assert!(c.offer(&id, "ana").await.unwrap_err().contains("saniye"));
+    let before = shop.asked.lock().unwrap().len();
+    assert!(c.offer(&id, "ana").await.unwrap_err().contains("saniye"));
+    assert_eq!(shop.asked.lock().unwrap().len(), before);
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    c.offer(&id, "ana").await.unwrap();
+}
+
+#[tokio::test]
+async fn locked_plugins_change_when_the_server_closes() {
+    // Windows gibi: yüklü dosya, süreç açıkken taşınamaz.
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    let locked = |path: &Path| OPEN.load(Ordering::SeqCst) && path.ends_with("plugins/Ana-1.0.jar");
+    let (mut w, shop) = world_with_shop(|config| config.plugin_locked = locked).await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    c.install(&id, "ana").await.unwrap();
+    c.events.clear();
+    start(c, &id).await;
+    OPEN.store(true, Ordering::SeqCst);
+    shop.second.store(true, Ordering::SeqCst);
+    let update = Ask::UpdatePlugin {
+        server: id.clone(),
+        file: "Ana-1.0.jar".into(),
+    };
+    c.done(update.clone()).await;
+    c.plugin_work().await.unwrap();
+    let list = c.plugins(&id).await;
+    assert_eq!(
+        (list[0].file.as_str(), list[0].version.as_str()),
+        ("Ana-1.0.jar", "2.0")
+    );
+    assert!(list[0].waits && !list[1].waits);
+    c.done(update).await;
+    assert!(c.plugin_work().await.unwrap_err().contains("bekliyor"));
+    assert!(folder.join("plugins/Ana-1.0.jar").exists());
+
+    OPEN.store(false, Ordering::SeqCst);
+    c.stop(&id).await;
+    assert_eq!(
+        names(&folder.join("plugins")),
+        ["Ana-2.0.jar", "Bir-1.0.jar", "Iki-1.0.jar"]
+    );
+    assert!(!folder.join("slice-eklenti").exists());
+}
+
+#[tokio::test]
+async fn plugins_and_backups_do_not_overlap_and_backups_can_be_cancelled() {
+    let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    c.install(&id, "ana").await.unwrap();
+    slow_world(&folder);
+    let cancel = Ask::CancelBackup { server: id.clone() };
+    assert!(c.ask(cancel.clone()).await.is_err());
+
+    c.done(back_up(&id)).await;
+    c.step("Kopyalanıyor").await;
+    let switch = Ask::SwitchPlugin {
+        server: id.clone(),
+        file: "Ana-1.0.jar".into(),
+        on: false,
+    };
+    assert!(
+        c.ask(switch)
+            .await
+            .unwrap_err()
+            .contains("Yedekleme sürüyor")
+    );
+    c.done(cancel.clone()).await;
+    assert!(c.work().await.unwrap_err().contains("ptal edildi"));
+    assert_eq!(names(&w.home.0.join("backups").join(&id.0)), [""; 0]);
+
+    c.done(Ask::DeletePlugin {
+        server: id.clone(),
+        file: "Ana-1.0.jar".into(),
+    })
+    .await;
+    for ask in [back_up(&id), Ask::Start { server: id.clone() }] {
+        assert!(
+            c.ask(ask)
+                .await
+                .unwrap_err()
+                .contains("Eklenti değişikliği")
+        );
+    }
+    assert!(c.ask(cancel).await.is_err());
+    c.plugin_work().await.unwrap();
+    assert_eq!(
+        names(&folder.join("plugins")),
+        ["Bir-1.0.jar", "Iki-1.0.jar"]
+    );
+}
+
+#[tokio::test]
+async fn icons_are_small_and_cached() {
+    let (w, shop) = world_with_shop(|_| {}).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = |name: &str| format!("http://{}/v1/plugins/{name}", w.address);
+    assert_eq!(
+        client.get(url("ana.png")).send().await.unwrap().status(),
+        401
+    );
+    let get = async |name: &str| {
+        client
+            .get(url(name))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+    };
+    for missing in ["bir.png", "yok.png", "ana", "..%2Fana.png"] {
+        assert_eq!(get(missing).await.status(), 404, "{missing}");
+    }
+    let png = get("ana.png").await.bytes().await.unwrap();
+    assert_eq!(image::load_from_memory(&png).unwrap().width(), 128);
+    shop.offline.store(true, Ordering::SeqCst);
+    assert_eq!(get("ana.png").await.status(), 200);
 }
