@@ -19,8 +19,10 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
   backups/<id>/
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
+  modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
   servers/<id>/
     slice.json                   kayıt
+    slice-eklenti/               inmekte olan ya da kapanışı bekleyen eklentiler
     slice-harita/                çizilmiş karolar, silinebilir
     slice-calisan.json           süreç açıkken numarası
     server.jar, server.properties, eula.txt, ...
@@ -71,6 +73,18 @@ Dosya işleri `src/backup.rs`, iş akışı `src/work.rs`, kaydı durdurma `src/
 - **Plan:** Varsayılan 6 saatte bir, 8 yedek. Koşullar: sunucu en az 10 dakikadır açık, son yedekten (hangisi olursa) beri biri oynamış ve süre dolmuş. Başarısız olursa 30 dakika sonra yeniden denenir. Fazla `Scheduled` yedekler yeni yedek alınınca silinir, plan değişince değil.
 - **Resim:** 384×256 blok, 1536×1024 PNG. Ortası önce ana dünyadaki bir oyuncu, sonra başka dünyadaki, hiçbiri yoksa (0, 0); orası çizilmemişse en yakın karo.
 
+## Eklentiler
+
+Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plugwork.rs` içindedir. Kurallar: [`docs/eklentiler.md`](../../docs/eklentiler.md).
+
+- **Liste** hemen gelir, ağ beklemez. Modrinth'ten yeni bir şey öğrenilirse ardından `Event::Plugins` yollanır. Yeni sürüm bilgisi bir saat saklanır.
+- **Kurulum** yalnızca daha önce `PluginOffer` ile gösterilmiş öneriyi, gösterildiği hâliyle kurar. Servis yeniden açıldıysa öneri yeniden istenmelidir.
+- **Dosya** `slice-eklenti/` içine iner; boyutu, SHA-512'si ve içinde `plugin.yml` ya da `paper-plugin.yml` olduğu doğrulanınca `plugins/`'e taşınır. Aynı adı taşıyan başka bir dosya ezilmez.
+- **Değişiklikler** önce `sira.json` dosyasına yazılır. Dosya kilitliyse ya da servis yarıda ölürse sunucu kapanınca ya da servis açılınca tamamlanır.
+- **Güncelleme** yeni bir zorunlu eklenti gerektiriyorsa yapılmaz; kullanıcı onu görüp onaylasın diye yeniden kurması istenir. Kurulu bir eklentinin üstüne kurmak da güncelleme sayılır ve yedek alır.
+- **Gizlilik:** Modrinth'e arama metni, Minecraft sürümü, proje ve sürüm kimlikleri ile jar'ların SHA-512 özetleri gider. Elle konan jar'ların özetleri de buna dahildir.
+- **İstek sınırı** dolunca süre bitene kadar hiç istek gönderilmez, kullanıcıya kaç saniye kaldığı söylenir.
+
 ## Testler
 
 ```bash
@@ -94,8 +108,10 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 - Eklentilerin açtığı ek dünyalarda konum `None` kalır. Sohbet biçimini değiştiren eklentilerde sohbet satırı `Info` görünür.
 - Konsol geçmişi bellektedir (son 2000 satır), servis kapanınca silinir.
 - Silmeden önce yedek alınmaz; önceki yedekler durur.
-- Yedekler gerçek Paper'da ve Windows'ta denenmedi. `save-off`, `save-all flush` ve `save-on` yanıtları sahte sunucuya göredir.
-- Süren elle yedeği iptal etmenin yolu yok; sözleşmede isteği yok. Sunucuyu durdurmak yedeği de bırakır.
+- Yedek ve geri dönüş gerçek Paper 26.3'te denendi; oyuncu bağlıyken, servis çökerken ve Windows'ta denenmedi.
+- Eklentiler canlı Modrinth'ten kurulup güncellendi ama gerçek Paper'a yükletilmedi. Kilitli dosya yalnızca taklit edildi.
+- Açık sunucuda silinen eklenti listeden hemen düşer ama yeniden başlatana kadar çalışır; sözleşmede bunu gösterecek alan yok.
+- Kapalı duran zorunlu eklenti kurulu sayılır, kendiliğinden açılmaz.
 - Harita önbelleğinin boyut sınırı yoktur; karo başına yaklaşık yarım MB'a kadar çıkabilir. Silmek zararsızdır.
 - Harita, çalışan Paper 26.1.2 sunucusunda servis üzerinden denendi; büyük dünyada denenmedi.
 - macOS'ta Java indirilmez.

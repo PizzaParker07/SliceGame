@@ -15,7 +15,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slice_proto::{
     Ask, BackupReason, Change, Event, Game, Item, Line, LineKind, MapInfo, NewServer, Player,
-    Reply, Server, ServerId, State, World,
+    Plugin, Reply, Server, ServerId, State, World,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -27,8 +27,10 @@ use crate::{
     install::{PaperBuild, Sources, Web},
     java,
     map::Maps,
+    modrinth::{self, Modrinth},
+    plugins::{Loaded, Plugins},
     process::{self, Input, Running},
-    work::{self, BUSY, Busy},
+    work::{self, Busy, not_busy},
 };
 
 pub const JAR: &str = "server.jar";
@@ -48,6 +50,8 @@ pub struct Config {
     pub stop_after: Duration,
     /// Verilen klasörün diskinde boş kalan bayt.
     pub free_space: fn(&Path) -> Option<u64>,
+    /// Eklenti dosyası kilitli mi? İşletim sisteminin verdiği hataya ek; testler için.
+    pub plugin_locked: fn(&Path) -> bool,
 }
 
 impl Config {
@@ -58,6 +62,7 @@ impl Config {
             system_java: true,
             stop_after: Duration::from_secs(90),
             free_space: |path| fs4::available_space(path).ok(),
+            plugin_locked: |_| false,
         }
     }
 }
@@ -99,6 +104,8 @@ pub struct Data {
     pub busy: Option<Busy>,
     /// Başarısız otomatik yedeğin denendiği an.
     pub backup_tried: Option<Instant>,
+    /// Süreç varken dolu: başlarken yüklediği eklentiler.
+    pub loaded: Option<Loaded>,
     restart: bool,
     /// Kurulum sürerken dolu; gönderilince kurulum bırakılır.
     cancel: Option<oneshot::Sender<()>>,
@@ -111,9 +118,36 @@ pub struct Instance {
     events: broadcast::Sender<Event>,
     /// Haritasına en son bakılan an (ms).
     map_seen: AtomicU64,
+    pub plugins: Plugins,
+    /// Arayüze son gösterilen liste. `None`: hiç sorulmadı.
+    shown_plugins: Mutex<Option<Vec<Plugin>>>,
+    offers: Mutex<Vec<modrinth::Plan>>,
 }
 
 impl Instance {
+    pub fn show_plugins(&self, plugins: &[Plugin]) {
+        let mut shown = self
+            .shown_plugins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *shown = Some(plugins.to_vec());
+    }
+
+    pub fn shown_plugins(&self) -> Option<Vec<Plugin>> {
+        let shown = self.shown_plugins.lock();
+        shown.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn offers(&self) -> MutexGuard<'_, Vec<modrinth::Plan>> {
+        self.offers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn tell(&self, event: Option<Event>) {
+        if let Some(event) = event {
+            self.send(event);
+        }
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -265,6 +299,7 @@ struct Inner {
     java: tokio::sync::Mutex<()>,
     closing: AtomicBool,
     maps: Arc<Maps>,
+    modrinth: Modrinth,
 }
 
 #[derive(Clone)]
@@ -298,7 +333,7 @@ impl Service {
             match serde_json::from_slice(&text) {
                 Ok(record) => {
                     Shelf::new(&config.home, &id).clean();
-                    let instance = load(id.clone(), folder, record, events.clone());
+                    let instance = load(id.clone(), folder, record, events.clone(), &config);
                     servers.insert(id, Arc::new(instance));
                 }
                 Err(e) => eprintln!("{} kaydı okunamadı, atlandı: {e}", id.0),
@@ -306,6 +341,11 @@ impl Service {
         }
         Ok(Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
+            modrinth: Modrinth::new(
+                &config.sources.modrinth,
+                &config.sources.modrinth_files,
+                &config.home,
+            )?,
             config,
             servers: RwLock::new(servers),
             events,
@@ -339,7 +379,11 @@ impl Service {
             .flat_map(|instance| {
                 let backups = self.backups_event(&instance.id);
                 let data = instance.lock();
-                let work = data.busy.as_ref().map(|busy| busy.event(&instance.id));
+                let work = data.busy.as_ref().and_then(|busy| busy.event(&instance.id));
+                let plugins = instance.shown_plugins().map(|plugins| Event::Plugins {
+                    server: instance.id.clone(),
+                    plugins,
+                });
                 [
                     Event::Server {
                         server: instance.view(&data),
@@ -352,6 +396,7 @@ impl Service {
                 ]
                 .into_iter()
                 .chain(work)
+                .chain(plugins)
                 .collect::<Vec<_>>()
             })
             .collect()
@@ -371,6 +416,10 @@ impl Service {
 
     pub(crate) fn web(&self) -> &Web {
         &self.0.web
+    }
+
+    pub(crate) fn modrinth(&self) -> &Modrinth {
+        &self.0.modrinth
     }
 
     pub(crate) fn not_closing(&self) -> Result<()> {
@@ -466,6 +515,20 @@ impl Service {
             Ask::Backups { server } => self.backups(&server),
             Ask::BackUp { server } => self.back_up(&server, BackupReason::Manual),
             Ask::Restore { server, backup } => self.restore(&server, &backup),
+            Ask::CancelBackup { server } => self.cancel_backup(&server),
+            Ask::Plugins { server } => self.plugins(&server).await,
+            Ask::FindPlugins { server, text, skip } => {
+                self.find_plugins(&server, &text, skip).await
+            }
+            Ask::PluginOffer { server, project } => self.plugin_offer(&server, &project).await,
+            Ask::InstallPlugin {
+                server,
+                project,
+                release,
+            } => self.install_plugin(&server, &project, &release),
+            Ask::SwitchPlugin { server, file, on } => self.switch_plugin(&server, file, on).await,
+            Ask::UpdatePlugin { server, file } => self.update_plugin(&server, file),
+            Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
             Ask::Start { server } => self.start(&self.instance(&server)?),
@@ -522,6 +585,9 @@ impl Service {
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
+            plugins: Plugins::new(folder.clone(), self.0.config.plugin_locked),
+            shown_plugins: Mutex::default(),
+            offers: Mutex::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
@@ -743,9 +809,7 @@ impl Service {
             State::Stopping => return Err("Sunucu kapanıyor.".into()),
             State::Starting | State::Running { .. } => return Err("Sunucu zaten açık.".into()),
         }
-        if data.busy.is_some() {
-            return Err(BUSY.into());
-        }
+        not_busy(&data)?;
         if data.record.installed.is_none() || !instance.folder.join(JAR).is_file() {
             // Yarım kalan kurulum baştan yapılır.
             self.begin_install(instance, &mut data, None);
@@ -768,6 +832,8 @@ impl Service {
     async fn run(self, instance: Arc<Instance>, mut input: mpsc::Receiver<Input>) {
         let state = match self.launch(&instance).await {
             Ok(child) => {
+                let (service, started) = (self.clone(), instance.clone());
+                tokio::spawn(async move { service.publish_plugins(&started).await });
                 let marker = instance.folder.join(RUNNING);
                 if let Some(running) = child.id().and_then(Running::of)
                     && let Ok(text) = serde_json::to_vec(&running)
@@ -782,12 +848,17 @@ impl Service {
             }
             Err(reason) => State::Crashed { reason },
         };
+        // Oyun dosyaları bıraktı: bekleyen eklenti değişiklikleri şimdi uygulanır.
+        let settled = instance.clone();
+        let _ = tokio::task::spawn_blocking(move || settle_plugins(&settled)).await;
         let again = {
             let mut data = instance.lock();
             data.input = None;
+            data.loaded = None;
             instance.set(&mut data, state);
             std::mem::take(&mut data.restart)
         };
+        self.publish_plugins(&instance).await;
         // Kapanış yedeği yarıda bıraktırdı; iş birazdan biter.
         let mut waits = 0;
         while again && instance.lock().busy.is_some() && waits < 600 {
@@ -818,6 +889,12 @@ impl Service {
             )
         })?;
         write_properties(&instance.folder, &record, false)?;
+        let listed = instance.clone();
+        let loaded = tokio::task::spawn_blocking(move || {
+            settle_plugins(&listed);
+            listed.plugins.loaded()
+        });
+        instance.lock().loaded = Some(loaded.await.unwrap_or_default());
         process::spawn(&java, &instance.folder, record.memory_mb)
     }
 
@@ -949,6 +1026,7 @@ impl Data {
             orphan: None,
             busy: None,
             backup_tried: None,
+            loaded: None,
             restart: false,
             cancel: None,
         }
@@ -960,6 +1038,7 @@ fn load(
     folder: PathBuf,
     record: Record,
     events: broadcast::Sender<Event>,
+    config: &Config,
 ) -> Instance {
     let installed = record.installed.is_some();
     let orphan = fs::read(folder.join(RUNNING))
@@ -968,6 +1047,9 @@ fn load(
         .filter(|running| running.alive());
     let instance = Instance {
         id,
+        plugins: Plugins::new(folder.clone(), config.plugin_locked),
+        shown_plugins: Mutex::default(),
+        offers: Mutex::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,
@@ -976,6 +1058,7 @@ fn load(
     let saving_off = orphan.is_some() && instance.folder.join(SAVING_OFF).exists();
     if orphan.is_none() {
         instance.mark_saving_off(false);
+        settle_plugins(&instance);
     }
     let state = if saving_off {
         State::Crashed {
@@ -1004,17 +1087,25 @@ fn load(
     instance
 }
 
+/// Bekleyen eklenti değişikliklerini uygular; sunucu kapalıyken çağrılır.
+fn settle_plugins(instance: &Instance) {
+    if let Err(e) = instance.plugins.settle() {
+        instance.say(
+            LineKind::Warn,
+            format!("Eklenti değişikliği uygulanamadı: {e}"),
+        );
+    }
+}
+
 fn not_restoring(data: &Data) -> Result<()> {
     match &data.busy {
-        Some(busy) if busy.restoring => Err("Yedeğe dönülüyor. Bitmesini bekleyin.".into()),
+        Some(busy) if busy.is_restoring() => Err("Yedeğe dönülüyor. Bitmesini bekleyin.".into()),
         _ => Ok(()),
     }
 }
 
 pub fn must_be_closed(data: &Data, action: &str) -> Result<()> {
-    if data.busy.is_some() {
-        return Err(BUSY.into());
-    }
+    not_busy(data)?;
     match data.state {
         State::Installing { .. } => Err("Kurulum sürüyor. Önce iptal edin.".into()),
         State::Starting | State::Running { .. } | State::Stopping => {

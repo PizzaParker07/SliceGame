@@ -32,7 +32,8 @@ pub const REMADE: [&str; 7] = [
     ".console_history",
 ];
 /// Yedekten hiçbir zaman geri yazılmayanlar.
-const OWN: [&str; 4] = [
+const OWN: [&str; 5] = [
+    crate::plugins::WORKSHOP,
     "eula.txt",
     crate::service::JAR,
     "slice-calisan.json",

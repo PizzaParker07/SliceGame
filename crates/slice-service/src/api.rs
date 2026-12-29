@@ -66,6 +66,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
             get(tile),
         )
         .route("/v1/servers/{server}/backups/{file}", get(backup_picture))
+        .route("/v1/plugins/{file}", get(plugin_icon))
         .with_state(api)
         .layer(middleware::from_fn(refuse_browsers))
 }
@@ -141,7 +142,14 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ToService>(&text) {
                     // Yavaş istekler ötekileri bekletmesin.
                     Ok(ask @ ToService {
-                        ask: Ask::Inventory { .. } | Ask::Map { .. } | Ask::Delete { .. },
+                        ask:
+                            Ask::Inventory { .. }
+                            | Ask::Map { .. }
+                            | Ask::Delete { .. }
+                            | Ask::Plugins { .. }
+                            | Ask::FindPlugins { .. }
+                            | Ask::PluginOffer { .. }
+                            | Ask::SwitchPlugin { .. },
                         ..
                     }) => {
                         let (service, answers) = (api.service.clone(), answers.clone());
@@ -212,6 +220,23 @@ async fn send(socket: &mut WebSocket, message: &ToClient) -> bool {
 /// Süresi, ilk farkın yerini ele vermeyen karşılaştırma.
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+async fn plugin_icon(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(file): Path<String>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(project) = file.strip_suffix(".png") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match api.service.modrinth().icon(project).await {
+        Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn backup_picture(
