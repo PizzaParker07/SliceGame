@@ -39,7 +39,7 @@ let kareler = map.scenes(World::Overworld, alan, 16, &degisiklik_listeleri); // 
 - Değişiklikler diskteki dünyanın üstüne konur. Kareler birbirinden bağımsızdır: her liste, o karede
   diskten farklı olan bütün blokları içermelidir. Aynı bloğa son yazılan geçerlidir.
 - Disk her çağrıda yeniden okunur; karo önbelleği kullanılmaz ve değişmez.
-- `scale` 4 ve katları, en çok 32. Ayrıntı blok başına 4 pikseldir, üstü keskin büyütmedir.
+- `scale` 4 ve katları, en çok 32. Dokular yokken ayrıntı blok başına 4 pikseldir, üstü keskin büyütmedir.
 - Sınırlar `MAX_AREA`, `MAX_PIXELS`, `MAX_FRAMES`, `MAX_CHANGES`. Aşılırsa ya da alanda hiç chunk
   yoksa `None`. Üretilmemiş chunk'taki değişiklik yok sayılır, orası saydam kalır.
 - Su akmaz, kum düşmez; yalnızca verilen bloklar değişir.
@@ -79,6 +79,16 @@ map.set_atlas(Arc::new(Atlas::from_folder(klasor)));
 - 26.3'ten beri dünya dosyası varsayılan özellikleri yazmaz; sık görülen varsayılanlar
   `assets.rs` içindeki `usual` işlevindedir.
 - Denenen dosyalar: 1.16.5, 1.21.1 ve 26.4.1.
+
+Atlas özgünse 2B harita da dokuludur:
+
+- Zoom 0 (blok başına 4 piksel) dokunun 4×4'e küçültülmüşüyle, uzak zoom'lar ondan küçültülerek çizilir.
+- `map.close(world, x, z)` yakın karodur: 32×32 blok, blok başına 16 piksel, 512×512 PNG. Bir zoom 0
+  karosunda 4×4 tanesi vardır. Dokular yoksa `None`. Diske saklanmaz.
+- `scene`/`scenes`, `scale` 16'nın katıysa dokunun bütün ayrıntısını gösterir.
+- Dikey duran bitki ve ekinlerin resmi yere yatırılır. Çiçekler zoom 0'da bizim noktalarımızla kalır.
+- Önbellek hangi dokuyla çizildiğini bilir; `set_atlas` sonrası karolar kendiliğinden yenilenir ama
+  `refresh` bunu bildirmez.
 
 ## Komut satırı örnekleri
 
