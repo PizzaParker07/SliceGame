@@ -1,0 +1,91 @@
+//! Testler için sahte `java`: Paper'ın konsol biçimini taklit eder. Gerçek
+//! Minecraft içermez. Davranışı çalışma klasöründeki `sahte.txt` belirler.
+
+use std::{fs, io::BufRead, process::exit, time::Duration};
+
+const UUID: &str = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+
+fn info(text: &str) {
+    println!("[12:00:00 INFO]: {text}");
+}
+
+/// Gerçek Paper 26.3 komut yanıtlarının başına bunu koyar, eskiler koymaz.
+fn reply(text: &str) {
+    let old = fs::exists("eski.txt").unwrap_or(false);
+    info(&format!("{}{text}", if old { "" } else { "System chat: " }));
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-version") {
+        eprintln!("Property settings:\n    java.specification.version = 25\n");
+        return;
+    }
+    assert!(args.iter().any(|a| a.starts_with("-Xmx")), "{args:?}");
+    assert!(fs::exists("server.jar").unwrap());
+    let mode = fs::read_to_string("sahte.txt").unwrap_or_default();
+    println!("Starting org.bukkit.craftbukkit.Main");
+    if !fs::read_to_string("eula.txt").is_ok_and(|t| t.contains("eula=true")) {
+        info(
+            "You need to agree to the EULA in order to run the server. Go to eula.txt for more info.",
+        );
+        return;
+    }
+    if mode == "port" {
+        println!("[12:00:00 WARN]: **** FAILED TO BIND TO PORT!");
+        return;
+    }
+    info("Preparing level \"world\"");
+    info("Done (1.234s)! For help, type \"help\"");
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        match line.as_str() {
+            "stop" if mode == "takil" => {}
+            "stop" => {
+                info("Stopping the server");
+                return;
+            }
+            "gir" => {
+                info(&format!("UUID of player Ali is {UUID}"));
+                info("Ali[/127.0.0.1:5000] logged in with entity id 7 at ([world]1.0, 64.0, 2.0)");
+                info("Ali joined the game");
+                info("<Ali> selam köy");
+            }
+            "cik" => {
+                info("Ali lost connection: Disconnected");
+                info("Ali left the game");
+            }
+            "yuk" => {
+                std::thread::spawn(|| {
+                    loop {
+                        std::hint::spin_loop();
+                    }
+                });
+            }
+            "cok" => {
+                println!("[12:00:00 ERROR]: Encountered an unexpected exception");
+                println!("java.lang.IllegalStateException: bozuldu");
+                println!("\tat net.minecraft.Server.run(Server.java:1)");
+                exit(1);
+            }
+            "save-all" => {
+                reply("Saving the game (this may take a moment!)");
+                reply("Saved the game");
+            }
+            "tps" => reply("TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0"),
+            "data get entity Ali Dimension" => {
+                reply("Ali has the following entity data: \"minecraft:overworld\"");
+            }
+            "data get entity Ali Pos" => {
+                reply("Ali has the following entity data: [10.5d, 70.0d, -20.5d]");
+            }
+            "data get entity Ali Health" => reply("Ali has the following entity data: 12.0f"),
+            "data get entity Ali" => reply(
+                r#"Ali has the following entity data: {Pos: [1.5d, 64.0d, 2.5d], Dimension: "minecraft:overworld", Health: 20.0f, foodLevel: 18, XpLevel: 3, XpP: 0.5f, playerGameType: 0, Inventory: [{Slot: 0b, id: "minecraft:bread", count: 5}]}"#,
+            ),
+            other => reply(&format!("komut: {other}")),
+        }
+    }
+    // Paper, konsolu kapanınca da çalışmayı sürdürür.
+    std::thread::sleep(Duration::from_secs(60));
+}

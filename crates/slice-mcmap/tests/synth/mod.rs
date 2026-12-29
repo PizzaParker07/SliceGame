@@ -559,7 +559,7 @@ fn tree(w: &mut Synth, x: i32, y: i32, z: i32, radius: i32, kind: &str) {
                 let corner = i.abs() == r && j.abs() == r;
                 let ragged = corner || i.abs().max(j.abs()) == radius;
                 if (corner && hash(x + i, z + j, 4) > 0.3)
-                    || (ragged && hash(x + i, z + j, 5 + level as u32) > 0.8)
+                    || (ragged && hash(x + i, z + j, 5u32.wrapping_add(level as u32)) > 0.8)
                 {
                     continue;
                 }
