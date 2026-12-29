@@ -13,6 +13,10 @@ use crate::{
 
 /// Zoom 0'da karonun kenarı, blok.
 const SIDE: f32 = 128.0;
+/// Blok başına 16 piksellik yakın karo; servisteki adresi `close`. Ekranda en üstte durur.
+pub const CLOSE: u8 = u8::MAX;
+/// Bir blok ekranda bu kadar piksel olunca yakın karolar istenir.
+const NEAR: f32 = 9.0;
 /// Bellekte tutulan en çok karo.
 const KEEP: usize = 96;
 /// Boş alanın rengi: dünya, Nether, End.
@@ -48,8 +52,17 @@ pub struct Tiles {
     trash: Vec<Picture>,
 }
 
+/// Karonun kenarı, blok.
+fn side(zoom: u8) -> f32 {
+    if zoom == CLOSE {
+        SIDE / 4.0
+    } else {
+        SIDE * (1u32 << zoom) as f32
+    }
+}
+
 pub fn room(tile: Tile) -> Room {
-    let side = SIDE * (1u32 << tile.zoom) as f32;
+    let side = side(tile.zoom);
     let (x, z) = (tile.x as f32 * side, tile.z as f32 * side);
     [x, z, x + side, z + side]
 }
@@ -60,7 +73,7 @@ pub fn zoom_for(scale: f32, most: u8) -> u8 {
 }
 
 fn corners(view: &View, area: Spot, zoom: u8) -> (Tile, Tile) {
-    let side = SIDE * (1u32 << zoom) as f32;
+    let side = side(zoom);
     let at = |px| {
         let (x, z) = view.spot(px, area);
         Tile {
@@ -91,6 +104,17 @@ impl Tiles {
         wanted.sort_by_key(|t| {
             ((t.x as f32 - middle.0).abs() + (t.z as f32 - middle.1).abs()) as i32
         });
+        if view.scale >= NEAR {
+            let (a, b) = corners(view, area, CLOSE);
+            for z in a.z..=b.z {
+                for x in a.x..=b.x {
+                    let tile = Tile { zoom: CLOSE, x, z };
+                    if self.request(dim, tile) {
+                        wanted.push(tile);
+                    }
+                }
+            }
+        }
         self.trim();
         wanted
     }
@@ -117,9 +141,22 @@ impl Tiles {
     }
 
     pub fn stale(&mut self, dim: usize, tile: Tile) {
-        if let Some(slot) = self.slots.get_mut(&(dim, tile)) {
-            slot.fresh = false;
-            slot.late = slot.asked;
+        let mut old = |tile| {
+            if let Some(slot) = self.slots.get_mut(&(dim, tile)) {
+                slot.fresh = false;
+                slot.late = slot.asked;
+            }
+        };
+        old(tile);
+        // İçindeki yakın karolar için ayrı haber gelmez.
+        if tile.zoom == 0 {
+            for i in 0..16 {
+                old(Tile {
+                    zoom: CLOSE,
+                    x: tile.x * 4 + i % 4,
+                    z: tile.z * 4 + i / 4,
+                });
+            }
         }
     }
 
@@ -193,7 +230,12 @@ impl Tiles {
             })
             .filter_map(|((_, tile), slot)| Some((*tile, slot.drawn.as_ref()?.picture.clone())))
             .collect();
-        seen.sort_by_key(|(t, _)| (t.zoom == zoom, std::cmp::Reverse(t.zoom), t.x, t.z));
+        // Uzaktan bakınca yakın karolar küçülüp karıncalanır; o zaman çizilmezler.
+        seen.retain(|(t, _)| t.zoom != CLOSE || view.scale >= NEAR * 0.7);
+        seen.sort_by_key(|(t, _)| {
+            let near = t.zoom == CLOSE;
+            (near, t.zoom == zoom, std::cmp::Reverse(t.zoom), t.x, t.z)
+        });
         seen.into_iter()
             .map(|(tile, picture)| (picture, room(tile)))
             .collect()
@@ -304,6 +346,40 @@ mod tests {
         assert_eq!(tiles.want(0, &view, AREA, 8), vec![first]);
         tiles.arrive(0, first, Ok(None));
         assert!(tiles.want(0, &view, AREA, 8).is_empty());
+    }
+
+    #[test]
+    fn close_tiles_come_when_near_and_lie_on_top() {
+        let mut tiles = Tiles::default();
+        assert!(
+            tiles
+                .want(0, &view((0.0, 0.0), 6.0), AREA, 8)
+                .iter()
+                .all(|t| t.zoom != CLOSE)
+        );
+        let near = view((0.0, 0.0), 20.0);
+        let asked = tiles.want(0, &near, AREA, 8);
+        assert!(asked.iter().any(|t| t.zoom == CLOSE));
+        for tile in asked {
+            let image = RgbaImage::from_pixel(64, 64, image::Rgba([9, 99, 9, 255]));
+            tiles.arrive(0, tile, Ok(Some(drawn(image, tile.zoom))));
+        }
+        let (_, last) = tiles.layers(0, &near, AREA, 8).pop().unwrap();
+        assert_eq!(last[2] - last[0], 32.0);
+        tiles.stale(
+            0,
+            Tile {
+                zoom: 0,
+                x: -1,
+                z: 0,
+            },
+        );
+        let again = tiles.want(0, &near, AREA, 8);
+        assert!(again.contains(&Tile {
+            zoom: CLOSE,
+            x: -1,
+            z: 0
+        }));
     }
 
     #[test]

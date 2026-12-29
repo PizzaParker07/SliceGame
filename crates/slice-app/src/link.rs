@@ -23,6 +23,7 @@ use tungstenite::{Message, WebSocket};
 use crate::{
     art::{Picture, picture},
     harms::Shot,
+    tiles::CLOSE,
 };
 
 /// Bulanık kopya için küçültülmüş karonun kenarı.
@@ -46,7 +47,8 @@ enum Want {
     Icon(String),
     Item(SharedString),
     Harm(ServerId, Shot),
-    Solid(ServerId, World, (i32, i32)),
+    /// Son alan: 128 blokluk kaba, uzak parça mı?
+    Solid(ServerId, World, (i32, i32), bool),
     Atlas(ServerId),
 }
 
@@ -67,7 +69,7 @@ pub enum News {
     /// Zararın resmi.
     Harm(ServerId, Shot, Option<Picture>),
     /// 3B parça. `Ok(None)`: orada dünya yok.
-    Solid(ServerId, World, (i32, i32), Result<Option<Piece>, ()>),
+    Solid(ServerId, World, (i32, i32), bool, Result<Option<Piece>, ()>),
     Atlas(ServerId, Option<RgbaImage>),
 }
 
@@ -122,17 +124,18 @@ impl Link {
                             let got = door.and_then(|door| fetch(&door, &path));
                             News::Harm(server, shot, got.ok().flatten().map(picture))
                         }
-                        Want::Solid(server, world, at) => {
+                        Want::Solid(server, world, at, far) => {
                             let got = door.and_then(|door| {
                                 let (name, (x, z)) = (world_name(world), at);
                                 let path = format!(
-                                    "/v1/servers/{}/worlds/{name}/solid/{x}/{z}.bin",
-                                    server.0
+                                    "/v1/servers/{}/worlds/{name}/{}/{x}/{z}.bin",
+                                    server.0,
+                                    if far { "far" } else { "solid" }
                                 );
                                 let bytes = download(&door, &path)?;
                                 bytes.map(|b| Piece::read(&b).ok_or(())).transpose()
                             });
-                            News::Solid(server, world, at, got)
+                            News::Solid(server, world, at, far, got)
                         }
                         Want::Atlas(server) => {
                             let path = format!("/v1/servers/{}/atlas.png", server.0);
@@ -204,8 +207,8 @@ impl Link {
         self.takeover.store(true, Ordering::SeqCst);
     }
 
-    pub fn solid(&self, server: ServerId, world: World, at: (i32, i32)) {
-        let _ = self.wants.send(Want::Solid(server, world, at));
+    pub fn solid(&self, server: ServerId, world: World, at: (i32, i32), far: bool) {
+        let _ = self.wants.send(Want::Solid(server, world, at, far));
     }
 
     pub fn atlas(&self, server: ServerId) {
@@ -465,7 +468,12 @@ fn world_name(world: World) -> &'static str {
 fn tile(door: &Door, ask: &TileAsk) -> Result<Option<Drawn>, ()> {
     let Tile { zoom, x, z } = ask.tile;
     let (server, world) = (&ask.server.0, world_name(ask.world));
-    let path = format!("/v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{z}.png");
+    let place = if zoom == CLOSE {
+        "close".into()
+    } else {
+        format!("tiles/{zoom}")
+    };
+    let path = format!("/v1/servers/{server}/worlds/{world}/{place}/{x}/{z}.png");
     Ok(fetch(door, &path)?.map(|full| drawn(full, zoom)))
 }
 

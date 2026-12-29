@@ -421,9 +421,9 @@ impl Shell {
                     live.tiles.arrive(dim_of(ask.world), ask.tile, got);
                 }
             }
-            News::Solid(server, world, at, got) => {
+            News::Solid(server, world, at, far, got) => {
                 if let Some(deep) = &mut live.deep {
-                    deep.arrive(&server, world, at, got, self.turn);
+                    deep.arrive((&server, world), (at, far), got, self.turn);
                 }
             }
             News::Atlas(server, atlas) => {
