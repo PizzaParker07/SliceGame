@@ -62,6 +62,24 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 - Nether'da tavan kaldırılır: her sütunda en az 8 blokluk ilk salonun üstü, salon yoksa y 96'dan yukarısı.
 - Zoom 0 karosu değişince içindeki 4×4 parça eskir.
 
+### Özgün dokular
+
+```rust
+// klasör/assets/minecraft/{blockstates,models,textures/block,textures/colormap}
+map.set_atlas(Arc::new(Atlas::from_folder(klasor)));
+```
+
+- Dokular Mojang'ındır: repoda, testte ya da pakette yoktur. Servis kullanıcı isteyince indirir.
+- `models/block` ve `blockstates` JSON'ları olduğu gibi, dokular `.png` olarak gerekir. Modeller
+  gerektikçe okunur; klasör atlas kullanıldığı sürece durmalıdır.
+- Eksik ya da bozuk dosya hata değildir, o blok kendi desenimizle çizilir. Oyunun kodla çizdiği
+  bloklar (sancak, kafa, eski sürümlerde yatak ve sandık) da kaba biçimdedir.
+- Dokular 16×16'ya getirilir, animasyonların ilk karesi kullanılır. Rastgele dönen görünüşlerin
+  ilki seçilir. Yaprakların boşlukları koyu renkle doldurulur.
+- 26.3'ten beri dünya dosyası varsayılan özellikleri yazmaz; sık görülen varsayılanlar
+  `assets.rs` içindeki `usual` işlevindedir.
+- Denenen dosyalar: 1.16.5, 1.21.1 ve 26.4.1.
+
 ## Komut satırı örnekleri
 
 ```sh
@@ -70,7 +88,7 @@ cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # b
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
-cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png   # 3B parçaların basit görüntüsü
+cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR]  # 3B parçaların basit görüntüsü
 ```
 
 ## Okunan biçimler
@@ -103,8 +121,8 @@ ya da üretimi bitmemiş chunk saydam kalır.
 
 ## Renkler
 
-Hepsi `src/blocks.rs` ve `src/biomes.rs` içinde elle seçildi; oyunun ya da modların dosyalarından
-alınmadı. Tabloda olmayan blok adındaki kelimelerden tahmin edilir: malzeme (`copper`, `marble`,
+Dokular yokken kullanılan renkler `src/blocks.rs` ve `src/biomes.rs` içinde elle seçildi; oyunun ya
+da modların dosyalarından alınmadı. Tabloda olmayan blok adındaki kelimelerden tahmin edilir: malzeme (`copper`, `marble`,
 `maple`), boya (`red_`), biçim (`_ore`, `_leaves`, `_slab`, `glass`). Hiçbiri tanınmazsa mod bloğu,
 modunun ad alanından türeyen griye yakın bir tonda çizilir; aynı modun blokları birlikte durur.
 

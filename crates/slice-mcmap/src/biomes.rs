@@ -80,6 +80,68 @@ pub fn get(index: u8) -> &'static Biome {
     &TABLE[(index as usize).min(TABLE.len() - 1)].1
 }
 
+/// Özgün dokular için renkler: oyunun 256×256'lık renk haritalarından, sıcaklık ve yağışa göre.
+/// Her biyom için çim, yaprak, su.
+pub fn original(grass: &[[u8; 4]], foliage: &[[u8; 4]]) -> Vec<[[u8; 3]; 3]> {
+    let hex = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+    let pick = |map: &[[u8; 4]], heat: f32, rain: f32| {
+        let (heat, rain) = (
+            heat.clamp(0.0, 1.0),
+            rain.clamp(0.0, 1.0) * heat.clamp(0.0, 1.0),
+        );
+        let at = ((1.0 - rain) * 255.0) as usize * 256 + ((1.0 - heat) * 255.0) as usize;
+        map.get(at).map_or([128; 3], |p| [p[0], p[1], p[2]])
+    };
+    let each = TABLE.iter().map(|(name, _)| {
+        let (heat, rain) = match *name {
+            "birch" => (0.6, 0.6),
+            "jungle" => (0.95, 0.9),
+            "savanna" | "desert" | "badlands" => (1.0, 0.0),
+            "snowy" | "frozen" | "grove" => (0.0, 0.5),
+            "taiga" => (0.25, 0.8),
+            "windswept" => (0.2, 0.3),
+            "meadow" | "cherry" => (0.5, 0.8),
+            "warm_ocean" | "lukewarm" | "cold_ocean" => (0.5, 0.5),
+            "mushroom" => (0.9, 1.0),
+            "" => (0.8, 0.4),
+            _ => (0.7, 0.8),
+        };
+        let (mut top, mut leaf) = (pick(grass, heat, rain), pick(foliage, heat, rain));
+        match *name {
+            "dark_forest" => {
+                let shade = hex(0x28340a);
+                top = std::array::from_fn(|i| ((top[i] as u16 + shade[i] as u16) / 2) as u8);
+            }
+            "swamp" => (top, leaf) = (hex(0x6a7039), hex(0x6a7039)),
+            "mangrove" => (top, leaf) = (hex(0x6a7039), hex(0x8db127)),
+            "badlands" => (top, leaf) = (hex(0x90814d), hex(0x9e814d)),
+            "cherry" => (top, leaf) = (hex(0xb6db61), hex(0xb6db61)),
+            "pale_garden" => (top, leaf) = (hex(0x778272), hex(0x878d76)),
+            _ => {}
+        }
+        let water = match *name {
+            "swamp" => 0x617b64,
+            "mangrove" => 0x3a7a6a,
+            "warm_ocean" => 0x43d5ee,
+            "lukewarm" => 0x45adf2,
+            "cold_ocean" | "snowy" => 0x3d57d6,
+            "frozen" => 0x3938c9,
+            "cherry" => 0x5db7ef,
+            "meadow" => 0x0e4ecf,
+            "pale_garden" => 0x76889d,
+            _ => 0x3f76e4,
+        };
+        [top, leaf, hex(water)]
+    });
+    each.collect()
+}
+
+/// Kendi renklerimiz, `original` ile aynı düzende.
+pub fn own() -> Vec<[[u8; 3]; 3]> {
+    let each = TABLE.iter().map(|(_, b)| [b.grass, b.foliage, b.water]);
+    each.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,8 +12,7 @@ use slice_proto::World;
 use slice_proto::solid::{Piece, UNIT, Vertex};
 
 use crate::atlas::{Atlas, REPEAT};
-use crate::biomes;
-use crate::model::{self, CROSS, DOWN, Fluid, Model, Paint, Side, State, UP, opposite};
+use crate::model::{self, CROSS, DOWN, Fluid, Model, Paint, Spot, State, UP, opposite};
 use crate::surface::{Block, Chunk};
 
 /// Açılmış chunk NBT'si bundan büyükse örülmez.
@@ -87,7 +86,7 @@ const ALONG: [(usize, usize); 6] = [(5, 2), (4, 2), (1, 4), (1, 5), (0, 2), (1, 
 
 #[derive(Clone, Copy, PartialEq)]
 struct Face {
-    side: Side,
+    spot: Spot,
     tint: [u8; 3],
     ao: [u8; 4],
     light: [u8; 4],
@@ -115,6 +114,7 @@ pub fn piece(chunks: &[Option<Chunk>; 16], world: World, atlas: &Atlas) -> Optio
     grid.find_sky();
     grid.creep_in();
     let mut tints = Tints {
+        atlas,
         chunks,
         bottom: grid.bottom,
         known: HashMap::new(),
@@ -392,9 +392,13 @@ impl<'a> Grid<'a> {
             return None;
         }
         let (ao, light) = self.shade(to, dir);
+        let (spot, tint) = match side.paint {
+            Paint::Baked(first) => (atlas.baked(first, tints.biome(at)), [255; 3]),
+            paint => (side.spot, tints.colour(paint, at)),
+        };
         Some(Face {
-            side,
-            tint: tints.colour(side.paint, at),
+            spot,
+            tint,
             ao,
             light,
             drop,
@@ -452,7 +456,7 @@ impl<'a> Grid<'a> {
                     bounds[4] -= face.drop;
                 }
                 let at = model::corners(bounds, dir);
-                let [u, v] = face.side.spot;
+                let [u, v] = face.spot;
                 let (right, low) = (u + w as u16 * 16, v + h as u16 * 16);
                 let uv = [[u, v], [u, low], [right, low], [right, v]];
                 push(
@@ -509,7 +513,9 @@ impl<'a> Grid<'a> {
                 let row = y * LAYER + (z + FIRST) * WIDE + FIRST;
                 for x in 0..SIDE {
                     let at = row + x;
-                    if self.cells[at] == 0 || self.flag(at) & OTHER == 0 || !self.visible(at) {
+                    let flags = self.flag(at);
+                    // Dolu blok kendi içinden görünmez; yüzlerine tek tek bakılır.
+                    if flags & OTHER == 0 || (flags & OPAQUE == 0 && !self.visible(at)) {
                         continue;
                     }
                     let corner = [
@@ -542,7 +548,7 @@ impl<'a> Grid<'a> {
                 let Some(to) = self.beyond(at, dir as usize) else {
                     continue;
                 };
-                if self.hidden(model, to, dir as usize) {
+                if self.hidden(model, to, dir as usize) || !self.visible(to) {
                     continue;
                 }
                 let beyond = self.light(to);
@@ -552,7 +558,16 @@ impl<'a> Grid<'a> {
                 .at
                 .map(|p| std::array::from_fn(|k| p[k].saturating_add(corner[k])));
             let tint = tints.colour(quad.paint, at);
-            let light = [light[0] << 4 | light[1]; 4];
+            let (ao, light) = match quad.cull {
+                // Bloğun bütün bir yanı: tam küptekiyle aynı gölge.
+                Some(dir) if quad.at == model::corners(model::FULL, dir as usize) => {
+                    match self.beyond(at, dir as usize) {
+                        Some(to) => self.shade(to, dir as usize),
+                        None => continue,
+                    }
+                }
+                _ => ([3; 4], [light[0] << 4 | light[1]; 4]),
+            };
             push(
                 piece,
                 model.clear,
@@ -560,7 +575,7 @@ impl<'a> Grid<'a> {
                 quad.uv,
                 quad.dir,
                 tint,
-                [3; 4],
+                ao,
                 light,
             );
         }
@@ -714,21 +729,29 @@ fn push(
 
 /// Biyom renkleri; 5×5 ortalamayla yumuşar, 2B haritadaki gibi.
 struct Tints<'a, 'b> {
+    atlas: &'a Atlas,
     chunks: &'a [Option<Chunk<'b>>; 16],
     bottom: i32,
     known: HashMap<(usize, usize), [[u8; 3]; 3]>,
 }
 
 impl Tints<'_, '_> {
+    fn biome(&self, at: usize) -> u8 {
+        let (x, y, z) = (at % WIDE, at / LAYER, at / WIDE % WIDE);
+        let chunk = self.chunks[z / 16 * 4 + x / 16].as_ref();
+        chunk.map_or(u8::MAX, |c| c.biome(x % 16, y as i32 + self.bottom, z % 16))
+    }
+
     fn colour(&mut self, paint: Paint, at: usize) -> [u8; 3] {
         let kind = match paint {
             Paint::Fixed(rgb) => return rgb,
+            Paint::Baked(_) => return [255; 3],
             Paint::Grass => 0,
             Paint::Foliage => 1,
             Paint::Water => 2,
         };
         let (column, y) = (at % LAYER, at / LAYER);
-        let (chunks, bottom) = (self.chunks, self.bottom);
+        let (chunks, bottom, atlas) = (self.chunks, self.bottom, self.atlas);
         // Biyom yükseklikle seyrek değişir: dört blokta bir bakmak yeter.
         let known = self.known.entry((column, y / 4)).or_insert_with(|| {
             let (x, z) = (column % WIDE, column / WIDE);
@@ -745,9 +768,8 @@ impl Tints<'_, '_> {
                     let Some(biome) = biome(x, z) else {
                         continue;
                     };
-                    let biome = biomes::get(biome);
+                    let all = atlas.biome(biome);
                     count += 1;
-                    let all = [biome.grass, biome.foliage, biome.water];
                     for (sum, value) in sum.iter_mut().flatten().zip(all.iter().flatten()) {
                         *sum += *value as u32;
                     }
