@@ -4,7 +4,10 @@
 //! Harita karoları: `GET /v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{z}.png`.
 //! Yedeğin resmi: `GET /v1/servers/{server}/backups/{backup}.png`.
 //! Eklenti simgesi: `GET /v1/plugins/{project}.png`, servis Modrinth'ten alıp küçültür.
-//! Ayrıntılar: docs/mimari.md, docs/eklentiler.md
+//! Eşya simgesi: `GET /v1/items/{ad}.png`, örneğin `diamond_sword`.
+//! Zararın resmi: `GET /v1/servers/{server}/harms/{harm}/{adım}.png`; adım `0..=steps` ya da
+//! `now`.
+//! Ayrıntılar: docs/mimari.md, docs/eklentiler.md, docs/zararlar.md
 
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +72,8 @@ pub struct Server {
     pub port: u16,
     pub slots: u32,
     pub memory_mb: u32,
+    /// Yalnızca izin verilenler girebilir. Minecraft 26.3'ten beri oyunun varsayılanı.
+    pub invite_only: bool,
     #[serde(flatten)]
     pub state: State,
 }
@@ -82,6 +87,7 @@ pub struct NewServer {
     pub port: u16,
     pub slots: u32,
     pub memory_mb: u32,
+    pub invite_only: bool,
 }
 
 /// Çalışan sunucuda değişiklik bir sonraki açılışta geçerli olur. `None` olan alana dokunulmaz.
@@ -91,6 +97,8 @@ pub struct Change {
     pub port: Option<u16>,
     pub slots: Option<u32>,
     pub memory_mb: Option<u32>,
+    /// Açık sunucuda hemen geçerli olur.
+    pub invite_only: Option<bool>,
 }
 
 /// Minecraft dünyaları. Rust'ta tek dünya vardır ve `Overworld` sayılır.
@@ -194,6 +202,80 @@ pub struct BackupPlan {
     pub every_hours: Option<u32>,
     /// Saklanacak `Scheduled` yedek sayısı. Ötekiler kendiliğinden silinmez.
     pub keep: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goods {
+    /// "minecraft:diamond"
+    pub id: String,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Player,
+    /// Kimin patlattığı bilinmeyen TNT.
+    Tnt,
+    Creeper,
+    Fire,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Culprit {
+    pub cause: Cause,
+    /// Oyuncunun adı; öteki nedenlerde kayıttaki ad.
+    pub name: String,
+    pub broken: u32,
+    pub taken: Vec<Goods>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarmState {
+    /// Zarar duruyor.
+    Open,
+    /// Yalnızca sandıktan alınanlar geri kondu.
+    ItemsBack,
+    Undone,
+}
+
+/// Bir oyuncunun yaptığı yere başkasının verdiği zarar; yakın yer ve zamandakiler tek olaydır.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Harm {
+    pub id: String,
+    pub world: World,
+    /// Yeri yapan oyuncu.
+    pub victim: String,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// Resimlerin gösterdiği yer, blok: `[x0, z0, x1, z1)`, 3:2.
+    pub view: [i32; 4],
+    /// Çok zarar verenden aza.
+    pub culprits: Vec<Culprit>,
+    pub broken: u32,
+    /// Kırılan bloklar ve alınan eşyalar, çoktan aza.
+    pub lost: Vec<Goods>,
+    /// Zararın olduğu anlar, `from_ms`..`to_ms` içinde 0..=1.
+    pub marks: Vec<f32>,
+    /// Oynatmanın son adımı. 0 zarardan öncesi, `steps` zararın tamamı.
+    pub steps: u8,
+    pub state: HarmState,
+}
+
+/// Blokları kaydeden eklentinin (CoreProtect) durumu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "recorder", rename_all = "snake_case")]
+pub enum Recorder {
+    Missing,
+    /// Kurulu ama sunucu yeniden başlayınca kaydetmeye başlayacak.
+    Waits,
+    Ready,
+    /// Kurulu ama kayıtları okunamıyor.
+    Broken {
+        reason: String,
+    },
 }
 
 /// Sunucuda duran bir eklenti dosyası.
@@ -374,6 +456,32 @@ pub enum Ask {
         server: ServerId,
         plan: BackupPlan,
     },
+    /// İzin listesi.
+    Allowed {
+        server: ServerId,
+    },
+    /// Oyuncuya girme izni verir ya da iznini alır.
+    Allow {
+        server: ServerId,
+        name: String,
+        on: bool,
+    },
+    /// Son 30 günün zararları, yeniden eskiye.
+    Harms {
+        server: ServerId,
+    },
+    /// Yalnızca bu olayın yerini ve kişilerini geri alır. Sunucu açık olmalı.
+    UndoHarm {
+        server: ServerId,
+        harm: String,
+        /// Yalnızca sandıktan alınanlar.
+        items_only: bool,
+    },
+    /// Geri almayı bozar.
+    RedoHarm {
+        server: ServerId,
+        harm: String,
+    },
     Plugins {
         server: ServerId,
     },
@@ -473,6 +581,14 @@ pub enum Reply {
     PluginOffer {
         offer: PluginOffer,
     },
+    Allowed {
+        names: Vec<String>,
+    },
+    Harms {
+        #[serde(flatten)]
+        recorder: Recorder,
+        harms: Vec<Harm>,
+    },
 }
 
 /// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
@@ -503,6 +619,28 @@ pub enum Event {
         server: ServerId,
         backups: Vec<Backup>,
         plan: BackupPlan,
+    },
+    /// İzin listesinin son hâli.
+    Allowed {
+        server: ServerId,
+        names: Vec<String>,
+    },
+    /// Listede olmayan biri girmek istedi ve geri çevrildi.
+    Knock {
+        server: ServerId,
+        name: String,
+    },
+    Harms {
+        server: ServerId,
+        #[serde(flatten)]
+        recorder: Recorder,
+        harms: Vec<Harm>,
+    },
+    /// Geri alma ilerledi. `None`: bitti.
+    HarmWork {
+        server: ServerId,
+        work: Option<Work>,
+        error: Option<String>,
     },
     /// Eklenti listesinin son hâli, ada göre sıralı.
     Plugins {
@@ -563,10 +701,23 @@ mod tests {
             port: 25565,
             slots: 40,
             memory_mb: 4096,
+            invite_only: true,
             state: State::Running { since_ms: 5 },
         };
         let event = ToClient::Event {
             event: Event::Server { server },
+        };
+        let text = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<ToClient>(&text).unwrap(), event);
+
+        let event = ToClient::Event {
+            event: Event::Harms {
+                server: ServerId("koy-smp".into()),
+                recorder: Recorder::Broken {
+                    reason: "kilitli".into(),
+                },
+                harms: Vec::new(),
+            },
         };
         let text = serde_json::to_string(&event).unwrap();
         assert_eq!(serde_json::from_str::<ToClient>(&text).unwrap(), event);
