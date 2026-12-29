@@ -16,6 +16,7 @@ use crate::MAX_ZOOM;
 use crate::atlas::{Atlas, PIXELS};
 use crate::blocks::{self, AIR};
 use crate::draw::{self, TILE};
+use crate::far;
 use crate::nbt::Broken;
 use crate::places::Places;
 use crate::png_file;
@@ -27,7 +28,7 @@ use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCAL
 /// Çizim değişince artır: eski önbellek geçersiz olur.
 const RENDER_VERSION: u64 = 5;
 /// 3B örme değişince artır: servisin sakladığı parçalar geçersiz olur.
-const SOLID_VERSION: u64 = 1;
+const SOLID_VERSION: u64 = 2;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 /// Yakın karonun kenarı, blok.
@@ -542,6 +543,19 @@ impl Dimension {
             chunk.map(|c| c.surface(&Edits::new())).transpose()
         };
         read().map_err(|_: Broken| ReadError::Broken)
+    }
+
+    pub fn far_stamp(&self, atlas: &Atlas, at: At) -> Option<u64> {
+        let print = lock(&self.state).print(0, at)?;
+        Some(blend(blend(print, atlas.id), SOLID_VERSION))
+    }
+
+    pub fn far(&self, atlas: &Atlas, at: At) -> Option<Piece> {
+        lock(&self.state).print(0, at)?;
+        let (surfaces, _) = self.surfaces(around(at));
+        let piece = far::piece(at, atlas, |x, z| surfaces.get(&(x, z)).map(|s| &**s));
+        // Karoda yalnızca yarım chunk varsa çizilecek bir şey de yoktur.
+        (!piece.solid.is_empty()).then_some(piece)
     }
 
     pub fn places(&self) -> Vec<Place> {

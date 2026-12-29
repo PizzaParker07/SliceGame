@@ -27,7 +27,7 @@ pub struct Vertex {
     pub face: u8,
     /// Gök ışığı üst 4 bit, blok ışığı alt 4 bit.
     pub light: u8,
-    /// 1 su yüzeyi (akan ve duran), öteki her şeyde 0.
+    /// 1 su yüzeyi (akan ve duran), 2 ışık yayan yüz (lav, ateş, meşale, fener...), ötekiler 0.
     pub spare: u8,
 }
 
