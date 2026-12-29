@@ -68,6 +68,10 @@ fn main() {
                 println!("\tat net.minecraft.Server.run(Server.java:1)");
                 exit(1);
             }
+            "save-all" => {
+                reply("Saving the game (this may take a moment!)");
+                reply("Saved the game");
+            }
             "tps" => reply("TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0"),
             "data get entity Ali Dimension" => {
                 reply("Ali has the following entity data: \"minecraft:overworld\"");

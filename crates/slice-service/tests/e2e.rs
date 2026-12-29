@@ -1,5 +1,8 @@
 //! Sahte indirme kaynakları ve sahte sunucuyla uçtan uca.
 
+#[path = "../../slice-mcmap/tests/synth/mod.rs"]
+mod synth;
+
 use std::{
     fs,
     io::Write,
@@ -16,7 +19,7 @@ use axum::{Router, body::Bytes, extract::Request, http::StatusCode, response::In
 use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use slice_proto::*;
-use slice_service::{Config, NoTiles, Service, api, files, install::Sources};
+use slice_service::{Config, Service, api, files, install::Sources};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -87,6 +90,9 @@ async fn serve(router: Router) -> SocketAddr {
     address
 }
 
+/// Adında bu geçen indirme hiç bitmez.
+const STUCK: &str = "takilan-indirme";
+
 /// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz.
 async fn upstream(corrupt: Arc<AtomicBool>) -> Sources {
     let (java_name, java) = java_archive();
@@ -108,11 +114,17 @@ async fn upstream(corrupt: Arc<AtomicBool>) -> Sources {
                 serde_json::json!([build(9, "ALPHA"), build(7, "STABLE"), build(8, "STABLE")])
             }
             "/mc/game/version_manifest_v2.json" => serde_json::json!({"versions": [
-                {"id": "26.3", "url": format!("{base}/26.3.json")}]}),
+                {"id": "26.3", "url": format!("{base}/26.3.json")},
+                {"id": "1.21", "url": format!("{base}/26.3.json")}]}),
             "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25}}),
             "/assets/latest/25/hotspot" => serde_json::json!([{"binary": {"package": {
                 "name": java_name, "link": format!("{base}/java"),
                 "checksum": sha(&java), "size": java.len()}}}]),
+            "/projects/paper/versions/1.21/builds" => {
+                let mut stuck = build(1, "STABLE");
+                stuck["downloads"]["server:default"]["url"] = format!("{base}/{STUCK}").into();
+                serde_json::json!([stuck])
+            }
             "/jar" => {
                 let jar = if corrupt.load(Ordering::SeqCst) {
                     &b"bozuk paper jar"[..]
@@ -123,6 +135,13 @@ async fn upstream(corrupt: Arc<AtomicBool>) -> Sources {
                 return std::future::ready(response);
             }
             "/java" => return std::future::ready(java.clone().into_response()),
+            path if path.contains(STUCK) => {
+                // Başı gelir, gerisi gelmez.
+                let start = futures_util::stream::once(async { Ok::<_, Error>(JAR[..4].to_vec()) });
+                let body = start.chain(futures_util::stream::pending());
+                let response = axum::body::Body::from_stream(body).into_response();
+                return std::future::ready(response);
+            }
             _ => return std::future::ready(StatusCode::NOT_FOUND.into_response()),
         };
         std::future::ready(json.to_string().into_response())
@@ -243,12 +262,8 @@ async fn world() -> World1 {
     let corrupt = Arc::new(AtomicBool::new(false));
     let sources = upstream(corrupt.clone()).await;
     let service = Service::open(config(&home.0, sources)).unwrap();
-    let address = serve(api::router(
-        service.clone(),
-        TOKEN.into(),
-        Arc::new(NoTiles),
-    ))
-    .await;
+    tokio::spawn(service.clone().keep_maps_fresh());
+    let address = serve(api::router(service.clone(), TOKEN.into(), service.maps())).await;
     let client = Client::hello(address).await;
     World1 {
         home,
@@ -420,7 +435,8 @@ async fn install_start_play_and_stop() {
     };
     let lines = texts(c.ask(history.clone()).await);
     assert!(lines.iter().any(|l| l == "gir"));
-    let ours = |l: &String| l.contains("entity data") || l.starts_with("TPS from");
+    let ours =
+        |l: &String| l.contains("entity data") || l.starts_with("TPS from") || l.starts_with("Sav");
     assert!(!lines.iter().any(ours), "{lines:?}");
 
     // Kullanıcının kendi sorusu görünür.
@@ -541,7 +557,7 @@ async fn a_corrupt_download_is_deleted_and_can_be_retried() {
     };
     let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
     assert!(
-        matches!(seen.last(), Some(State::Crashed { reason }) if reason.contains("bozuk indi")),
+        matches!(seen.last(), Some(State::Failed { reason }) if reason.contains("bozuk indi")),
         "{seen:?}"
     );
     let folder = w.home.0.join("servers").join(&server.id.0);
@@ -555,6 +571,188 @@ async fn a_corrupt_download_is_deleted_and_can_be_retried() {
     let again = Ask::Start { server: server.id };
     assert_eq!(c.ask(again).await, Ok(Reply::Done));
     c.states(|s| *s == State::NeedsEula).await;
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn an_install_can_be_cancelled() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let mut server = new_server();
+    server.version = Some("1.21".into());
+    let Ok(Reply::Created { server }) = c.ask(Ask::Create { server }).await else {
+        panic!()
+    };
+    let id = server.id;
+    let folder = w.home.0.join("servers").join(&id.0);
+    c.states(|s| matches!(s, State::Installing { step, .. } if step == "Paper indiriliyor"))
+        .await;
+    assert_eq!(names(&folder), ["server.indiriliyor", "slice.json"]);
+    let delete = Ask::Delete {
+        server: id.clone(),
+        name: "Köy SMP".into(),
+    };
+    assert!(c.ask(delete).await.unwrap_err().contains("iptal"));
+    let cancel = Ask::CancelInstall { server: id };
+    assert_eq!(c.ask(cancel.clone()).await, Ok(Reply::Done));
+    let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
+    assert!(
+        matches!(seen.last(), Some(State::Failed { reason }) if reason.contains("iptal")),
+        "{seen:?}"
+    );
+    assert_eq!(names(&folder), ["slice.json"]);
+    assert!(c.ask(cancel).await.is_err());
+}
+
+#[tokio::test]
+async fn settings_updates_and_deleting() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let other = Ask::Create {
+        server: new_server(),
+    };
+    let Ok(Reply::Created { server: other }) = c.ask(other).await else {
+        panic!()
+    };
+    c.states(|s| *s == State::NeedsEula).await;
+
+    let configure = |change: Change| Ask::Configure {
+        server: id.clone(),
+        change,
+    };
+    for bad in [
+        Change {
+            port: Some(other.port),
+            ..Change::default()
+        },
+        Change {
+            port: Some(80),
+            ..Change::default()
+        },
+        Change {
+            memory_mb: Some(1),
+            ..Change::default()
+        },
+        Change {
+            name: Some(" ".into()),
+            ..Change::default()
+        },
+    ] {
+        assert!(c.ask(configure(bad)).await.is_err());
+    }
+    // Çalışırken değişen ayar bir sonraki açılışta dosyaya yazılır.
+    start(c, &id).await;
+    let change = Change {
+        name: Some("Yeni Köy".into()),
+        slots: Some(33),
+        ..Change::default()
+    };
+    assert_eq!(c.ask(configure(change)).await, Ok(Reply::Done));
+    let server = c
+        .event(|e| match e {
+            Event::Server { server } => Some(server.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!((server.name.as_str(), server.slots), ("Yeni Köy", 33));
+    assert!(matches!(server.state, State::Running { .. }));
+    let properties = || fs::read_to_string(folder.join("server.properties")).unwrap();
+    assert!(properties().contains("max-players=12\n"));
+
+    let update = Ask::Update { server: id.clone() };
+    let delete = |name: &str| Ask::Delete {
+        server: id.clone(),
+        name: name.into(),
+    };
+    assert!(
+        c.ask(update.clone())
+            .await
+            .unwrap_err()
+            .contains("durdurun")
+    );
+    assert!(
+        c.ask(delete("Yeni Köy"))
+            .await
+            .unwrap_err()
+            .contains("durdurun")
+    );
+    let restart = Ask::Restart { server: id.clone() };
+    assert_eq!(c.ask(restart).await, Ok(Reply::Done));
+    c.states(|s| matches!(s, State::Running { .. })).await;
+    assert!(properties().contains("max-players=33\n"));
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop).await, Ok(Reply::Done));
+    c.states(|s| *s == State::Stopped).await;
+
+    // Eski bir yapıdan güncelleme; dünya ve EULA yerinde kalır.
+    let record = folder.join("slice.json");
+    let old = fs::read_to_string(&record).unwrap();
+    assert!(old.contains("\"build\": 8"), "{old}");
+    fs::remove_file(folder.join("server.jar")).unwrap();
+    assert_eq!(c.ask(update).await, Ok(Reply::Done));
+    let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
+    assert_eq!(seen.last(), Some(&State::Stopped));
+    assert_eq!(fs::read(folder.join("server.jar")).unwrap(), JAR);
+
+    assert!(c.ask(delete("Köy SMP")).await.unwrap_err().contains("ad"));
+    assert!(folder.exists());
+    #[cfg(unix)]
+    let outside = {
+        let outside = w.home.0.join("disarida");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("onemli"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("world")).unwrap();
+        outside
+    };
+    assert_eq!(c.ask(delete("Yeni Köy")).await, Ok(Reply::Done));
+    let gone = c
+        .event(|e| match e {
+            Event::Deleted { server } => Some(server.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(gone, id);
+    assert!(!folder.exists());
+    #[cfg(unix)]
+    assert!(
+        outside.join("onemli").exists(),
+        "bağın gösterdiği yer silindi"
+    );
+    let Ok(Reply::Servers { servers }) = c.ask(Ask::Servers).await else {
+        panic!()
+    };
+    assert_eq!(
+        servers.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        [&other.id]
+    );
+}
+
+/// Sunucu klasörünün kendisi bağ ise silme reddedilir.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_folder_is_not_deleted() {
+    let mut w = world().await;
+    let id = installed(&mut w.client).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let real = w.home.0.join("baska-disk");
+    fs::rename(&folder, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &folder).unwrap();
+    let delete = Ask::Delete {
+        server: id,
+        name: "Köy SMP".into(),
+    };
+    assert!(w.client.ask(delete).await.unwrap_err().contains("bağlı"));
+    assert!(real.join("server.jar").exists());
 }
 
 #[tokio::test]
@@ -648,18 +846,77 @@ async fn strangers_are_turned_away() {
 }
 
 #[tokio::test]
-async fn tiles_are_missing_for_now() {
-    let w = world().await;
-    let url = format!(
-        "http://{}/v1/servers/koy-smp/worlds/overworld/tiles/0/-1/2.png",
-        w.address
-    );
+async fn the_map_opens_when_the_world_appears() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let base = format!("http://{}/v1/servers/{}/worlds", w.address, id.0);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let status = async |header: &str| {
-        let request = client.get(&url).header("authorization", header);
-        request.send().await.unwrap().status().as_u16()
+    let get = async |path: &str, token: &str| {
+        let request = client.get(format!("{base}/{path}"));
+        let request = request.header("authorization", format!("Bearer {token}"));
+        request.send().await.unwrap()
     };
-    assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
-    assert_eq!(status("Bearer yanlis-anahtar").await, 401);
-    assert_eq!(status(&format!("Bearer {TOKEN}")).await, 404);
+    let near = "overworld/tiles/0/0/0.png";
+    let bare = client.get(format!("{base}/{near}")).send().await.unwrap();
+    assert_eq!(bare.status(), 401);
+    assert_eq!(get(near, "yanlis-anahtar").await.status(), 401);
+    assert_eq!(get(near, TOKEN).await.status(), 404);
+
+    let ask = Ask::Map {
+        server: id.clone(),
+        world: World::Overworld,
+    };
+    let area = async |c: &mut Client| match c.ask(ask.clone()).await {
+        Ok(Reply::Map { map }) => {
+            assert_eq!(map.max_zoom, 8);
+            map.area
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(area(c).await, None);
+
+    start(c, &id).await;
+    let region = folder.join("world/dimensions/minecraft/overworld/region");
+    let mut land = synth::Synth::new();
+    for (x, z) in (-32..32).flat_map(|x| (-32..32).map(move |z| (x, z))) {
+        land.column(x, z, -64, 63, "minecraft:stone");
+        land.set(x, 64, z, "minecraft:grass_block");
+    }
+    land.write(&region, synth::Format::New);
+    let tiles = c
+        .event(|e| match e {
+            Event::Tiles { world, tiles, .. } if *world == World::Overworld => Some(tiles.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(tiles.iter().any(|t| t.zoom == 0) && tiles.iter().any(|t| t.zoom == 8));
+    let [x0, z0, x1, z1] = area(c).await.unwrap();
+    assert!(x0 < x1 && z0 < z1 && [x0, z0, x1, z1].iter().all(|n| n % 128 == 0));
+
+    let tile = tiles.iter().find(|t| t.zoom == 8).unwrap();
+    let far = format!("overworld/tiles/8/{}/{}.png", tile.x, tile.z);
+    let response = get(&far, TOKEN).await;
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert!(response.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    assert!(folder.join("slice-harita/overworld/8").is_dir());
+    assert_eq!(
+        get("overworld/tiles/0/9999/0.png", TOKEN).await.status(),
+        404
+    );
+    assert_eq!(get("nether/tiles/0/0/0.png", TOKEN).await.status(), 404);
+
+    // Hazırlık sürerken silmek klasörü geride bırakmamalı.
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop).await, Ok(Reply::Done));
+    c.states(|s| *s == State::Stopped).await;
+    area(c).await.unwrap();
+    let delete = Ask::Delete {
+        server: id,
+        name: "Köy SMP".into(),
+    };
+    assert_eq!(c.ask(delete).await, Ok(Reply::Done));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!folder.exists());
 }

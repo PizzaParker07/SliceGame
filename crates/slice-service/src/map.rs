@@ -1,0 +1,225 @@
+//! Haritayı `slice-mcmap`'e çizdirir: ne zaman açılır, yenilenir ve önceden hazırlanır.
+
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use slice_mcmap::{MAX_ZOOM, Map};
+use slice_proto::{Event, MapInfo, ServerId, Tile, World};
+use tokio::sync::broadcast;
+
+use crate::{Result, TileRequest, TileSource};
+
+const CACHE: &str = "slice-harita";
+const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
+
+/// Zoom 0'da karonun kenarı, blok.
+const BLOCKS: i32 = 128;
+
+#[derive(Default)]
+struct Slot {
+    map: Mutex<Option<(PathBuf, Arc<Map>)>>,
+    /// Dünya yokken harita soruldu; oluşunca haber verilmeli.
+    missed: AtomicBool,
+    /// Sunucu siliniyor: yeni iş alma.
+    closed: AtomicBool,
+    /// Dosyaya dokunan her iş okur olarak tutar; silme hepsinin bitmesini bekler.
+    busy: RwLock<()>,
+    preparing: [AtomicBool; 3],
+}
+
+/// Bütün sunucuların haritaları. Çağrılar beklemelidir.
+pub struct Maps {
+    slots: Mutex<HashMap<ServerId, Arc<Slot>>>,
+    events: broadcast::Sender<Event>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Maps {
+    pub fn new(events: broadcast::Sender<Event>) -> Self {
+        Self {
+            slots: Mutex::default(),
+            events,
+        }
+    }
+
+    fn slot(&self, server: &ServerId) -> Arc<Slot> {
+        lock(&self.slots).entry(server.clone()).or_default().clone()
+    }
+
+    /// Dünya henüz yoksa ya da okunamıyorsa `None`.
+    fn open(&self, server: &ServerId, slot: &Slot, folder: &Path) -> Option<Arc<Map>> {
+        let world = world_folder(folder)?;
+        let mut open = lock(&slot.map);
+        if let Some((path, map)) = &*open
+            && *path == world
+        {
+            return Some(map.clone());
+        }
+        match Map::open(&world, folder.join(CACHE)) {
+            Ok(map) => {
+                let map = Arc::new(map);
+                *open = Some((world, map.clone()));
+                if slot.missed.swap(false, Ordering::SeqCst) {
+                    for world in WORLDS {
+                        let all = (0..=MAX_ZOOM).flat_map(|zoom| {
+                            let tiles = map.tiles(world, zoom);
+                            tiles.into_iter().map(move |(x, z)| Tile { zoom, x, z })
+                        });
+                        self.announce(server, world, all.collect());
+                    }
+                }
+                Some(map)
+            }
+            Err(e) => {
+                slot.missed.store(true, Ordering::SeqCst);
+                if !matches!(e, slice_mcmap::Error::NoWorld(_)) {
+                    eprintln!("{}: {e}", server.0);
+                }
+                None
+            }
+        }
+    }
+
+    fn announce(&self, server: &ServerId, world: World, tiles: Vec<Tile>) {
+        if !tiles.is_empty() {
+            let _ = self.events.send(Event::Tiles {
+                server: server.clone(),
+                world,
+                tiles,
+            });
+        }
+    }
+
+    pub fn info(&self, server: &ServerId, folder: &Path, world: World) -> MapInfo {
+        let slot = self.slot(server);
+        let area = slot.work(|| {
+            let tiles = self.open(server, &slot, folder)?.tiles(world, 0);
+            let xs = tiles.iter().map(|(x, _)| *x);
+            let zs = tiles.iter().map(|(_, z)| *z);
+            Some([
+                xs.clone().min()? * BLOCKS,
+                zs.clone().min()? * BLOCKS,
+                (xs.max()? + 1) * BLOCKS,
+                (zs.max()? + 1) * BLOCKS,
+            ])
+        });
+        MapInfo {
+            max_zoom: MAX_ZOOM,
+            area: area.flatten(),
+        }
+    }
+
+    /// Dünya dosyalarına yeniden bakar, değişen karoları dünya başına tek haberle
+    /// duyurur. Haritası hiç sorulmamış sunucuya dokunmaz.
+    pub fn refresh(&self, server: &ServerId, folder: &Path) {
+        let Some(slot) = lock(&self.slots).get(server).cloned() else {
+            return;
+        };
+        slot.work(|| {
+            let Some(map) = self.open(server, &slot, folder) else {
+                return;
+            };
+            let changed = map.refresh();
+            for world in WORLDS {
+                let tiles = changed.iter().filter(|t| t.world == world);
+                let tiles = tiles.map(|t| Tile {
+                    zoom: t.zoom,
+                    x: t.x,
+                    z: t.z,
+                });
+                self.announce(server, world, tiles.collect());
+            }
+        });
+    }
+
+    /// Yakından uzağa bütün karoları önbelleğe çizer; uzak zoom istendiğinde altı hazır
+    /// olur. Tek iş parçacığıyla çalışır, bakan kalmayınca durur.
+    pub fn prepare(&self, server: &ServerId, folder: &Path, world: World) {
+        let slot = self.slot(server);
+        let running = &slot.preparing[WORLDS.iter().position(|w| *w == world).unwrap_or(0)];
+        if running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(Some(map)) = slot.work(|| self.open(server, &slot, folder)) {
+            'all: for zoom in 0..=MAX_ZOOM {
+                let mut tiles = map.tiles(world, zoom);
+                // Doğma noktasının çevresi önce.
+                tiles.sort_by_key(|(x, z)| i64::from(*x).pow(2) + i64::from(*z).pow(2));
+                for (x, z) in tiles {
+                    let watched = self.events.receiver_count() > 0;
+                    if !watched || slot.work(|| map.tile(world, zoom, x, z)).is_none() {
+                        break 'all;
+                    }
+                }
+            }
+        }
+        running.store(false, Ordering::SeqCst);
+    }
+
+    /// Süren çizimleri bekleyip haritayı kapatır. Süre yetmezse harita açık kalır.
+    pub async fn close(&self, server: &ServerId) -> Result<()> {
+        let slot = self.slot(server);
+        slot.closed.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            let free = !matches!(slot.busy.try_write(), Err(TryLockError::WouldBlock));
+            if free {
+                *lock(&slot.map) = None;
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        slot.closed.store(false, Ordering::SeqCst);
+        Err("Harita çiziliyor. Biraz sonra yeniden deneyin.".into())
+    }
+
+    /// Kapatılan kayıt atılır; sunucu duruyorsa harita sonraki istekte yeniden açılır.
+    pub fn forget(&self, server: &ServerId) {
+        lock(&self.slots).remove(server);
+    }
+}
+
+impl TileSource for Maps {
+    fn tile(&self, request: &TileRequest) -> Option<Vec<u8>> {
+        let slot = self.slot(&request.server);
+        slot.work(|| {
+            let map = self.open(&request.server, &slot, &request.folder)?;
+            map.tile(request.world, request.zoom, request.x, request.z)
+        })?
+    }
+}
+
+impl Slot {
+    /// Sunucu siliniyorsa işi hiç yapmaz.
+    fn work<T>(&self, job: impl FnOnce() -> T) -> Option<T> {
+        let _busy = self.busy.read().unwrap_or_else(PoisonError::into_inner);
+        (!self.closed.load(Ordering::SeqCst)).then(job)
+    }
+}
+
+/// `server.properties` içindeki `level-name`. Sunucu klasörünün dışını göstereni okumayız.
+fn world_folder(folder: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(folder.join("server.properties")).unwrap_or_default();
+    let name = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| key.trim() == "level-name")
+        .map(|(_, value)| value.trim())
+        .next_back()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("world");
+    let name = Path::new(name);
+    name.components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| folder.join(name))
+}

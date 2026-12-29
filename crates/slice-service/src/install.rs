@@ -83,18 +83,11 @@ impl Web {
         to: &Path,
         mut progress: impl FnMut(f32),
     ) -> Result<()> {
-        let partial = to.with_extension("indiriliyor");
-        let result = self.fetch(file, &partial, &mut progress).await;
-        let result = match result {
-            Ok(()) => tokio::fs::rename(&partial, to)
-                .await
-                .map_err(|e| disk_error(&e)),
-            error => error,
-        };
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&partial).await;
-        }
-        result
+        let partial = files::Temporary(to.with_extension("indiriliyor"));
+        self.fetch(file, &partial.0, &mut progress).await?;
+        tokio::fs::rename(&partial.0, to)
+            .await
+            .map_err(|e| disk_error(&e))
     }
 
     async fn fetch(

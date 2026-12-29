@@ -25,9 +25,9 @@ async fn until<T>(events: &mut Receiver<Event>, mut pick: impl FnMut(&Event) -> 
                 other => println!("-- {other:?}"),
             }
             if let Event::Server { server } = &event
-                && let State::Crashed { reason } = &server.state
+                && let State::Crashed { reason } | State::Failed { reason } = &server.state
             {
-                panic!("sunucu çöktü: {reason}");
+                panic!("olmadı: {reason}");
             }
             if let Some(found) = pick(&event) {
                 return found;

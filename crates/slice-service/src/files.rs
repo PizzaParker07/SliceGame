@@ -64,6 +64,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     write().map_err(|e| format!("{} yazılamadı: {e}", path.display()))
 }
 
+/// Düşünce silinen geçici dosya ya da klasör; yarıda kesilen iş iz bırakmasın.
+pub struct Temporary(pub PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = if self.0.is_dir() {
+            fs::remove_dir_all(&self.0)
+        } else {
+            fs::remove_file(&self.0)
+        };
+    }
+}
+
 /// Var olan anahtarı okur, yoksa ya da bozuksa yenisini üretir.
 pub fn token(home: &Path) -> Result<String> {
     let path = home.join("token");

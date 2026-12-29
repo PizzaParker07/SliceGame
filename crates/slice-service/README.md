@@ -18,6 +18,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
   java/<ana sürüm>/              Adoptium'dan indirilen Java
   servers/<id>/
     slice.json                   kayıt
+    slice-harita/                çizilmiş karolar, silinebilir
     slice-calisan.json           süreç açıkken numarası
     server.jar, server.properties, eula.txt, ...
 ```
@@ -27,11 +28,32 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - **Sürüm:** Sürüm istenmezse `STABLE` yapısı olan en yeni Paper kurulur; bu, Minecraft'ın en yeni sürümünden geride olabilir. Sürüm açıkça istenir ve kararlı yapısı yoksa en yeni deneme yapısı kurulur, konsola uyarı düşer.
 - **Java:** Ana sürüm Mojang'ın sürüm bilgisinden okunur ve birebir aranır: önce `java/`, sonra `JAVA_HOME` ve `PATH`, yoksa indirilir.
 - **EULA:** `eula.txt` yalnızca `AcceptEula` ile yazılır.
-- **Kurulum hatası:** Sözleşmede ayrı bir durum olmadığı için `Crashed` olur. `Start` kurulumu baştan dener.
+- **Kurulum:** Hata ve iptal `Failed` olur, `Start` baştan dener. Jar en son değiştiği için yarıda kalan güncelleme eski sürümü bozmaz.
+- **Güncelleme:** `Update`, sürümü seçilmemiş sunucuyu en yeni kararlı sürüme, sürümü seçilmiş olanı o sürümün en yeni yapısına geçirir. Dünyanın yedeği alınmaz ve yeni sürüme geçen dünya geri dönmez.
+- **Ayar:** `Configure` hemen kaydedilir, `server.properties` dosyasına ve belleğe sonraki açılışta yansır.
+- **Silme:** `Delete` yalnızca kapalı sunucuda ve ad birebir tutunca çalışır. Klasör önce `.siliniyor-...` adına taşınır, sonra silinir. Sembolik bağlar izlenmez; sunucu klasörünün kendisi bağ ise silinmez.
 - **Bellek:** `memory_mb`, Java yığınının sınırıdır (`-Xmx`). Süreç toplamda bundan biraz fazlasını kullanır.
 - **Oyuncular:** Konum, dünya ve can 2 saniyede bir, kalanı 10 saniyede bir okunur. Bağlı arayüz yokken sorulmaz.
 - **Envanter yuvaları:** 0–35 çanta, 100–103 zırh (ayak, bacak, gövde, baş), -106 ikinci el.
 - **Servis çökerse** oyun sunucusu arkada açık kalır. Yeni servis bunu `Crashed` olarak bildirir. `Start` eski süreci kapatıp yenisini açar, `Stop` yalnızca kapatır.
+
+## Harita
+
+`src/map.rs`, karoları `slice-mcmap`'e çizdirir. Karo isteği `Authorization: Bearer <token>` ister, yoksa 401 döner.
+
+- Dünya henüz yoksa `Map.area` `None`, karo 404 olur. Dünya oluşunca bütün karolar `Event::Tiles` ile duyurulur.
+- Arayüz bağlıyken, haritası sorulmuş açık sunucunun dosyalarına 3 saniyede bir bakılır. Sunucu kapanınca son kayıt için bir kez daha bakılır.
+- `Ask::Map` gelince o dünyanın karoları arka planda, tek iş parçacığıyla ve yakından uzağa çizilir; uzak zoom istendiğinde altı hazır olur. Bakan kalmayınca durur.
+- Yakın karolar (zoom 0–2) aynı anda en çok üç, uzaklar tek tek çizilir. Uzak bir karo yakınları bekletmez.
+
+**Neden `save-all`?** Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir diske yazar, harita da o kadar geride kalırdı. Bu yüzden iki dakikada bir `save-all` yollanır. Kayıt ana iş parçacığını kısa süre meşgul ettiği için şu koşulların hepsi aranır:
+
+- son beş dakikada haritaya bakılmış ve arayüz hâlâ bağlı,
+- en az bir oyuncu var (yoksa dünya pek değişmez),
+- son okunan TPS 18'in altında değil,
+- kimse `save-off` yazmamış; yazdıysa büyük olasılıkla yedek alıyordur ve kopyalanan dünyaya yazmak yedeği bozar.
+
+`flush` kullanılmaz, çünkü sunucuyu bütün yazma bitene kadar durdurur. Gerçek sunucuda TPS etkisi ölçülmedi.
 
 ## Testler
 
@@ -55,6 +77,7 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 - Adı `[A-Za-z0-9_]{1,16}` dışında olan oyuncular (örneğin Geyser'ın `.Ad` biçimi) listeye girmez.
 - Eklentilerin açtığı ek dünyalarda konum `None` kalır. Sohbet biçimini değiştiren eklentilerde sohbet satırı `Info` görünür.
 - Konsol geçmişi bellektedir (son 2000 satır), servis kapanınca silinir.
-- Sunucu silme, ayar değiştirme, Paper güncelleme ve kurulumu iptal etme yok; sözleşmede de yok.
-- Harita karoları `Authorization: Bearer <token>` ister, şimdilik 404 döner. Bağlamak için `TileSource` uygulanıp `main.rs`'teki `NoTiles` yerine verilir, değişen karo `Service::publish` ile duyurulur.
+- Güncelleme ve silmeden önce yedek alınmaz.
+- Harita önbelleğinin boyut sınırı yoktur; karo başına yaklaşık yarım MB'a kadar çıkabilir. Silmek zararsızdır.
+- Harita gerçek Paper ile servis üzerinden denenmedi; testler sentetik bölge dosyasıyla çalışır.
 - macOS'ta Java indirilmez.

@@ -1,20 +1,21 @@
 //! Sunucuların listesi, durumları ve arayüzden gelen isteklerin karşılığı.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     fs,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use slice_proto::{
-    Ask, Event, Game, Item, Line, LineKind, NewServer, Player, Reply, Server, ServerId, State,
+    Ask, Change, Event, Game, Item, Line, LineKind, MapInfo, NewServer, Player, Reply, Server,
+    ServerId, State, World,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -23,12 +24,14 @@ use crate::{
     files::{self, now_ms},
     install::{Sources, Web},
     java,
+    map::Maps,
     process::{self, Input, Running},
 };
 
 pub const JAR: &str = "server.jar";
 const RECORD: &str = "slice.json";
 const RUNNING: &str = "slice-calisan.json";
+const DELETING: &str = ".siliniyor-";
 const HISTORY: usize = 2000;
 
 pub struct Config {
@@ -82,6 +85,8 @@ struct Data {
     /// Önceki servisten açık kalan süreç.
     orphan: Option<Running>,
     restart: bool,
+    /// Kurulum sürerken dolu; gönderilince kurulum bırakılır.
+    cancel: Option<oneshot::Sender<()>>,
 }
 
 pub struct Instance {
@@ -89,6 +94,8 @@ pub struct Instance {
     folder: PathBuf,
     data: Mutex<Data>,
     events: broadcast::Sender<Event>,
+    /// Haritasına en son bakılan an (ms).
+    map_seen: AtomicU64,
 }
 
 impl Instance {
@@ -130,6 +137,12 @@ impl Instance {
     /// Bağlı bir arayüz var mı?
     pub fn watched(&self) -> bool {
         self.events.receiver_count() > 0
+    }
+
+    /// Bağlı arayüz son beş dakikada haritayı kullandı mı?
+    pub fn map_watched(&self) -> bool {
+        let seen = self.map_seen.load(Ordering::Relaxed);
+        self.watched() && now_ms().saturating_sub(seen) < 5 * 60 * 1000
     }
 
     pub fn say(&self, kind: LineKind, text: String) {
@@ -201,6 +214,7 @@ struct Inner {
     /// Aynı Java iki kez indirilmesin.
     java: tokio::sync::Mutex<()>,
     closing: AtomicBool,
+    maps: Arc<Maps>,
 }
 
 #[derive(Clone)]
@@ -212,10 +226,18 @@ impl Service {
         let root = config.home.join("servers");
         fs::create_dir_all(&root).map_err(|e| format!("{} açılamadı: {e}", root.display()))?;
         let (events, _) = broadcast::channel(4096);
+        let maps = Arc::new(Maps::new(events.clone()));
         let mut servers = BTreeMap::new();
         let entries = fs::read_dir(&root).map_err(|e| format!("Sunucular okunamadı: {e}"))?;
         for entry in entries.flatten() {
-            let Some(id) = entry.file_name().to_str().and_then(ServerId::parse) else {
+            let name = entry.file_name();
+            // Yarıda kalmış silme. Klasör değil bağ ise dokunma.
+            if name.to_str().is_some_and(|n| n.starts_with(DELETING))
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+            let Some(id) = name.to_str().and_then(ServerId::parse) else {
                 continue;
             };
             let folder = entry.path();
@@ -237,6 +259,7 @@ impl Service {
             events,
             java: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
+            maps,
         })))
     }
 
@@ -276,9 +299,59 @@ impl Service {
             .collect()
     }
 
-    /// Sunucunun klasörü; yalnızca bilinen kimlik için.
-    pub fn folder(&self, id: &ServerId) -> Option<PathBuf> {
-        self.instance(id).ok().map(|i| i.folder.clone())
+    pub fn maps(&self) -> Arc<Maps> {
+        self.0.maps.clone()
+    }
+
+    /// Karosu istenen sunucunun klasörü; haritaya bakıldığını da not eder.
+    pub fn map_folder(&self, id: &ServerId) -> Option<PathBuf> {
+        let instance = self.instance(id).ok()?;
+        instance.map_seen.store(now_ms(), Ordering::Relaxed);
+        Some(instance.folder.clone())
+    }
+
+    async fn map(&self, id: ServerId, world: World) -> Result<MapInfo> {
+        let folder = self.map_folder(&id).ok_or("Böyle bir sunucu yok.")?;
+        let maps = self.maps();
+        let (drawer, server, place) = (maps.clone(), id.clone(), folder.clone());
+        let info = tokio::task::spawn_blocking(move || maps.info(&id, &folder, world))
+            .await
+            .map_err(|_| "Harita okunamadı.")?;
+        if info.area.is_some() {
+            tokio::task::spawn_blocking(move || drawer.prepare(&server, &place, world));
+        }
+        Ok(info)
+    }
+
+    /// Arayüz bağlıyken açık sunucuların haritasını tazeler. Kapanan sunucuya bir kez
+    /// daha bakılır: oyun son kaydını kapanırken yapar.
+    pub async fn keep_maps_fresh(self) {
+        let mut tick = tokio::time::interval(Duration::from_secs(3));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut were_open = HashSet::new();
+        loop {
+            tick.tick().await;
+            if self.0.events.receiver_count() == 0 {
+                continue;
+            }
+            for instance in self.all() {
+                let open = matches!(
+                    instance.lock().state,
+                    State::Starting | State::Running { .. } | State::Stopping
+                );
+                let was_open = if open {
+                    were_open.insert(instance.id.clone());
+                    true
+                } else {
+                    were_open.remove(&instance.id)
+                };
+                if was_open {
+                    let maps = self.maps();
+                    let look = move || maps.refresh(&instance.id, &instance.folder);
+                    let _ = tokio::task::spawn_blocking(look).await;
+                }
+            }
+        }
     }
 
     fn all(&self) -> Vec<Arc<Instance>> {
@@ -309,6 +382,13 @@ impl Service {
                 server: self.create(server)?,
             }),
             Ask::AcceptEula { server } => self.accept_eula(&server),
+            Ask::Configure { server, change } => self.configure(&server, change),
+            Ask::Update { server } => self.update(&server),
+            Ask::CancelInstall { server } => self.cancel_install(&server),
+            Ask::Delete { server, name } => self.delete(&server, &name).await,
+            Ask::Map { server, world } => Ok(Reply::Map {
+                map: self.map(server, world).await?,
+            }),
             Ask::Start { server } => self.start(&self.instance(&server)?),
             Ask::Stop { server } => self.stop(&self.instance(&server)?, false),
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
@@ -331,47 +411,25 @@ impl Service {
     }
 
     fn create(&self, new: NewServer) -> Result<Server> {
-        let name = new.name.trim();
         if new.game != Game::Minecraft {
             return Err("Şimdilik yalnızca Minecraft kurulabiliyor.".into());
         }
-        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
-            return Err("Sunucu adı 1 ile 60 karakter arasında olmalı.".into());
-        }
-        if new.port < 1024 {
-            return Err("Port 1024 ile 65535 arasında olmalı.".into());
-        }
-        if !(1..=10_000).contains(&new.slots) {
-            return Err("Oyuncu sayısı 1 ile 10000 arasında olmalı.".into());
-        }
-        let total = sysinfo::System::new().map_or(0, |mut system| {
-            system.refresh_memory();
-            system.total_memory() / (1024 * 1024)
-        });
-        if new.memory_mb < 512 {
-            return Err("Bellek en az 512 MB olmalı.".into());
-        }
-        if total > 0 && u64::from(new.memory_mb) > total {
-            return Err(format!("Bu bilgisayarda toplam {total} MB bellek var."));
-        }
-
+        let name = checked_name(&new.name)?;
+        check_limits(new.port, new.slots, new.memory_mb)?;
         let mut servers = self
             .0
             .servers
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(other) = servers.values().find(|i| i.lock().record.port == new.port) {
-            let other = other.lock().record.name.clone();
-            return Err(format!("{} portunu \"{other}\" kullanıyor.", new.port));
-        }
         let root = self.0.config.home.join("servers");
-        let id = free_id(name, |id| {
+        let id = free_id(&name, |id| {
             servers.contains_key(id) || root.join(&id.0).exists()
         })?;
+        check_port(&servers, &id, new.port)?;
         let folder = root.join(&id.0);
         fs::create_dir(&folder).map_err(|e| format!("Sunucu klasörü açılamadı: {e}"))?;
         let record = Record {
-            name: name.into(),
+            name,
             game: new.game,
             wanted: new.version.filter(|v| !v.trim().is_empty()),
             port: new.port,
@@ -384,25 +442,124 @@ impl Service {
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
+            map_seen: AtomicU64::new(0),
         });
         instance.save(&record)?;
         servers.insert(id, instance.clone());
         drop(servers);
-        let server = instance.server();
-        self.publish(Event::Server {
-            server: server.clone(),
-        });
-        tokio::spawn(self.clone().install(instance));
-        Ok(server)
+        self.begin_install(&instance, &mut instance.lock());
+        Ok(instance.server())
     }
 
-    async fn install(self, instance: Arc<Instance>) {
-        let result = self.try_install(&instance).await;
+    fn configure(&self, id: &ServerId, change: Change) -> Result<Reply> {
+        // Port çakışmasına bakarken başka sunucu eklenmesin.
+        let servers = self
+            .0
+            .servers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let instance = servers.get(id).ok_or("Böyle bir sunucu yok.")?;
+        let mut record = instance.lock().record.clone();
+        if let Some(name) = change.name {
+            record.name = checked_name(&name)?;
+        }
+        record.port = change.port.unwrap_or(record.port);
+        record.slots = change.slots.unwrap_or(record.slots);
+        record.memory_mb = change.memory_mb.unwrap_or(record.memory_mb);
+        check_limits(record.port, record.slots, record.memory_mb)?;
+        check_port(&servers, id, record.port)?;
         let mut data = instance.lock();
+        // Arada biten kurulumun yazdığı sürüm kaybolmasın.
+        record.installed.clone_from(&data.record.installed);
+        instance.save(&record)?;
+        data.record = record;
+        let state = data.state.clone();
+        instance.set(&mut data, state);
+        Ok(Reply::Done)
+    }
+
+    fn update(&self, id: &ServerId) -> Result<Reply> {
+        let instance = self.instance(id)?;
+        let mut data = instance.lock();
+        must_be_closed(&data, "Güncellemek")?;
+        self.begin_install(&instance, &mut data);
+        Ok(Reply::Done)
+    }
+
+    fn cancel_install(&self, id: &ServerId) -> Result<Reply> {
+        let cancel = self.instance(id)?.lock().cancel.take();
+        // Alıcı gittiyse kurulum tam bu anda bitmiştir.
+        cancel
+            .and_then(|cancel| cancel.send(()).ok())
+            .map(|()| Reply::Done)
+            .ok_or_else(|| "Süren bir kurulum yok.".into())
+    }
+
+    /// Yalnızca `servers/<id>` klasörünü siler. `remove_dir_all` içindeki sembolik
+    /// bağları izlemez, bağın kendisini kaldırır.
+    async fn delete(&self, id: &ServerId, name: &str) -> Result<Reply> {
+        may_delete(&self.instance(id)?.lock(), name)?;
+        // Süren çizim, silinen klasörü önbelleğiyle yeniden oluşturmasın.
+        self.0.maps.close(id).await?;
+        let result = self.delete_closed(id, name);
+        self.0.maps.forget(id);
+        result
+    }
+
+    fn delete_closed(&self, id: &ServerId, name: &str) -> Result<Reply> {
+        let mut servers = self
+            .0
+            .servers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let instance = servers.get(id).cloned().ok_or("Böyle bir sunucu yok.")?;
+        let mut data = instance.lock();
+        may_delete(&data, name)?;
+        let id = ServerId::parse(&id.0).ok_or("Sunucu kimliği geçersiz.")?;
+        let root = self.0.config.home.join("servers");
+        let folder = root.join(&id.0);
+        let kind = fs::symlink_metadata(&folder)
+            .map_err(|e| format!("Sunucu klasörü okunamadı: {e}"))?
+            .file_type();
+        if !kind.is_dir() {
+            return Err("Sunucu klasörü başka bir yere bağlı, silinmedi.".into());
+        }
+        // Önce tek adımda yana taşınır: yarım silinmiş sunucu listede kalmaz.
+        let trash = root.join(format!("{DELETING}{}", files::random_hex(6)?));
+        fs::rename(&folder, &trash).map_err(|e| format!("Sunucu silinemedi: {e}"))?;
+        // Elinde eski kaydı tutan bir istek artık başlatamaz.
+        data.state = installing("Siliniyor", 0.0);
+        servers.remove(&id);
+        self.publish(Event::Deleted { server: id });
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = fs::remove_dir_all(&trash) {
+                eprintln!("{} silinemedi, sonra denenecek: {e}", trash.display());
+            }
+        });
+        Ok(Reply::Done)
+    }
+
+    fn begin_install(&self, instance: &Arc<Instance>, data: &mut Data) {
+        let (cancel, cancelled) = oneshot::channel();
+        data.cancel = Some(cancel);
+        instance.set(data, installing("Hazırlanıyor", 0.0));
+        tokio::spawn(self.clone().install(instance.clone(), cancelled));
+    }
+
+    async fn install(self, instance: Arc<Instance>, cancelled: oneshot::Receiver<()>) {
+        let result = tokio::select! {
+            result = self.try_install(&instance) => Some(result),
+            Ok(()) = cancelled => None,
+        };
+        let mut data = instance.lock();
+        data.cancel = None;
         let state = match result {
-            Ok(()) => instance.resting(),
-            Err(e) => State::Crashed {
-                reason: format!("Kurulamadı: {e}"),
+            Some(Ok(())) => instance.resting(),
+            Some(Err(reason)) => State::Failed { reason },
+            // Güncelleme bırakıldı, eski sürüm yerinde duruyor.
+            None if data.record.installed.is_some() => instance.resting(),
+            None => State::Failed {
+                reason: "Kurulum iptal edildi. Başlatınca yeniden denenir.".into(),
             },
         };
         instance.set(&mut data, state);
@@ -431,24 +588,27 @@ impl Service {
                 ),
             );
         }
-        web.download(&paper.jar, &instance.folder.join(JAR), |part| {
-            report("Paper indiriliyor", 0.05 + part * 0.45);
-        })
-        .await?;
-        self.ensure_java(major, |part| report("Java indiriliyor", 0.5 + part * 0.45))
+        // Jar en son değişir: güncelleme yarıda kalırsa eski sürüm çalışmayı sürdürür.
+        self.ensure_java(major, |part| report("Java indiriliyor", 0.05 + part * 0.45))
             .await?;
+        let jar = instance.folder.join(JAR);
+        let current = (instance.lock().record.installed.as_ref())
+            .is_some_and(|i| i.version == paper.version && i.build == paper.build);
+        if !current || !jar.is_file() {
+            web.download(&paper.jar, &jar, |part| {
+                report("Paper indiriliyor", 0.5 + part * 0.45);
+            })
+            .await?;
+        }
         report("Ayarlar yazılıyor", 0.98);
-        let record = {
-            let mut data = instance.lock();
-            data.record.installed = Some(Installed {
-                version: paper.version,
-                build: paper.build,
-                java: major,
-            });
-            data.record.clone()
-        };
-        write_properties(&instance.folder, &record, true)?;
-        instance.save(&record)
+        let mut data = instance.lock();
+        data.record.installed = Some(Installed {
+            version: paper.version,
+            build: paper.build,
+            java: major,
+        });
+        write_properties(&instance.folder, &data.record, true)?;
+        instance.save(&data.record)
     }
 
     async fn ensure_java(&self, major: u32, progress: impl FnMut(f32)) -> Result<PathBuf> {
@@ -480,15 +640,14 @@ impl Service {
         }
         let mut data = instance.lock();
         match data.state {
-            State::Stopped | State::Crashed { .. } | State::NeedsEula => {}
+            State::Stopped | State::Crashed { .. } | State::Failed { .. } | State::NeedsEula => {}
             State::Installing { .. } => return Err("Kurulum sürüyor.".into()),
             State::Stopping => return Err("Sunucu kapanıyor.".into()),
             State::Starting | State::Running { .. } => return Err("Sunucu zaten açık.".into()),
         }
         if data.record.installed.is_none() || !instance.folder.join(JAR).is_file() {
             // Yarım kalan kurulum baştan yapılır.
-            instance.set(&mut data, installing("Hazırlanıyor", 0.0));
-            tokio::spawn(self.clone().install(instance.clone()));
+            self.begin_install(instance, &mut data);
             return Ok(Reply::Done);
         }
         if !instance.eula_accepted() {
@@ -674,6 +833,7 @@ impl Data {
             input: None,
             orphan: None,
             restart: false,
+            cancel: None,
         }
     }
 }
@@ -694,6 +854,7 @@ fn load(
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,
+        map_seen: AtomicU64::new(0),
     };
     let state = if orphan.is_some() {
         State::Crashed {
@@ -704,7 +865,7 @@ fn load(
     } else if installed {
         instance.resting()
     } else {
-        State::Crashed {
+        State::Failed {
             reason: "Kurulum yarıda kaldı. Başlatınca yeniden denenir.".into(),
         }
     };
@@ -714,6 +875,68 @@ fn load(
         data.orphan = orphan;
     }
     instance
+}
+
+fn must_be_closed(data: &Data, action: &str) -> Result<()> {
+    match data.state {
+        State::Installing { .. } => Err("Kurulum sürüyor. Önce iptal edin.".into()),
+        State::Starting | State::Running { .. } | State::Stopping => {
+            Err(format!("{action} için önce sunucuyu durdurun."))
+        }
+        _ if data.orphan.is_some_and(Running::alive) => {
+            Err(format!("{action} için önce sunucuyu durdurun."))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn may_delete(data: &Data, name: &str) -> Result<()> {
+    if name != data.record.name {
+        return Err("Yazılan ad sunucunun adıyla aynı değil.".into());
+    }
+    must_be_closed(data, "Silmek")
+}
+
+fn checked_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err("Sunucu adı 1 ile 60 karakter arasında olmalı.".into());
+    }
+    Ok(name.into())
+}
+
+fn check_limits(port: u16, slots: u32, memory_mb: u32) -> Result<()> {
+    if port < 1024 {
+        return Err("Port 1024 ile 65535 arasında olmalı.".into());
+    }
+    if !(1..=10_000).contains(&slots) {
+        return Err("Oyuncu sayısı 1 ile 10000 arasında olmalı.".into());
+    }
+    if memory_mb < 512 {
+        return Err("Bellek en az 512 MB olmalı.".into());
+    }
+    let total = sysinfo::System::new().map_or(0, |mut system| {
+        system.refresh_memory();
+        system.total_memory() / (1024 * 1024)
+    });
+    if total > 0 && u64::from(memory_mb) > total {
+        return Err(format!("Bu bilgisayarda toplam {total} MB bellek var."));
+    }
+    Ok(())
+}
+
+fn check_port(
+    servers: &BTreeMap<ServerId, Arc<Instance>>,
+    own: &ServerId,
+    port: u16,
+) -> Result<()> {
+    for (_, other) in servers.iter().filter(|(id, _)| *id != own) {
+        let record = &other.lock().record;
+        if record.port == port {
+            return Err(format!("{port} portunu \"{}\" kullanıyor.", record.name));
+        }
+    }
+    Ok(())
 }
 
 fn installing(step: &str, done: f32) -> State {

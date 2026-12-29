@@ -14,11 +14,12 @@ use axum::{
     routing::get,
 };
 use slice_proto::{Ask, PROTOCOL, Reply, ServerId, ToClient, ToService, World};
-use tokio::sync::{broadcast::error::RecvError, mpsc};
+use tokio::sync::{Semaphore, broadcast::error::RecvError, mpsc};
 
 use crate::Service;
 
 pub struct TileRequest {
+    pub server: ServerId,
     /// Sunucunun kendi klasörü; dünya dosyaları bunun altındadır.
     pub folder: PathBuf,
     pub world: World,
@@ -27,24 +28,19 @@ pub struct TileRequest {
     pub z: i32,
 }
 
-/// Harita karosu çizen parça. `slice-mcmap` buraya bağlanacak.
+/// Harita karosu çizen parça.
 pub trait TileSource: Send + Sync + 'static {
     /// 512×512 PNG; karo yoksa `None`. Engelleyen işlere ayrılmış iş parçacığında çağrılır.
     fn tile(&self, request: &TileRequest) -> Option<Vec<u8>>;
-}
-
-pub struct NoTiles;
-
-impl TileSource for NoTiles {
-    fn tile(&self, _: &TileRequest) -> Option<Vec<u8>> {
-        None
-    }
 }
 
 struct Api {
     service: Service,
     token: String,
     tiles: Arc<dyn TileSource>,
+    /// Uzak zoom uzun sürebilir ve zaten tek tek çizilir; yakın karoların yerini tutmasın.
+    near: Arc<Semaphore>,
+    far: Arc<Semaphore>,
 }
 
 pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Router {
@@ -52,6 +48,8 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         service,
         token,
         tiles,
+        near: Arc::new(Semaphore::new(3)),
+        far: Arc::new(Semaphore::new(1)),
     });
     Router::new()
         .route("/v1", get(connect))
@@ -132,8 +130,11 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
         tokio::select! {
             message = socket.recv() => match message {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ToService>(&text) {
-                    // Yavaş istek (envanter) ötekileri bekletmesin.
-                    Ok(ask @ ToService { ask: Ask::Inventory { .. }, .. }) => {
+                    // Yavaş istekler ötekileri bekletmesin.
+                    Ok(ask @ ToService {
+                        ask: Ask::Inventory { .. } | Ask::Map { .. } | Ask::Delete { .. },
+                        ..
+                    }) => {
                         let (service, answers) = (api.service.clone(), answers.clone());
                         tokio::spawn(async move {
                             let _ = answers.send(answer(&service, ask).await).await;
@@ -217,8 +218,10 @@ async fn tile(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let request = || {
+        let server = ServerId::parse(&server)?;
         Some(TileRequest {
-            folder: api.service.folder(&ServerId::parse(&server)?)?,
+            folder: api.service.map_folder(&server)?,
+            server,
             world: serde_json::from_value(world.into()).ok()?,
             zoom,
             x,
@@ -228,8 +231,17 @@ async fn tile(
     let Some(request) = request() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let queue = if zoom <= 2 { &api.near } else { &api.far };
+    let Ok(turn) = queue.clone().acquire_owned().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let tiles = api.tiles.clone();
-    match tokio::task::spawn_blocking(move || tiles.tile(&request)).await {
+    // İstemci vazgeçse de çizim sürer; sırası ancak bitince boşalır.
+    let draw = move || {
+        let _turn = turn;
+        tiles.tile(&request)
+    };
+    match tokio::task::spawn_blocking(draw).await {
         Ok(Some(png)) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

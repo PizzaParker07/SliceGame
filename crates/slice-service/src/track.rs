@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slice_proto::{GameMode, Item, Player, Position, World};
+use slice_proto::{GameMode, Item, LineKind, Player, Position, World};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -22,6 +22,10 @@ const FAST: Duration = Duration::from_secs(2);
 /// Tam döküm birkaç KB'dir ve sunucunun günlük dosyasına da yazılır; seyrek sorulur.
 const FULL: Duration = Duration::from_secs(10);
 const TPS: Duration = Duration::from_secs(5);
+/// Haritaya bakılırken dünyanın diske yazdırılma aralığı. Gerekçesi README'de.
+const SAVE: Duration = Duration::from_secs(120);
+/// Sunucu bundan yavaşsa kayıtla daha da yavaşlatma.
+const HEALTHY_TPS: f32 = 18.0;
 /// Bu kadar sürede gelmeyen yanıttan vazgeçilir.
 const GIVE_UP: Duration = Duration::from_secs(60);
 
@@ -34,6 +38,7 @@ enum What {
     Health,
     Full,
     Tps,
+    Save,
 }
 
 struct Pending {
@@ -63,6 +68,9 @@ pub struct Tracker {
     /// `None`: henüz bilinmiyor. Komut yoksa bir daha sorulmaz.
     has_tps: Option<bool>,
     error_tail: bool,
+    asked_save: Option<Instant>,
+    /// Biri `save-off` yazdı; büyük olasılıkla yedek alıyor.
+    saving_off: bool,
     pub tps: Option<f32>,
     /// Oyuncu listesi son `take_changed` çağrısından beri değişti.
     changed: bool,
@@ -125,8 +133,20 @@ impl Tracker {
         }
     }
 
-    /// Zamanı gelen soruların komutları. `watched`: açık bir arayüz var.
-    pub fn questions(&mut self, now: Instant, watched: bool) -> Vec<String> {
+    /// Yedek alınırken (`save-off`) dünyaya yazdırmamak için.
+    pub fn saving(&mut self, text: &str, kind: LineKind) {
+        if kind == LineKind::Info {
+            match text {
+                "Automatic saving is now disabled" => self.saving_off = true,
+                "Automatic saving is now enabled" => self.saving_off = false,
+                _ => {}
+            }
+        }
+    }
+
+    /// Zamanı gelen soruların komutları. `watched`: açık bir arayüz var, `map`: haritaya
+    /// da bakılıyor.
+    pub fn questions(&mut self, now: Instant, watched: bool, map: bool) -> Vec<String> {
         self.waiters.retain(|(_, reply)| !reply.is_closed());
         if (self.pending.front()).is_some_and(|p| now.duration_since(p.asked) > GIVE_UP) {
             self.pending.clear();
@@ -169,6 +189,13 @@ impl Tracker {
             self.asked_tps = Some(now);
             ask(What::Tps, "", "tps".into());
         }
+        // Oyuncu yokken dünya pek değişmez; oyunun kendi kaydı yeter.
+        let healthy = self.tps.is_none_or(|tps| tps >= HEALTHY_TPS);
+        let useful = map && healthy && !self.saving_off && !self.players.is_empty();
+        if useful && due(self.asked_save, SAVE) {
+            self.asked_save = Some(now);
+            ask(What::Save, "", "save-all".into());
+        }
         commands
     }
 
@@ -187,7 +214,11 @@ impl Tracker {
             return known || !user_may_expect;
         }
         if text == "No entity was found" || text.starts_with("Found no elements matching ") {
-            if let Some(at) = self.pending.iter().position(|p| p.what != What::Tps) {
+            if let Some(at) = self
+                .pending
+                .iter()
+                .position(|p| !matches!(p.what, What::Tps | What::Save))
+            {
                 let lost = self.pending.remove(at);
                 if let Some(Pending {
                     what: What::Full,
@@ -200,6 +231,19 @@ impl Tracker {
                 return true;
             }
             return false;
+        }
+        if let Some(at) = self.pending.iter().position(|p| p.what == What::Save) {
+            if text.starts_with("Saving the game") {
+                return true;
+            }
+            if text == "Saved the game" {
+                self.pending.drain(..=at);
+                return true;
+            }
+            if text.starts_with("Unable to save the game") {
+                self.pending.drain(..=at);
+                return false; // Bunu kullanıcı bilmeli.
+            }
         }
         let Some(at) = self.pending.iter().position(|p| p.what == What::Tps) else {
             return false;
@@ -262,7 +306,7 @@ impl Tracker {
                     }
                 }
             }
-            What::Tps => {}
+            What::Tps | What::Save => {}
         }
         self.changed |= tracked.player != before;
         true
@@ -385,7 +429,10 @@ mod tests {
         let (mut t, now) = with_ali();
         let (send, mut receive) = oneshot::channel();
         t.want_inventory("Ali".into(), send);
-        assert_eq!(t.questions(now, true), ["data get entity Ali", "tps"]);
+        assert_eq!(
+            t.questions(now, true, false),
+            ["data get entity Ali", "tps"]
+        );
         assert!(t.swallow(FULL_REPLY, now));
         let p = &t.players()[0];
         assert_eq!(
@@ -411,7 +458,7 @@ mod tests {
     #[test]
     fn missing_or_strange_values_stay_none() {
         let (mut t, now) = with_ali();
-        t.questions(now, true);
+        t.questions(now, true, false);
         let strange = r#"Ali has the following entity data: {Pos: [1.0d], Dimension: "minecraft:ozel", Health: NaNf, foodLevel: -1, playerGameType: 9}"#;
         assert!(t.swallow(strange, now));
         let p = &t.players()[0];
@@ -425,11 +472,11 @@ mod tests {
     #[test]
     fn position_needs_the_world_of_the_same_round() {
         let (mut t, now) = with_ali();
-        t.questions(now, true);
+        t.questions(now, true, false);
         t.swallow(FULL_REPLY, now);
         t.swallow("TPS from last 1m, 5m, 15m: 20.0, 20.0, 20.0", now);
         let later = now + FAST;
-        assert_eq!(t.questions(later, true).len(), 3);
+        assert_eq!(t.questions(later, true, false).len(), 3);
         // Dünya yanıtı kayboldu: konum uydurulmaz.
         assert!(t.swallow(
             "Ali has the following entity data: [9.0d, 9.0d, 9.0d]",
@@ -444,27 +491,56 @@ mod tests {
     fn the_users_own_question_stays_visible() {
         let (mut t, now) = with_ali();
         t.user_typed(now);
-        assert!(t.questions(now, true).is_empty());
+        assert!(t.questions(now, true, false).is_empty());
         assert!(!t.swallow(FULL_REPLY, now));
         assert!(!t.swallow("No entity was found", now));
-        assert!(!t.questions(now + QUIET, true).is_empty());
+        assert!(!t.questions(now + QUIET, true, false).is_empty());
     }
 
     #[test]
     fn nobody_watching_means_no_questions() {
         let (mut t, now) = with_ali();
-        assert!(t.questions(now, false).is_empty());
+        assert!(t.questions(now, false, false).is_empty());
     }
 
     #[test]
     fn unknown_tps_command_is_hidden_and_not_repeated() {
         let mut t = Tracker::default();
         let now = Instant::now();
-        assert_eq!(t.questions(now, true), ["tps"]);
+        assert_eq!(t.questions(now, true, false), ["tps"]);
         assert!(t.swallow("Unknown or incomplete command, see below for error", now));
         assert!(t.swallow("tps<--[HERE]", now));
-        assert!(t.questions(now + GIVE_UP, true).is_empty());
+        assert!(t.questions(now + GIVE_UP, true, false).is_empty());
         assert_eq!(t.tps, None);
+    }
+
+    #[test]
+    fn saves_for_the_map_but_not_during_a_backup() {
+        let (mut t, now) = with_ali();
+        t.has_tps = Some(false);
+        let asks = |t: &mut Tracker, at| {
+            let commands = t.questions(at, true, true);
+            t.pending.retain(|p| p.what == What::Save);
+            commands.iter().any(|c| c == "save-all")
+        };
+        assert!(asks(&mut t, now));
+        assert!(t.swallow("Saving the game (this may take a moment!)", now));
+        assert!(t.swallow("Saved the game", now));
+        assert!(
+            !t.swallow("Saved the game", now),
+            "kullanıcının kendi kaydı görünür"
+        );
+        assert!(!asks(&mut t, now + SAVE / 2));
+
+        t.saving("Automatic saving is now disabled", LineKind::Info);
+        // Sohbete yazılan aynı söz durumu değiştirmez.
+        t.saving("Automatic saving is now enabled", LineKind::Chat);
+        assert!(!asks(&mut t, now + SAVE));
+        t.saving("Automatic saving is now enabled", LineKind::Info);
+        t.tps = Some(12.0);
+        assert!(!asks(&mut t, now + SAVE));
+        t.tps = Some(20.0);
+        assert!(asks(&mut t, now + SAVE));
     }
 
     #[test]
@@ -472,7 +548,7 @@ mod tests {
         let (mut t, now) = with_ali();
         let (send, mut receive) = oneshot::channel();
         t.want_inventory("Ali".into(), send);
-        t.questions(now, false);
+        t.questions(now, false, false);
         t.left("Ali");
         assert!(matches!(
             receive.try_recv(),

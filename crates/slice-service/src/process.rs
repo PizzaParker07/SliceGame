@@ -236,7 +236,7 @@ fn ask(tracker: &mut Tracker, instance: &Instance, stdin: &mpsc::Sender<String>,
     if !allowed {
         return;
     }
-    for command in tracker.questions(Instant::now(), instance.watched()) {
+    for command in tracker.questions(Instant::now(), instance.watched(), instance.map_watched()) {
         let _ = stdin.try_send(command);
     }
 }
@@ -290,6 +290,7 @@ impl Watch<'_> {
         let Some(line) = self.reader.read(raw, stderr) else {
             return;
         };
+        self.tracker.saving(&line.text, line.kind);
         if line.kind == LineKind::Info && self.tracker.swallow(&line.text, Instant::now()) {
             return;
         }

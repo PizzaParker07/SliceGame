@@ -5076,6 +5076,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "slice-mcmap",
  "slice-proto",
  "sysinfo 0.40.5",
  "tar",

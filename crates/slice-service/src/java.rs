@@ -76,23 +76,17 @@ pub async fn install(
     mut progress: impl FnMut(f32),
 ) -> Result<()> {
     let file = asset(web, major).await?;
-    let work = home
-        .join("java")
-        .join(format!("gecici-{}", files::random_hex(6)?));
+    let work = (home.join("java")).join(format!("gecici-{}", files::random_hex(6)?));
     let folder = folder(home, major);
-    let result = async {
-        fs::create_dir_all(&work).map_err(|e| format!("Java klasörü açılamadı: {e}"))?;
-        let archive = work.join("arsiv");
-        web.download(&file, &archive, &mut progress).await?;
-        let zipped = file.name.ends_with(".zip");
-        let work = work.clone();
-        tokio::task::spawn_blocking(move || unpack(&archive, zipped, &work, &folder))
-            .await
-            .map_err(|e| format!("Java açılamadı: {e}"))?
-    }
-    .await;
-    let _ = fs::remove_dir_all(&work);
-    result
+    fs::create_dir_all(&work).map_err(|e| format!("Java klasörü açılamadı: {e}"))?;
+    let work = files::Temporary(work);
+    let archive = work.0.join("arsiv");
+    web.download(&file, &archive, &mut progress).await?;
+    let zipped = file.name.ends_with(".zip");
+    // Kurulum iptal edilirse açma işi sürer; klasörü bitince kendisi siler.
+    tokio::task::spawn_blocking(move || unpack(&archive, zipped, &work.0, &folder))
+        .await
+        .map_err(|e| format!("Java açılamadı: {e}"))?
 }
 
 async fn asset(web: &Web, major: u32) -> Result<Download> {

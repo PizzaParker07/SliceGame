@@ -1,6 +1,6 @@
-use std::{fs, net::Ipv4Addr, sync::Arc};
+use std::{fs, net::Ipv4Addr};
 
-use slice_service::{Config, NoTiles, Result, Service, api, files};
+use slice_service::{Config, Result, Service, api, files};
 
 #[tokio::main]
 async fn main() {
@@ -35,7 +35,8 @@ async fn run() -> Result<()> {
     files::write_atomic(&about_path, about.to_string().as_bytes())?;
     println!("slice-service 127.0.0.1:{port} · {}", home.display());
 
-    let router = api::router(service.clone(), token, Arc::new(NoTiles));
+    tokio::spawn(service.clone().keep_maps_fresh());
+    let router = api::router(service.clone(), token, service.maps());
     let result = tokio::select! {
         result = async { axum::serve(listener, router).await } => {
             result.map_err(|e| format!("Bağlantılar dinlenemiyor: {e}"))
