@@ -1,23 +1,37 @@
 use std::{fs, net::Ipv4Addr};
 
-use slice_service::{Config, Result, Service, api, files};
+use slice_service::{
+    Config, Service, api, files,
+    replace::{self, Refusal},
+};
 
 #[tokio::main]
 async fn main() {
-    if let Err(message) = run().await {
-        eprintln!("slice-service: {message}");
-        std::process::exit(1);
+    if let Err(refusal) = run().await {
+        eprintln!("slice-service: {refusal}");
+        std::process::exit(refusal.code());
     }
 }
 
-async fn run() -> Result<()> {
+/// `--replace`: çalışan eski sürümün yerine geç. `--stop-servers`: gerekirse sunucularını kapat.
+fn wish() -> Result<Option<bool>, Refusal> {
+    let (mut replace, mut stop) = (false, false);
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--replace" => replace = true,
+            "--stop-servers" => stop = true,
+            _ => return Err(format!("Bilinmeyen seçenek: {arg}").into()),
+        }
+    }
+    Ok(replace.then_some(stop))
+}
+
+async fn run() -> Result<(), Refusal> {
+    let replace = wish()?;
     let home = files::home()?;
     fs::create_dir_all(&home).map_err(|e| format!("{} açılamadı: {e}", home.display()))?;
-    // İki servis aynı sunucuları yönetmesin. Kilit, süreç ölünce kendiliğinden kalkar.
-    let lock = fs::File::create(home.join("service.lock"))
-        .map_err(|e| format!("Kilit dosyası açılamadı: {e}"))?;
-    lock.try_lock()
-        .map_err(|_| "Servis bu veri klasöründe zaten çalışıyor.")?;
+    // İki servis aynı sunucuları yönetmesin.
+    let _lock = replace::lock(&home, replace).await?;
 
     let token = files::token(&home)?;
     let service = Service::open(Config::new(home.clone()))?;
@@ -40,9 +54,10 @@ async fn run() -> Result<()> {
     let router = api::router(service.clone(), token, service.maps());
     let result = tokio::select! {
         result = async { axum::serve(listener, router).await } => {
-            result.map_err(|e| format!("Bağlantılar dinlenemiyor: {e}"))
+            result.map_err(|e| format!("Bağlantılar dinlenemiyor: {e}").into())
         }
         () = asked_to_quit() => Ok(()),
+        () = service.retired() => Ok(()),
     };
     let _ = fs::remove_file(about_path);
     println!("Sunucular kapatılıyor.");

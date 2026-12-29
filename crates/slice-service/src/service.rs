@@ -377,6 +377,7 @@ struct Inner {
     /// Aynı Java iki kez indirilmesin.
     java: tokio::sync::Mutex<()>,
     closing: AtomicBool,
+    retired: tokio::sync::Notify,
     maps: Arc<Maps>,
     modrinth: Modrinth,
     items: Items,
@@ -434,6 +435,7 @@ impl Service {
             events,
             java: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
+            retired: tokio::sync::Notify::new(),
             maps,
         }));
         for instance in service.all() {
@@ -1248,6 +1250,42 @@ impl Service {
             Ok(Err(_)) => Err("Oyuncu oyunda değil.".into()),
             Err(_) => Err("Sunucu yanıt vermedi.".into()),
         }
+    }
+
+    /// Yeni sürüm yerine geçmek istiyor. `Err`: açık ya da işi süren sunucular; `stop` ise onlar da
+    /// kapatılır. Kapanışı `retired`'ı bekleyen yapar.
+    pub fn retire(&self, stop: bool) -> Result<(), Vec<String>> {
+        let before = self.0.closing.swap(true, Ordering::SeqCst);
+        let mut open = Vec::new();
+        for instance in self.all() {
+            let data = instance.lock();
+            let resting = !matches!(
+                data.state,
+                State::Installing { .. }
+                    | State::Starting
+                    | State::Running { .. }
+                    | State::Stopping
+            );
+            if !resting || data.busy.is_some() {
+                open.push(data.record.name.clone());
+            }
+        }
+        if !stop && !open.is_empty() {
+            self.0.closing.store(before, Ordering::SeqCst);
+            return Err(open);
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            // Yanıt gitmeden süreç bitmesin.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            service.0.retired.notify_one();
+        });
+        Ok(())
+    }
+
+    /// `retire` kabul edilince döner.
+    pub async fn retired(&self) {
+        self.0.retired.notified().await;
     }
 
     /// Bütün sunucuları düzgünce kapatır ve bekler.

@@ -10,6 +10,12 @@ cargo run -p slice-service
 
 Başka bir veri klasörüyle denemek için `SLICEGAME_HOME` ayarlayın. Servis boş bir port seçer, `service.json` dosyasına yazar ve `ws://127.0.0.1:<port>/v1` adresini dinler. İlk ileti `Hello` ve `token` dosyasının içeriğidir.
 
+Yeni sürüm, çalışan eski sürümün yerine `slice-service --replace` ile geçer (`src/replace.rs`):
+
+- Eskisine `POST /v1/retire` der (`Bearer`; 200 ya da açık sunucuların adlarıyla 409). Bu adres protokolden bağımsızdır, değiştirilmemelidir. Adresi bilmeyen ilk sürümlere kendi protokollerinde sunucular sorulur, sonra süreç kapatılır.
+- Açık, kurulan ya da yedeklenen sunucu varsa hiçbir şeye dokunulmaz. `--stop-servers` eklenirse önce hepsi düzgünce kapatılır. İlk sürümler süren yedeği söylemez; o yedek yarım kalır ve sonraki açılışta silinir.
+- Çıkış kodu: 3 açık sunucu var, 4 çalışan servis daha yeni, 1 başka hata (aynı protokoldeki servis de buraya girer).
+
 Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra çıkar. Aynı veri klasöründe ikinci bir servis açılmaz.
 
 ```

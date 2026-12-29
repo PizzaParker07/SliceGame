@@ -9,10 +9,10 @@ use axum::{
         Path, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use slice_proto::{Ask, PROTOCOL, Reply, ServerId, ToClient, ToService, World};
 use tokio::sync::{Semaphore, broadcast::error::RecvError, mpsc};
@@ -80,6 +80,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
     });
     Router::new()
         .route("/v1", get(connect))
+        .route("/v1/retire", post(retire))
         .route(
             "/v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{file}",
             get(tile),
@@ -122,6 +123,23 @@ fn allowed(headers: &HeaderMap) -> bool {
         && !headers.contains_key(header::ORIGIN)
         && !headers.contains_key("sec-fetch-site")
         && !headers.contains_key("sec-fetch-mode")
+}
+
+/// Yeni sürüm yerimize geçecek (bkz. `replace`). Adresi ve yanıtları değiştirme: sonraki
+/// sürümler bu sürümle böyle konuşur. 409: açık sunucuların adları, JSON dizi.
+async fn retire(State(api): State<Arc<Api>>, headers: HeaderMap, uri: Uri) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let stop = uri.query() == Some("stop=true");
+    match api.service.retire(stop) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(open) => {
+            let names = serde_json::json!(open).to_string();
+            let json = [(header::CONTENT_TYPE, "application/json")];
+            (StatusCode::CONFLICT, json, names).into_response()
+        }
+    }
 }
 
 async fn connect(State(api): State<Arc<Api>>, upgrade: WebSocketUpgrade) -> Response {
