@@ -4,14 +4,16 @@ use std::{collections::HashMap, time::SystemTime};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
-    Ask, Cause, Change, Event, Game, GameMode, Harm, Item, Line, LineKind as Kind, MapInfo,
-    NewServer, Player, Recorder, Reply, Server, ServerId, State, Stats, Tile, ToClient, World,
+    Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
+    LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId, Software,
+    State, Stats, Tile, ToClient, World,
 };
 
 use crate::{
     art::{Art, face},
     backups::Backups,
     data::{Person, Stack},
+    game::slider_change,
     harms::Harms,
     link::{Link, News, TileAsk},
     map::{Room, Spot, View, Walker},
@@ -42,6 +44,8 @@ enum Wait {
     Plugins,
     Harms,
     Allowed,
+    Versions(Software),
+    Game,
     Find(String, u32),
     Offer,
     Other,
@@ -73,6 +77,18 @@ pub struct Live {
     pub draft: (u32, u32),
     /// Yeni sunucuya yalnızca izin verilenler girsin.
     pub draft_door: bool,
+    pub draft_software: Software,
+    /// Boşsa önerilen sürüm.
+    pub draft_version: Option<String>,
+    pub versions: HashMap<Software, Vec<GameVersion>>,
+    /// Ayarlar'da "Oyun" sekmesi açık.
+    pub game_tab: bool,
+    pub game: Option<GameSettings>,
+    pub game_restart: bool,
+    /// Sürüklenen sürgü ve yeri.
+    pub game_drag: Option<(usize, f32)>,
+    /// Geçilmek istenen sürüm.
+    pub upgrade: Option<String>,
     waits: HashMap<u64, Wait>,
 }
 
@@ -136,6 +152,14 @@ impl Live {
             creating: false,
             draft: (20, 4096),
             draft_door: true,
+            draft_software: Software::Paper,
+            draft_version: None,
+            versions: HashMap::new(),
+            game_tab: true,
+            game: None,
+            game_restart: false,
+            game_drag: None,
+            upgrade: None,
             waits: HashMap::new(),
         }
     }
@@ -243,6 +267,20 @@ impl Shell {
             self.time = (self.time + 0.004).min(1.0);
             self.playing = self.time < 1.0;
             cx.notify();
+        }
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.status == Status::Online)
+        {
+            if !self.ready() {
+                let software = self.live.as_ref().map(|l| l.draft_software);
+                software.into_iter().for_each(|s| self.ask_versions(s));
+            } else if self.page == Page::Settings {
+                self.software()
+                    .into_iter()
+                    .for_each(|s| self.ask_versions(s));
+            }
         }
         let items = self.unseen_items();
         let text = self.text(Field::Plugin).to_owned();
@@ -379,7 +417,13 @@ impl Shell {
                 // Arka plan soruları kullanıcıyı ilgilendirmez.
                 if matches!(
                     wait,
-                    Some(Wait::Create | Wait::Find(..) | Wait::Offer | Wait::Other)
+                    Some(
+                        Wait::Create
+                            | Wait::Versions(_)
+                            | Wait::Find(..)
+                            | Wait::Offer
+                            | Wait::Other
+                    )
                 ) {
                     self.tell(message);
                 }
@@ -422,6 +466,13 @@ impl Shell {
             }
             (Reply::Plugins { plugins, restart }, Some(Wait::Plugins)) => {
                 live.plugins.fill(plugins, restart)
+            }
+            (Reply::Versions { versions }, Some(Wait::Versions(software))) => {
+                live.versions.insert(software, versions);
+            }
+            (Reply::GameSettings { settings, restart }, Some(Wait::Game)) => {
+                live.game = Some(settings);
+                live.game_restart = restart;
             }
             (Reply::Allowed { names }, Some(Wait::Allowed)) => live.allowed = names,
             (Reply::Harms { recorder, harms }, Some(Wait::Harms)) => {
@@ -479,6 +530,14 @@ impl Shell {
                 plugins,
                 restart,
             } if mine(&server) => live.plugins.fill(plugins, restart),
+            Event::GameSettings {
+                server,
+                settings,
+                restart,
+            } if mine(&server) => {
+                live.game = Some(settings);
+                live.game_restart = restart;
+            }
             Event::Allowed { server, names } if mine(&server) => live.allowed = names,
             Event::Knock { server, name } if mine(&server) => {
                 if !live.knocks.contains(&name) {
@@ -578,6 +637,10 @@ impl Shell {
             let shots = std::mem::take(&mut live.harms).shots;
             live.tiles.discard(shots.into_values().flatten());
             live.allowed.clear();
+            live.game = None;
+            live.game_restart = false;
+            live.game_drag = None;
+            live.upgrade = None;
             live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
             live.tiles.discard(icons.into_values().flatten());
@@ -627,7 +690,13 @@ impl Shell {
                 },
                 Wait::Allowed,
             );
-            live.ask(Ask::Harms { server }, Wait::Harms);
+            live.ask(
+                Ask::Harms {
+                    server: server.clone(),
+                },
+                Wait::Harms,
+            );
+            live.ask(Ask::GameSettings { server }, Wait::Game);
         }
         (0..3).for_each(|dim| live.ask_map(dim));
     }
@@ -647,7 +716,8 @@ impl Shell {
         let server = NewServer {
             name,
             game: Game::Minecraft,
-            version: None,
+            software: live.draft_software,
+            version: live.draft_version.clone(),
             port: free_port(&live.servers),
             slots: live.draft.0,
             memory_mb: live.draft.1,
@@ -734,6 +804,37 @@ impl Shell {
         if let Some(live) = &mut self.live {
             live.send(ask);
         }
+    }
+
+    /// Bu türün sürümlerini bir kez sorar.
+    pub fn ask_versions(&mut self, software: Software) {
+        let Some(live) = &mut self.live else { return };
+        let asked = |w: &Wait| matches!(w, Wait::Versions(s) if *s == software);
+        if !live.versions.contains_key(&software) && !live.waits.values().any(asked) {
+            live.ask(Ask::Versions { software }, Wait::Versions(software));
+        }
+    }
+
+    pub fn pick_software(&mut self, software: Software) {
+        if let Some(live) = &mut self.live {
+            live.draft_software = software;
+            live.draft_version = None;
+        }
+        self.ask_versions(software);
+    }
+
+    /// Bırakılan sürgünün değerini yollar.
+    pub fn drop_slider(&mut self) {
+        let drag = self.live.as_mut().and_then(|l| l.game_drag.take());
+        let Some((i, part)) = drag else { return };
+        let change = slider_change(i, part);
+        // Yanıt gelene kadar sürgü eski yerine zıplamasın.
+        if let Some(game) = self.live.as_mut().and_then(|l| l.game.as_mut()) {
+            game.view_distance = change.view_distance.or(game.view_distance);
+            game.growth = change.growth.or(game.growth);
+            game.sleepers = change.sleepers.or(game.sleepers);
+        }
+        self.set_game(change);
     }
 
     pub fn save_draft(&mut self) {
