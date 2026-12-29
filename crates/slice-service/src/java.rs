@@ -16,6 +16,8 @@ use crate::{
 };
 
 const EXE: &str = if cfg!(windows) { "java.exe" } else { "java" };
+/// macOS paketlerinde Java'nın asıl klasörü.
+const MAC_HOME: &str = "Contents/Home";
 
 /// Önce bizim indirdiğimiz, sonra (izin varsa) bilgisayardaki Java. Ana sürüm
 /// birebir tutmalı: eski Paper sürümleri yeni Java'da açılmayı reddeder.
@@ -26,7 +28,21 @@ pub async fn find(home: &Path, major: u32, system: bool) -> Option<PathBuf> {
             candidates.push(Path::new(&dir).join("bin").join(EXE));
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
-        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(EXE)));
+        candidates.extend(
+            std::env::split_paths(&path)
+                // macOS'un `/usr/bin/java` dosyası Java değildir: Java kurulu değilse
+                // kullanıcının önüne "Java kur" penceresi açar.
+                .filter(|dir| !cfg!(target_os = "macos") || dir != Path::new("/usr/bin"))
+                .map(|dir| dir.join(EXE)),
+        );
+        if cfg!(target_os = "macos") {
+            // Finder'dan açılan uygulamanın PATH'i kısadır; kurulu Java'lar burada durur.
+            let installed = fs::read_dir("/Library/Java/JavaVirtualMachines");
+            candidates.extend(
+                (installed.into_iter().flatten().flatten())
+                    .map(|jdk| jdk.path().join(MAC_HOME).join("bin").join(EXE)),
+            );
+        }
     }
     for java in candidates {
         if java.is_absolute() && java.is_file() && major_of(&java).await == Some(major) {
@@ -106,17 +122,22 @@ async fn asset(web: &Web, major: u32) -> Result<Download> {
         "alpine-linux"
     } else if cfg!(target_os = "linux") {
         "linux"
+    } else if cfg!(target_os = "macos") {
+        "mac"
     } else {
         return Err(format!(
             "Bu işletim sistemi için Java indirilemiyor. Java {major} kurun."
         ));
     };
-    let arch = match std::env::consts::ARCH {
+    let own = match std::env::consts::ARCH {
         "x86_64" => "x64",
         other => other,
     };
-    // Bazı eski sürümlerin yalnız JDK paketi vardır.
-    for kind in ["jre", "jdk"] {
+    // Bazı eski sürümlerin yalnız JDK paketi vardır. Java 8 ve 16'nın Apple Silicon paketi
+    // yoktur; Intel paketi Rosetta ile çalışır.
+    let rosetta = cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some("x64");
+    let kinds = [own].into_iter().chain(rosetta);
+    for (arch, kind) in kinds.flat_map(|arch| [(arch, "jre"), (arch, "jdk")]) {
         let url = format!(
             "{}/assets/latest/{major}/hotspot?architecture={arch}&image_type={kind}&os={os}&vendor=eclipse",
             web.sources().adoptium
@@ -150,6 +171,7 @@ fn unpack(archive: &Path, zipped: bool, work: &Path, target: &Path) -> Result<()
         }
         let root = fs::read_dir(&out)?
             .filter_map(|entry| Some(entry.ok()?.path()))
+            .flat_map(|dir| [dir.join(MAC_HOME), dir])
             .find(|dir| dir.join("bin").join(EXE).is_file())
             .ok_or_else(|| std::io::Error::other("pakette java yok"))?;
         if target.exists() {
@@ -188,5 +210,20 @@ mod tests {
         assert_eq!(parse_major(text), Some(25));
         assert_eq!(parse_major("  java.specification.version = 1.8"), Some(8));
         assert_eq!(parse_major("openjdk 25"), None);
+    }
+
+    /// Bu bilgisayar için gerçek paketi indirir ve çalıştırır. Oyun indirmez.
+    /// `cargo test -p slice-service real_java -- --ignored`
+    #[tokio::test]
+    #[ignore = "Adoptium'dan Java indirir"]
+    async fn real_java_runs() {
+        let home = std::env::temp_dir().join(format!("slice-java-{}", std::process::id()));
+        let home = files::Temporary(home);
+        let web = Web::new(Default::default()).unwrap();
+        for major in [25, 8] {
+            install(&web, &home.0, major, |_| ()).await.unwrap();
+            let java = find(&home.0, major, false).await;
+            assert!(java.is_some(), "Java {major} çalışmıyor");
+        }
     }
 }

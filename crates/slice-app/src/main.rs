@@ -8,6 +8,7 @@ mod guests;
 mod harms;
 mod icons;
 mod island;
+mod keys;
 mod link;
 mod live;
 mod map;
@@ -21,13 +22,14 @@ mod shell;
 mod solid;
 mod sound;
 mod tiles;
+mod typing;
 mod ui;
 
 use std::borrow::Cow;
 
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px,
-    size,
+    App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point,
+    prelude::*, px, size,
 };
 
 fn main() {
@@ -35,6 +37,8 @@ fn main() {
     let sample = std::env::args().any(|a| a == "--ornek");
     gpui_platform::application()
         .with_assets(icons::Icons)
+        // Tek penceremiz var. macOS'ta da pencere kapanınca uygulama kapansın; sunucular serviste.
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             let fonts: [&'static [u8]; 5] = [
                 include_bytes!("../assets/fonts/Geist-Regular.ttf"),
@@ -46,6 +50,7 @@ fn main() {
             cx.text_system()
                 .add_fonts(fonts.map(Cow::Borrowed).to_vec())
                 .expect("gömülü yazı tipleri geçerli");
+            keys::install(cx);
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             let window = cx.open_window(
                 WindowOptions {
@@ -53,10 +58,13 @@ fn main() {
                     window_min_size: Some(size(px(1180.), px(720.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("SliceGame".into()),
-                        // Başlık çubuğu yok; pencere düğmelerini kendimiz çiziyoruz.
+                        // Başlık çubuğu yok; pencere düğmelerini kendimiz çiziyoruz. macOS kendi
+                        // düğmelerini çizer; onlar başlığın üstündeki boş şeride oturur.
                         appears_transparent: true,
-                        ..Default::default()
+                        traffic_light_position: Some(point(px(14.), px(6.))),
                     }),
+                    // macOS: şeridi sürüklemek ve çift tıklamak bizde (`Shell::frame`).
+                    app_owns_titlebar_drag: true,
                     window_decorations: Some(WindowDecorations::Client),
                     ..Default::default()
                 },

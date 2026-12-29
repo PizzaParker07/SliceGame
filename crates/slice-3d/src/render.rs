@@ -203,6 +203,11 @@ async fn adapter() -> Result<wgpu::Adapter, String> {
     for backends in tries {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         descriptor.backends &= backends;
+        // Windows'la gelen derleyici. Kendi hâline bırakılırsa PATH'te bulduğu herhangi bir
+        // `dxcompiler.dll`'i alır; pakette ek dosya da istemeyiz.
+        if std::env::var_os("WGPU_DX12_COMPILER").is_none() {
+            descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        }
         let instance = wgpu::Instance::new(descriptor);
         let options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,

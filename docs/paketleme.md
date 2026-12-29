@@ -1,0 +1,74 @@
+# Paketleme
+
+Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. `claude/slice-paket` dalına her gönderimde ya da Actions sayfasından elle çalışır. Paketler çalışmanın (run) sayfasındaki "Artifacts" bölümündedir ve GitHub'a girmiş olmayı ister.
+
+| Paket | Kime |
+|---|---|
+| `SliceGame-mac-apple-silicon` | M1 ve sonrası Mac, macOS 12+ |
+| `SliceGame-mac-intel` | Intel Mac, macOS 12+ |
+| `SliceGame-windows-x64` | Windows 10 ve 11 |
+
+`goruntu-*` artifact'ları duman denemesinin ekran görüntüleridir.
+
+## Mac'te açmak
+
+Uygulama Apple'a kayıtlı bir geliştirici adıyla imzalı değildir, bu yüzden Mac ilk açılışta durdurur. Bir kez izin vermek yeter:
+
+1. Zip'i aç, `SliceGame.app` dosyasını **Uygulamalar** klasörüne taşı. İndirilenler'den açma: Mac onu geçici bir yerden çalıştırır.
+2. Çift tıkla, çıkan uyarıyı kapat.
+3. **Sistem Ayarları > Gizlilik ve Güvenlik** sayfasının altında SliceGame için **Yine de Aç** düğmesine bas.
+
+macOS 14 ve öncesinde kısa yol: sağ tık > **Aç** > **Aç**.
+
+"Hasarlı" derse Terminal'de:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/SliceGame.app
+```
+
+Sunucular ve yedekler `~/Library/Application Support/SliceGame` içindedir; uygulamayı silmek onları silmez.
+
+Apple Silicon'da Minecraft 1.16.5 ve öncesi Java 8, 1.17 ise Java 16 ister. Bunların Apple Silicon sürümü yoktur, Intel sürümü Rosetta ile çalışır: `softwareupdate --install-rosetta`
+
+## Windows'ta açmak
+
+1. Zip'in tamamını bir klasöre çıkar; iki `.exe` yan yana durmalıdır.
+2. `slicegame.exe` dosyasını aç. SmartScreen "Bilgisayarınızı korudu" derse **Ek bilgi > Yine de çalıştır**.
+
+## Elle derlemek
+
+Mac (Xcode gerekir, Metal çizim kodları onunla derlenir):
+
+```bash
+cargo build --release -p slice-app -p slice-service
+```
+
+```bash
+tools/paket/mac.sh target/release SliceGame-mac
+```
+
+Xcode 26 Metal derleyicisini ayrı indirir: `xcodebuild -downloadComponent MetalToolchain`
+
+Windows (Visual Studio Build Tools ve Windows SDK):
+
+```bash
+cargo build --release -p slice-app -p slice-service
+```
+
+`.cargo/config.toml`, Linux'tan derlenebilsin diye depodaki hazır çizim kodlarını seçer. Actions bu ayarı kaldırıp kodları kendi `fxc`'siyle derler, sonra `tools/paket/denetle.py` ile her birinin `.exe` içinde olduğuna ve temiz bir Windows'ta bulunmayan DLL istenmediğine bakar. Visual C++ kitaplığı programın içindedir; 3B görünüm Windows'la gelen `d3dcompiler_47.dll`'i kullanır.
+
+## Duman denemesi
+
+`tools/paket/duman.py` paketten çıkan uygulamayı boş bir veri klasörüyle açar. Uygulamanın kendi servisini başlattığını, sürüm listesinin geldiğini, pencerenin yaşadığını ve arayüz kapanınca servisin sürdüğünü denetler. Minecraft sunucusu kurmaz: EULA'yı yalnızca kullanıcı onaylar.
+
+```bash
+python3 tools/paket/duman.py target/release/slicegame goruntu.png
+```
+
+## Simge
+
+`tools/paket/simge.py` çizer, çıktıları `tools/paket/simge/` içindedir. Windows'ta `crates/slice-app/build.rs` onu `.exe`'ye gömer (yalnızca msvc hedefi).
+
+## Yapılmayanlar
+
+Apple ve Windows imzası, Apple onayı (notarization), kurulum sihirbazı ve kendiliğinden güncelleme yok. İmzalar ücretli hesap ister.

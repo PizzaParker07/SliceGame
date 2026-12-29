@@ -2,3 +2,7 @@
 # kullanılır; bu olmadan Linux'ta derlenen .exe pencere açamaz. Bkz. tools/windows/README.md
 [env]
 GPUI_SHADERS_DIR = { value = "tools/windows/shaders", relative = true }
+
+# Visual C++ kitaplığı (vcruntime140.dll) temiz bir Windows'ta yoktur; programın içine girsin.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

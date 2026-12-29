@@ -22,6 +22,8 @@ pub fn home() -> Result<PathBuf> {
     }
     let dir = if cfg!(windows) {
         var("LOCALAPPDATA").map(|d| d.join("SliceGame"))
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|d| d.join("Library/Application Support/SliceGame"))
     } else {
         var("HOME").map(|d| d.join(".local/share/slicegame"))
     };

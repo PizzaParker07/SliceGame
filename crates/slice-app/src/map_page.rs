@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, PathBuilder,
-    ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
+    PinchEvent, ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
 };
 
 use slice_proto::Ask;
@@ -46,6 +46,12 @@ impl Shell {
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let amount = f32::from(e.delta.pixel_delta(px(40.)).y) * 0.004;
                 this.rush(amount, (f32::from(e.position.x), f32::from(e.position.y)));
+                cx.notify();
+            }))
+            // Dokunmatik yüzeyde iki parmakla açma.
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                let at = (f32::from(e.position.x), f32::from(e.position.y));
+                this.rush(e.delta, at);
                 cx.notify();
             }))
             .child(self.trail())

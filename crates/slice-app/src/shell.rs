@@ -3,16 +3,17 @@
 use std::{
     cell::Cell,
     collections::VecDeque,
+    ops::Range,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui::{
-    AnimationExt, AnyElement, Bounds, Context, Corners, Div, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString,
-    SpringAnimation, Stateful, Window, WindowControlArea, bounds, canvas, div, fill,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgba, size,
+    AnimationExt, AnyElement, Bounds, Context, Corners, Div, ElementInputHandler, FocusHandle,
+    FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, SharedString, SpringAnimation, Stateful, Window, WindowControlArea, bounds,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgba, size,
 };
 use image::{RgbaImage, imageops};
 use slice_proto::{Ask, Software, State};
@@ -22,6 +23,7 @@ use crate::{
     data::{self, Person, Plugin},
     icons::icon,
     island::{Islands, Scene},
+    keys::Paste,
     link,
     live::{Live, MEMORY, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
@@ -30,6 +32,7 @@ use crate::{
     sound::Taps,
     sound::{self, Sound},
     tiles::{self, VOID},
+    typing::one_line,
     ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
 };
 
@@ -182,8 +185,10 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    texts: [String; 8],
+    pub texts: [String; 8],
     focus: [FocusHandle; 8],
+    /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
+    pub marked: Option<Range<usize>>,
     pub clock: u32,
     pub searching: bool,
 }
@@ -278,6 +283,7 @@ impl Shell {
             log: VecDeque::new(),
             texts: Default::default(),
             focus: std::array::from_fn(|_| cx.focus_handle()),
+            marked: None,
             clock: 18 * 3600 + 38 * 60,
             searching: false,
         };
@@ -515,11 +521,21 @@ impl Shell {
     pub fn text(&self, field: Field) -> &str {
         &self.texts[field as usize]
     }
+    /// Yazılan alanın sırası.
+    pub fn focused(&self, window: &Window) -> Option<usize> {
+        self.focus.iter().position(|f| f.is_focused(window))
+    }
     fn on_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.modifiers.control || key.modifiers.platform {
             return;
         }
+        // macOS'ta harfler `typing` üzerinden gelir; tuşu tüketirsek oraya ulaşmaz.
+        let named = matches!(key.key.as_str(), "enter" | "backspace" | "escape");
+        if cfg!(target_os = "macos") && !named {
+            return;
+        }
+        self.marked = None;
         let text = &mut self.texts[field as usize];
         match key.key.as_str() {
             "enter" => {
@@ -582,17 +598,38 @@ impl Shell {
         let text = &self.texts[field as usize];
         let focus = self.focus[field as usize].clone();
         let focused = focus.is_focused(window);
+        let (typed, shell) = (focus.clone(), cx.entity());
         div()
             .id(hint)
             .track_focus(&focus)
             .on_key_down(cx.listener(move |this, event, _, cx| this.on_key(field, event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |_, _, window, cx| {
+                cx.listener(move |this, _, window, cx| {
+                    this.marked = None;
                     window.focus(&focus, cx);
                     cx.notify();
                 }),
             )
+            .on_action(cx.listener(move |this, _: &Paste, _, cx| {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    this.marked = None;
+                    this.texts[field as usize].push_str(&one_line(&text));
+                    cx.notify();
+                }
+            }))
+            .when(cfg!(target_os = "macos"), |d| {
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |area, _, window, cx| {
+                            window.handle_input(&typed, ElementInputHandler::new(area, shell), cx);
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .flex()
             .flex_1()
             .min_w_0()
@@ -1168,18 +1205,21 @@ impl Shell {
                                 gpui::white(),
                             )),
                     )
-                    .child(
-                        control("min", "minus", 20., WindowControlArea::Min)
-                            .on_click(|_, w, _| w.minimize_window()),
-                    )
-                    .child(
-                        control("max", "square", 16., WindowControlArea::Max)
-                            .on_click(|_, w, _| w.zoom_window()),
-                    )
-                    .child(
-                        control("close", "x", 20., WindowControlArea::Close)
-                            .on_click(|_, w, _| w.remove_window()),
-                    ),
+                    // macOS kendi düğmelerini sol üste çizer.
+                    .when(!cfg!(target_os = "macos"), |d| {
+                        d.child(
+                            control("min", "minus", 20., WindowControlArea::Min)
+                                .on_click(|_, w, _| w.minimize_window()),
+                        )
+                        .child(
+                            control("max", "square", 16., WindowControlArea::Max)
+                                .on_click(|_, w, _| w.zoom_window()),
+                        )
+                        .child(
+                            control("close", "x", 20., WindowControlArea::Close)
+                                .on_click(|_, w, _| w.remove_window()),
+                        )
+                    }),
             )
             .when(list, |d| {
                 d.child(self.glass(22.).relative().w(px(250.)).p(px(8.)).children(
@@ -1456,7 +1496,14 @@ impl Shell {
                 div()
                     .id("drag")
                     .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                    .on_mouse_down(MouseButton::Left, |e, window, _| {
+                        // Çift tıklamanın ne yapacağını macOS'ta kullanıcının ayarı belirler.
+                        if cfg!(target_os = "macos") && e.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
                     .absolute()
                     .top_0()
                     .left_0()

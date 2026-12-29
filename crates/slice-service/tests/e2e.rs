@@ -72,7 +72,12 @@ fn java_archive() -> (String, Vec<u8>) {
         let mut header = tar::Header::new_gnu();
         header.set_size(java.len() as u64);
         header.set_mode(0o755);
-        tar.append_data(&mut header, "jdk-25-jre/bin/java", java.as_slice())
+        let place = if cfg!(target_os = "macos") {
+            "jdk-25-jre/Contents/Home/bin/java"
+        } else {
+            "jdk-25-jre/bin/java"
+        };
+        tar.append_data(&mut header, place, java.as_slice())
             .unwrap();
         let bytes = tar.into_inner().unwrap().finish().unwrap();
         ("jre.tar.gz".into(), bytes)

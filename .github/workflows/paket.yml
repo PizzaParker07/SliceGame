@@ -1,0 +1,149 @@
+name: Paket
+
+on:
+  push:
+    branches: [claude/slice-paket]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  mac:
+    name: macOS (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, name: apple-silicon }
+          - { runner: macos-15-intel, name: intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: paket-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: paket-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Derle
+        run: cargo build --release --locked -p slice-app -p slice-service
+      - name: Paketle
+        run: tools/paket/mac.sh target/release SliceGame-mac-${{ matrix.name }}
+      - name: Duman denemesi
+        run: |
+          mkdir -p target/deneme
+          ditto -x -k "target/paket/SliceGame-mac-${{ matrix.name }}.zip" target/deneme
+          python3 tools/paket/duman.py target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/pencere.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: SliceGame-mac-${{ matrix.name }}
+          path: target/paket/*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: goruntu-mac-${{ matrix.name }}
+          path: target/goruntu
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: paket-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: paket-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      # GPUI_SHADERS_DIR Linux'tan derlemek içindir. O olmayınca GPUI, bu makinedeki fxc ile
+      # kendi sürümünün çizim kodlarını derler.
+      - name: Hazır çizim kodlarını devreden çıkar
+        shell: bash
+        run: sed -i '/^GPUI_SHADERS_DIR/d' .cargo/config.toml
+      - name: Derle
+        run: cargo build --release --locked -p slice-app -p slice-service
+      - name: Çizim kodlarını ve simgeyi denetle
+        run: python tools/paket/denetle.py target/release
+      - name: Paketle
+        shell: pwsh
+        run: |
+          $to = 'target/paket/SliceGame'
+          if (Test-Path target/paket) { Remove-Item -Recurse -Force target/paket }
+          New-Item -ItemType Directory -Force $to | Out-Null
+          Copy-Item target/release/slicegame.exe, target/release/slice-service.exe, tools/paket/OKU.txt $to
+          Compress-Archive $to target/paket/SliceGame-windows-x64.zip
+      - name: Duman denemesi
+        shell: pwsh
+        run: |
+          # Makinenin ekranı pencereden dardır.
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Expand-Archive -Force target/paket/SliceGame-windows-x64.zip target/deneme
+          python tools/paket/duman.py target/deneme/SliceGame/slicegame.exe target/goruntu/pencere.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: SliceGame-windows-x64
+          path: target/paket/*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: goruntu-windows
+          path: target/goruntu
+          if-no-files-found: ignore
+
+  # Paketi bekletmesin diye ayrı iş; hata ayıklama derlemesi zaten başka bir derlemedir.
+  test:
+    name: Test (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: test-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Clippy
+        run: cargo clippy --locked -p slice-app -p slice-service -p slice-3d --all-targets -- -D warnings
+      - name: Testler
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p slice-app -p slice-service -p slice-3d
+      - name: Gerçek Java indirme
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p slice-service --lib real_java -- --ignored
+      # Ekran kartı yoksa testler atlanır; bu adım atlamaz, resim çıkarır ya da düşer.
+      - name: 3B görünümü çiz
+        if: ${{ !cancelled() }}
+        run: cargo run --locked -p slice-3d --example snapshot -- goruntu-3b gunduz gece
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: goruntu-3b-${{ matrix.runner }}
+          path: goruntu-3b
+          if-no-files-found: ignore
