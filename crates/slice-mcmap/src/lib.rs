@@ -1,0 +1,156 @@
+//! Minecraft Java dünya klasöründen kuşbakışı harita karosu üretir.
+//!
+//! ```no_run
+//! use slice_mcmap::{Map, World};
+//!
+//! let map = Map::open("servers/koy-smp/world", "cache/koy-smp")?;
+//! let png = map.tile(World::Overworld, 0, -1, 0);
+//! // Sunucu dünyayı kaydettikten sonra:
+//! for tile in map.refresh() {
+//!     println!("değişti: {tile:?}");
+//! }
+//! # Ok::<(), slice_mcmap::Error>(())
+//! ```
+//!
+//! Dünya klasörü yalnızca okunur. Bütün işler çağıran iş parçacığında ve beklemeli yapılır.
+
+mod biomes;
+mod blocks;
+mod draw;
+mod nbt;
+mod region;
+mod surface;
+mod world;
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub use slice_proto::World;
+
+use world::Dimension;
+
+/// En uzak zoom: karo kenarı 128 × 2⁸ = 32 768 blok.
+pub const MAX_ZOOM: u8 = 8;
+
+const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tile {
+    pub world: World,
+    pub zoom: u8,
+    pub x: i32,
+    pub z: i32,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// Dünya klasörü yok ya da klasör değil.
+    NoWorld(PathBuf),
+    /// Önbellek dünya klasörünün içine konmak istendi.
+    CacheInWorld(PathBuf),
+    Io(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::NoWorld(path) => write!(f, "Dünya klasörü bulunamadı: {}", path.display()),
+            Self::CacheInWorld(path) => write!(
+                f,
+                "Harita önbelleği dünya klasörünün içinde olamaz: {}",
+                path.display()
+            ),
+            Self::Io(error) => write!(f, "Harita önbelleği açılamadı: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Bir dünyanın haritası. Birden çok iş parçacığından aynı anda kullanılabilir.
+pub struct Map {
+    dimensions: [Dimension; 3],
+}
+
+impl Map {
+    /// `world`: `server.properties` içindeki `level-name` klasörü. Bölge başlıklarını okur,
+    /// karo çizmez. Dünya henüz üretilmemişse (boş klasör) de açılır; sonraki [`Map::refresh`]
+    /// yeni bölgeleri bulur.
+    pub fn open(world: impl AsRef<Path>, cache: impl AsRef<Path>) -> Result<Self, Error> {
+        let world = world.as_ref();
+        if !world.is_dir() {
+            return Err(Error::NoWorld(world.to_owned()));
+        }
+        let world = world.canonicalize()?;
+        // Klasör oluşturmadan önce bak: yanlış yol dünyaya tek dosya bile yazdırmasın.
+        let cache = std::path::absolute(cache)?;
+        let roots = world::roots(&world);
+        if roots.iter().any(|root| resolved(&cache).starts_with(root)) {
+            return Err(Error::CacheInWorld(cache));
+        }
+        std::fs::create_dir_all(&cache)?;
+        let map = Self {
+            dimensions: WORLDS.map(|kind| Dimension::new(kind, &world, &cache)),
+        };
+        map.refresh();
+        Ok(map)
+    }
+
+    /// Karonun PNG'si (512×512). Orada hiç chunk yoksa `None`.
+    ///
+    /// Önbellekte günceli varsa diskten okunur, yoksa çizilir. Üst zoom'da eksik alt karoların
+    /// hepsi çizilir; büyük dünyada ilk istek uzun sürebilir.
+    pub fn tile(&self, world: World, zoom: u8, x: i32, z: i32) -> Option<Vec<u8>> {
+        self.dimension(world).tile(zoom, (x, z))
+    }
+
+    /// Dünya dosyalarına yeniden bakar; son bakıştan beri değişen, eklenen ve silinen karoları
+    /// bütün zoom'larıyla döndürür. Karo çizmez.
+    pub fn refresh(&self) -> Vec<Tile> {
+        let each = self.dimensions.iter().zip(WORLDS);
+        each.flat_map(|(dimension, world)| {
+            let changed = dimension.refresh().into_iter();
+            changed.map(move |(zoom, (x, z))| Tile { world, zoom, x, z })
+        })
+        .collect()
+    }
+
+    /// Bu zoom'da içinde chunk olan karolar, sırasız.
+    pub fn tiles(&self, world: World, zoom: u8) -> Vec<(i32, i32)> {
+        self.dimension(world).tiles(zoom)
+    }
+
+    fn dimension(&self, world: World) -> &Dimension {
+        &self.dimensions[match world {
+            World::Overworld => 0,
+            World::Nether => 1,
+            World::End => 2,
+        }]
+    }
+}
+
+/// Henüz olmayan yolun, var olan en yakın atasına göre gerçek yeri (simge bağları çözülmüş).
+fn resolved(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    for parent in path.ancestors() {
+        if let Ok(real) = parent.canonicalize() {
+            return missing.iter().rev().fold(real, |p, part| p.join(part));
+        }
+        missing.extend(parent.file_name());
+    }
+    path.to_owned()
+}
