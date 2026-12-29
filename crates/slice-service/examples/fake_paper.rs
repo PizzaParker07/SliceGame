@@ -64,6 +64,21 @@ fn main() {
                 info("Ali lost connection: Disconnected");
                 info("Ali left the game");
             }
+            "kapi" => info(
+                "Disconnecting Baran (/127.0.0.1:41974): You are not whitelisted on this server!",
+            ),
+            "whitelist on" => reply("Whitelist is now turned on"),
+            "whitelist off" => reply("Whitelist is now turned off"),
+            "whitelist add yok" => reply("That player does not exist"),
+            "whitelist add Ali" => {
+                let list = r#"[{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ali"}]"#;
+                fs::write("whitelist.json", list).unwrap();
+                reply("Added Ali to the whitelist");
+            }
+            "whitelist remove Ali" => {
+                fs::write("whitelist.json", "[]").unwrap();
+                reply("Removed Ali from the whitelist");
+            }
             "yuk" => {
                 std::thread::spawn(|| {
                     loop {

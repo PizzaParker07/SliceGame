@@ -1,7 +1,7 @@
 //! Tek bir oyun sunucusu sürecini baştan sona yönetir.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::Path,
     process::{ExitStatus, Stdio},
     sync::Arc,
@@ -19,6 +19,7 @@ use tokio::{
 
 use crate::{
     Result,
+    allow::{self, Door},
     console::{self, News, Parsed},
     files,
     hold::{self, Hold},
@@ -28,6 +29,12 @@ use crate::{
 
 pub enum Input {
     Console(String),
+    /// `name` yoksa izin listesini açar ya da kapatır.
+    Allow {
+        name: Option<String>,
+        on: bool,
+        reply: oneshot::Sender<Result<()>>,
+    },
     /// Yedek için dünyayı diske yazdırıp kaydı durdurur.
     Hold(hold::Asker),
     Stop,
@@ -173,6 +180,8 @@ pub async fn supervise(
         eula: false,
         errors: VecDeque::new(),
         hold: None,
+        door: Door::default(),
+        knocks: HashMap::new(),
         commands: stdin.clone(),
     };
     let mut meter = pid.and_then(Meter::new);
@@ -206,6 +215,10 @@ pub async fn supervise(
                     let _ = stdin.try_send("stop".into());
                     deadline = Some(Instant::now() + stop_after);
                 },
+                Input::Allow { name, on, reply } => {
+                    let command = watch.door.ask(name, on, reply, Instant::now());
+                    watch.send_some(command.as_deref());
+                }
                 Input::Hold(asker) => {
                     let refusal = if !watch.ready || deadline.is_some() {
                         Some("Sunucu şu an yedeklenemez.")
@@ -234,6 +247,8 @@ pub async fn supervise(
                 watch.after_hold(command);
             },
             _ = tick.tick() => {
+                let command = watch.door.tick(Instant::now());
+                watch.send_some(command.as_deref());
                 let command = watch.hold.as_mut().and_then(|h| h.tick(Instant::now()));
                 watch.after_hold(command);
                 ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
@@ -327,6 +342,9 @@ struct Watch<'a> {
     eula: bool,
     errors: VecDeque<String>,
     hold: Option<Hold>,
+    door: Door,
+    /// Kapıdan dönenler ve en son ne zaman duyuruldukları.
+    knocks: HashMap<String, Instant>,
     commands: mpsc::Sender<String>,
 }
 
@@ -336,10 +354,14 @@ impl Watch<'_> {
         let _ = self.commands.try_send(command.into());
     }
 
-    fn after_hold(&mut self, command: Option<&str>) {
+    fn send_some(&self, command: Option<&str>) {
         if let Some(command) = command {
             self.send(command);
         }
+    }
+
+    fn after_hold(&mut self, command: Option<&str>) {
+        self.send_some(command);
         if self.hold.as_ref().is_some_and(Hold::is_done) {
             self.hold = None;
             self.instance.mark_saving_off(false);
@@ -351,6 +373,18 @@ impl Watch<'_> {
             return;
         };
         self.tracker.saving(&line.text, line.kind);
+        if line.kind == LineKind::Info {
+            match allow::news(&line.text) {
+                Some(allow::News::InviteOnly(on)) => self.instance.set_invite_only(on),
+                Some(allow::News::List) => self.instance.publish_allowed(),
+                None => {}
+            }
+            let (ours, next) = self.door.line(&line.text, Instant::now());
+            self.send_some(next.as_deref());
+            if ours {
+                return;
+            }
+        }
         if line.kind == LineKind::Info
             && let Some(hold) = &mut self.hold
         {
@@ -375,6 +409,19 @@ impl Watch<'_> {
         });
     }
 
+    /// Oyuncu üst üste denerken her seferinde haber verilmez.
+    fn knock(&mut self, name: &str) {
+        const AGAIN: Duration = Duration::from_secs(30);
+        self.knocks.retain(|_, at| at.elapsed() < AGAIN);
+        if !self.knocks.contains_key(name) {
+            self.knocks.insert(name.into(), Instant::now());
+            self.instance.send(Event::Knock {
+                server: self.instance.id.clone(),
+                name: name.into(),
+            });
+        }
+    }
+
     fn notice(&mut self, line: &Parsed) {
         if line.kind == LineKind::Error || !line.logged {
             // Yığın izinin "at ..." satırları neden sayılmaz.
@@ -392,6 +439,9 @@ impl Watch<'_> {
         }
         if line.kind == LineKind::Chat || line.system {
             return;
+        }
+        if let Some(name) = allow::knock(&line.text) {
+            self.knock(name);
         }
         match console::news(&line.text) {
             Some(News::Ready) => {

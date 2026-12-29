@@ -20,7 +20,7 @@ use slice_proto::{
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::{
-    Result,
+    Result, allow,
     backup::Shelf,
     console,
     files::{self, now_ms},
@@ -106,6 +106,8 @@ pub struct Data {
     pub backup_tried: Option<Instant>,
     /// Süreç varken dolu: başlarken yüklediği eklentiler.
     pub loaded: Option<Loaded>,
+    /// `server.properties` içindekinin son okunan hâli.
+    invite_only: bool,
     restart: bool,
     /// Kurulum sürerken dolu; gönderilince kurulum bırakılır.
     cancel: Option<oneshot::Sender<()>>,
@@ -126,6 +128,32 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// İzin ayarını dosyadan yeniden okur.
+    pub fn read_invite_only(&self, data: &mut Data) {
+        let version = data.record.installed.as_ref().map(|i| i.version.as_str());
+        data.invite_only = allow::invite_only(&self.folder, version);
+    }
+
+    /// Oyun ayarın değiştiğini söyledi.
+    pub fn set_invite_only(&self, on: bool) {
+        let mut data = self.lock();
+        if data.invite_only != on {
+            data.invite_only = on;
+            let state = data.state.clone();
+            self.set(&mut data, state);
+        }
+    }
+
+    pub fn publish_allowed(&self) {
+        match allow::names(&self.folder) {
+            Ok(names) => self.send(Event::Allowed {
+                server: self.id.clone(),
+                names,
+            }),
+            Err(e) => eprintln!("{}: {e}", self.id.0),
+        }
+    }
+
     pub fn show_plugins(&self, plugins: &[Plugin], restart: bool) {
         let mut shown = self
             .shown_plugins
@@ -192,6 +220,7 @@ impl Instance {
             port: record.port,
             slots: record.slots,
             memory_mb: record.memory_mb,
+            invite_only: data.invite_only,
             state: data.state.clone(),
         }
     }
@@ -519,6 +548,11 @@ impl Service {
             Ask::Backups { server } => self.backups(&server),
             Ask::BackUp { server } => self.back_up(&server, BackupReason::Manual),
             Ask::Restore { server, backup } => self.restore(&server, &backup),
+            Ask::Allowed { server } => self.allowed(&server),
+            Ask::Allow { server, name, on } => self.allow(&server, name, on).await,
+            Ask::Harms { .. } | Ask::UndoHarm { .. } | Ask::RedoHarm { .. } => {
+                Err("Zarar kayıtları henüz hazır değil.".into())
+            }
             Ask::CancelBackup { server } => self.cancel_backup(&server),
             Ask::Plugins { server } => self.plugins(&server).await,
             Ask::FindPlugins { server, text, skip } => {
@@ -598,6 +632,10 @@ impl Service {
             map_seen: AtomicU64::new(0),
         });
         instance.save(&record)?;
+        // Baştan yazılır: yazılmazsa oyunun varsayılanı sürümden sürüme değişir.
+        write_properties(&instance.folder, &record, true)?;
+        allow::set_invite_only(&instance.folder, new.invite_only)?;
+        instance.lock().invite_only = new.invite_only;
         servers.insert(id, instance.clone());
         drop(servers);
         self.begin_install(&instance, &mut instance.lock(), None);
@@ -627,6 +665,25 @@ impl Service {
         check_port(&servers, id, record.port)?;
         let mut data = instance.lock();
         not_restoring(&data)?;
+        let invite = change.invite_only.filter(|on| *on != data.invite_only);
+        if let Some(on) = invite {
+            if allow::by_command(&data)? {
+                let (reply, _) = oneshot::channel();
+                let ask = Input::Allow {
+                    name: None,
+                    on,
+                    reply,
+                };
+                let sent = data.input.as_ref().map(|input| input.try_send(ask));
+                if !matches!(sent, Some(Ok(()))) {
+                    return Err("Sunucu komutları okumuyor.".into());
+                }
+                // Yeni hâlini oyunun yanıtı bildirir.
+            } else {
+                allow::set_invite_only(&instance.folder, on)?;
+                data.invite_only = on;
+            }
+        }
         // Arada biten kurulumun ve oyuncuların yazdıkları kaybolmasın.
         record.installed.clone_from(&data.record.installed);
         record.played_ms = data.record.played_ms;
@@ -777,6 +834,7 @@ impl Service {
             java: major,
         });
         write_properties(&instance.folder, &data.record, true)?;
+        instance.read_invite_only(&mut data);
         instance.save(&data.record)
     }
 
@@ -859,6 +917,7 @@ impl Service {
             let mut data = instance.lock();
             data.input = None;
             data.loaded = None;
+            instance.read_invite_only(&mut data);
             instance.set(&mut data, state);
             std::mem::take(&mut data.restart)
         };
@@ -1031,6 +1090,7 @@ impl Data {
             busy: None,
             backup_tried: None,
             loaded: None,
+            invite_only: false,
             restart: false,
             cancel: None,
         }
@@ -1087,6 +1147,7 @@ fn load(
         let mut data = instance.lock();
         data.state = state;
         data.orphan = orphan;
+        instance.read_invite_only(&mut data);
     }
     instance
 }
@@ -1101,7 +1162,7 @@ fn settle_plugins(instance: &Instance) {
     }
 }
 
-fn not_restoring(data: &Data) -> Result<()> {
+pub fn not_restoring(data: &Data) -> Result<()> {
     match &data.busy {
         Some(busy) if busy.is_restoring() => Err("Yedeğe dönülüyor. Bitmesini bekleyin.".into()),
         _ => Ok(()),
@@ -1181,11 +1242,7 @@ fn installing(step: &str, done: f32) -> State {
 /// Port ve oyuncu sayısı bizden, gerisi kullanıcının dosyasından.
 fn write_properties(folder: &Path, record: &Record, first: bool) -> Result<()> {
     let path = folder.join("server.properties");
-    let old = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("server.properties okunamadı: {e}")),
-    };
+    let old = files::read_or_empty(&path)?;
     let mut values = vec![
         ("server-port", record.port.to_string()),
         ("max-players", record.slots.to_string()),

@@ -72,12 +72,7 @@ const ON: &str = "Automatic saving is now enabled";
 
 /// Kayıt açılıp kapandıysa yeni hâli. Oyun içinden yazılan `[Ad: ...]` biçiminde gelir.
 pub fn saving(text: &str) -> Option<bool> {
-    let inside = text
-        .strip_prefix('[')
-        .and_then(|t| t.strip_suffix(']'))
-        .and_then(|t| t.split_once(": "))
-        .map_or(text, |(_, said)| said);
-    match inside {
+    match crate::console::said(text) {
         ON => Some(true),
         OFF => Some(false),
         _ => None,

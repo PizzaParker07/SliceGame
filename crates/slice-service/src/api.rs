@@ -146,6 +146,7 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             Ask::Inventory { .. }
                             | Ask::Map { .. }
                             | Ask::Delete { .. }
+                            | Ask::Allow { .. }
                             | Ask::Plugins { .. }
                             | Ask::FindPlugins { .. }
                             | Ask::PluginOffer { .. }
