@@ -1,0 +1,666 @@
+//! Sentetik Minecraft dünyası: oyunu çalıştırmadan gerçek biçimde bölge dosyası yazar.
+//! Testler ve `examples/sentetik.rs` kullanır.
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::path::Path;
+
+const BOTTOM: i32 = -64;
+const HEIGHT: usize = 320;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Format {
+    /// 1.18 – 26.2: `Name`/`Properties`, `Status`, 4×4×4 biyom.
+    Old,
+    /// 26.4: `id`/`properties` ve düz metin, `status`, blok başına biyom.
+    New,
+}
+
+struct Chunk {
+    blocks: Vec<u16>,
+    stamp: u32,
+}
+
+#[derive(Default)]
+pub struct Synth {
+    chunks: BTreeMap<(i32, i32), Chunk>,
+    /// 0 her zaman hava.
+    states: Vec<String>,
+    ids: HashMap<String, u16>,
+    biomes: HashMap<(i32, i32), &'static str>,
+    /// Yarım üretilmiş yazılacak chunk'lar.
+    pub proto: Vec<(i32, i32)>,
+}
+
+impl Synth {
+    pub fn new() -> Self {
+        let mut synth = Self::default();
+        synth.id("air");
+        synth
+    }
+
+    fn id(&mut self, state: &str) -> u16 {
+        if let Some(id) = self.ids.get(state) {
+            return *id;
+        }
+        let id = self.states.len() as u16;
+        self.states.push(state.to_owned());
+        self.ids.insert(state.to_owned(), id);
+        id
+    }
+
+    /// `state`: "wheat[age=7]" gibi. Chunk yoksa boş olarak doğar.
+    pub fn set(&mut self, x: i32, y: i32, z: i32, state: &str) {
+        let id = self.id(state);
+        let chunk = self.chunk(x >> 4, z >> 4);
+        chunk.blocks[place(x, y, z)] = id;
+    }
+
+    pub fn get(&self, x: i32, y: i32, z: i32) -> &str {
+        let chunk = self.chunks.get(&(x >> 4, z >> 4));
+        &self.states[chunk.map_or(0, |c| c.blocks[place(x, y, z)]) as usize]
+    }
+
+    pub fn column(&mut self, x: i32, z: i32, from: i32, to: i32, state: &str) {
+        for y in from..to {
+            self.set(x, y, z, state);
+        }
+    }
+
+    fn chunk(&mut self, x: i32, z: i32) -> &mut Chunk {
+        self.chunks.entry((x, z)).or_insert_with(|| Chunk {
+            blocks: vec![0; 256 * HEIGHT],
+            stamp: 1000,
+        })
+    }
+
+    pub fn biome(&mut self, x: i32, z: i32, name: &'static str) {
+        self.biomes.insert((x >> 2, z >> 2), name);
+    }
+
+    /// Chunk yeniden kaydedilmiş gibi zaman damgasını ilerletir.
+    pub fn save(&mut self, x: i32, z: i32) {
+        self.chunk(x, z).stamp += 1;
+    }
+
+    /// Bütün chunk'ları `dir` içine bölge dosyaları olarak yazar.
+    pub fn write(&self, dir: &Path, format: Format) {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut regions: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
+        for at in self.chunks.keys() {
+            regions.entry((at.0 >> 5, at.1 >> 5)).or_default().push(*at);
+        }
+        for ((rx, rz), chunks) in regions {
+            let mut file = vec![0u8; 8192];
+            for at in chunks {
+                let mut zip =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                zip.write_all(&self.nbt(at, format)).unwrap();
+                let packed = zip.finish().unwrap();
+                let first = file.len() / 4096;
+                file.extend((packed.len() as u32 + 1).to_be_bytes());
+                file.push(2);
+                file.extend(packed);
+                file.resize(file.len().div_ceil(4096) * 4096, 0);
+                let sectors = file.len() / 4096 - first;
+                let entry = (at.1.rem_euclid(32) * 32 + at.0.rem_euclid(32)) as usize * 4;
+                let place = (first as u32) << 8 | sectors as u32;
+                file[entry..entry + 4].copy_from_slice(&place.to_be_bytes());
+                let stamp = self.chunks[&at].stamp.to_be_bytes();
+                file[4096 + entry..4100 + entry].copy_from_slice(&stamp);
+            }
+            std::fs::write(dir.join(format!("r.{rx}.{rz}.mca")), file).unwrap();
+        }
+    }
+
+    pub fn nbt(&self, at: (i32, i32), format: Format) -> Vec<u8> {
+        let new = format == Format::New;
+        let mut n = Nbt(vec![10, 0, 0]);
+        n.int("DataVersion", if new { 5000 } else { 2860 });
+        n.int("xPos", at.0);
+        n.int("zPos", at.1);
+        n.int("yPos", BOTTOM >> 4);
+        let status = if self.proto.contains(&at) {
+            "minecraft:features"
+        } else {
+            "minecraft:full"
+        };
+        n.string(if new { "status" } else { "Status" }, status);
+        // Okuyucunun atlaması gereken, gerçek chunk'larda da olan alanlar.
+        n.tag(10, "Heightmaps");
+        n.longs("WORLD_SURFACE", &[7; 37]);
+        n.end();
+        n.list("block_entities", 0, 0);
+
+        let blocks = &self.chunks[&at].blocks;
+        n.list("sections", 10, HEIGHT / 16);
+        for (i, section) in blocks.chunks(4096).enumerate() {
+            n.tag(1, "Y");
+            n.0.push((i as i32 + (BOTTOM >> 4)) as u8);
+            n.tag(10, "block_states");
+            self.palette(&mut n, section, new);
+            n.end();
+            n.tag(10, "biomes");
+            self.section_biomes(&mut n, at, new);
+            n.end();
+            n.tag(7, "SkyLight");
+            n.0.extend(2048u32.to_be_bytes());
+            n.0.extend([0xff; 2048]);
+            n.end();
+        }
+        n.end();
+        n.0
+    }
+
+    fn palette(&self, n: &mut Nbt, section: &[u16], new: bool) {
+        let mut palette: Vec<u16> = Vec::new();
+        let mut slots = vec![usize::MAX; self.states.len()];
+        let cells: Vec<usize> = section
+            .iter()
+            .map(|id| {
+                let slot = &mut slots[*id as usize];
+                if *slot == usize::MAX {
+                    *slot = palette.len();
+                    palette.push(*id);
+                }
+                *slot
+            })
+            .collect();
+        let states: Vec<&str> = palette
+            .iter()
+            .map(|id| &*self.states[*id as usize])
+            .collect();
+        let plain = states.iter().all(|state| !state.contains('['));
+        n.list("palette", if new && plain { 8 } else { 10 }, states.len());
+        for state in states {
+            let (name, props) = state.split_once('[').unwrap_or((state, ""));
+            let name = format!("minecraft:{name}");
+            if new && plain {
+                n.text(&name);
+                continue;
+            }
+            let short = new && props.is_empty();
+            n.string(
+                if short {
+                    ""
+                } else if new {
+                    "id"
+                } else {
+                    "Name"
+                },
+                &name,
+            );
+            if !props.is_empty() {
+                n.tag(10, if new { "properties" } else { "Properties" });
+                for prop in props.trim_end_matches(']').split(',') {
+                    let (key, value) = prop.split_once('=').unwrap();
+                    n.string(key, value);
+                }
+                n.end();
+            }
+            n.end();
+        }
+        pack(n, &cells, palette.len(), 4);
+    }
+
+    fn section_biomes(&self, n: &mut Nbt, at: (i32, i32), new: bool) {
+        let (side, step) = if new { (16, 1) } else { (4, 4) };
+        let mut names: Vec<&str> = Vec::new();
+        let mut cells = Vec::new();
+        for cell in 0..side * side * side {
+            let (x, z) = (cell % side * step, cell / side % side * step);
+            let at = ((at.0 * 16 + x) >> 2, (at.1 * 16 + z) >> 2);
+            let name = self.biomes.get(&at).copied().unwrap_or("plains");
+            let slot = names.iter().position(|n| *n == name).unwrap_or_else(|| {
+                names.push(name);
+                names.len() - 1
+            });
+            cells.push(slot);
+        }
+        n.list("palette", 8, names.len());
+        for name in &names {
+            n.text(&format!("minecraft:{name}"));
+        }
+        pack(n, &cells, names.len(), 1);
+    }
+}
+
+fn place(x: i32, y: i32, z: i32) -> usize {
+    ((y - BOTTOM) * 256 + (z & 15) * 16 + (x & 15)) as usize
+}
+
+fn pack(n: &mut Nbt, cells: &[usize], palette: usize, least: usize) {
+    if palette < 2 {
+        return;
+    }
+    let bits = (usize::BITS - (palette - 1).leading_zeros()) as usize;
+    let bits = bits.max(least);
+    let words: Vec<u64> = cells
+        .chunks(64 / bits)
+        .map(|cells| {
+            let each = cells.iter().enumerate();
+            each.fold(0, |word, (i, cell)| word | (*cell as u64) << (i * bits))
+        })
+        .collect();
+    n.longs("data", &words);
+}
+
+struct Nbt(Vec<u8>);
+
+impl Nbt {
+    fn text(&mut self, text: &str) {
+        self.0.extend((text.len() as u16).to_be_bytes());
+        self.0.extend(text.as_bytes());
+    }
+    fn tag(&mut self, tag: u8, name: &str) {
+        self.0.push(tag);
+        self.text(name);
+    }
+    fn end(&mut self) {
+        self.0.push(0);
+    }
+    fn int(&mut self, name: &str, value: i32) {
+        self.tag(3, name);
+        self.0.extend(value.to_be_bytes());
+    }
+    fn string(&mut self, name: &str, value: &str) {
+        self.tag(8, name);
+        self.text(value);
+    }
+    fn longs(&mut self, name: &str, values: &[u64]) {
+        self.tag(12, name);
+        self.0.extend((values.len() as u32).to_be_bytes());
+        self.0.extend(values.iter().flat_map(|v| v.to_be_bytes()));
+    }
+    fn list(&mut self, name: &str, tag: u8, count: usize) {
+        self.tag(9, name);
+        self.0.push(tag);
+        self.0.extend((count as u32).to_be_bytes());
+    }
+}
+
+// ---- Örnek dünyalar ----
+
+fn hash(x: i32, z: i32, salt: u32) -> f32 {
+    let mut n = (x as u32)
+        .wrapping_mul(0x9e37_79b1)
+        .wrapping_add((z as u32).wrapping_mul(0x85eb_ca77))
+        .wrapping_add(salt.wrapping_mul(0xc2b2_ae3d));
+    n = (n ^ n >> 15).wrapping_mul(0x2c1b_3c6d);
+    n = (n ^ n >> 12).wrapping_mul(0x297a_2d39);
+    (n ^ n >> 15) as f32 / u32::MAX as f32
+}
+
+fn fbm(mut x: f32, mut z: f32, salt: u32) -> f32 {
+    let (mut weight, mut total, mut sum) = (0.5, 0.0, 0.0);
+    for _ in 0..4 {
+        let (i, j) = (x.floor(), z.floor());
+        let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+        let (u, v) = (ease(x - i), ease(z - j));
+        let at = |a: i32, b: i32| hash(i as i32 + a, j as i32 + b, salt);
+        let top = at(0, 0) * (1.0 - u) + at(1, 0) * u;
+        let low = at(0, 1) * (1.0 - u) + at(1, 1) * u;
+        sum += weight * (top * (1.0 - v) + low * v);
+        total += weight;
+        weight *= 0.5;
+        (x, z) = (x * 1.62 - z * 1.18 + 5.2, x * 1.18 + z * 1.62 + 1.3);
+    }
+    sum / total
+}
+
+/// Dere, göl, köy, orman ve karlı dağ. x −192..192, z −128..128; köy (0, 0) çevresinde.
+pub fn overworld() -> Synth {
+    const SEA: i32 = 62;
+    let mut w = Synth::new();
+    let village = |x: i32, z: i32| (x as f32 / 44.0).hypot(z as f32 / 34.0);
+    let height = |x: i32, z: i32| {
+        let (fx, fz) = (x as f32, z as f32);
+        let mut y = 55.0 + fbm(fx * 0.014 + 4.0, fz * 0.014 + 9.0, 1) * 27.0;
+        let far = ((fx - 60.0) / 50.0).clamp(0.0, 1.0) * ((-fz + 10.0) / 50.0).clamp(0.0, 1.0);
+        y += (fbm(fx * 0.017 + 30.0, fz * 0.017, 5) - 0.36).max(0.0) * 170.0 * far;
+        let v = village(x, z);
+        y = 67.0 + (y - 67.0) * ((v - 0.8) / 0.6).clamp(0.0, 1.0);
+        // Dere batıdan geçip güneydeki göle açılır.
+        let bed = -58.0 + (fz * 0.035).sin() * 16.0 + (fbm(fz * 0.03, 3.0, 8) - 0.5) * 34.0;
+        let river = ((fx - bed).abs() - 7.0) / 9.0;
+        let lake = ((fx + 10.0) / 58.0).hypot((fz - 84.0) / 30.0);
+        let lake = (lake + (fbm(fx * 0.04, fz * 0.04, 6) - 0.5) * 0.7 - 1.0) * 3.0;
+        let wet = river.min(lake).clamp(-1.0, 1.0);
+        if wet < 1.0 {
+            let keep = (wet + 1.0) / 2.0;
+            y = y * keep + 54.0 * (1.0 - keep);
+        }
+        y as i32
+    };
+    for z in -128..128 {
+        for x in -192..192 {
+            let y = height(x, z);
+            // Taşın içi de gerçekçi karışık olsun ki hız ölçümü kolaya kaçmasın.
+            for deep in -64..y - 3 {
+                let vein = hash(x >> 2, z >> 2, deep as u32 >> 2 & 0xffff);
+                let r = hash(x, z, deep as u32);
+                let rock = match (vein, deep) {
+                    (_, -64) => "bedrock",
+                    (v, _) if v > 0.93 && r > 0.5 => [
+                        "coal_ore",
+                        "iron_ore",
+                        "copper_ore",
+                        "deepslate_diamond_ore",
+                    ][(r * 97.0) as usize % 4],
+                    (v, _) if v > 0.8 => "andesite",
+                    (v, _) if v > 0.7 => "granite",
+                    (v, _) if v < 0.06 => "cave_air",
+                    (_, ..0) => "deepslate[axis=y]",
+                    _ => "stone",
+                };
+                w.set(x, deep, z, rock);
+            }
+            let snow = y > 96 + (hash(x, z, 40) * 5.0) as i32;
+            let (soil, top) = match y {
+                _ if snow => ("stone", "snow_block"),
+                _ if y > 84 + (hash(x, z, 41) * 5.0) as i32 => ("stone", "stone"),
+                ..SEA => (
+                    "sand",
+                    if hash(x, z, 42) > 0.8 {
+                        "gravel"
+                    } else {
+                        "sand"
+                    },
+                ),
+                SEA => ("sand", "sand"),
+                _ => ("dirt", "grass_block[snowy=false]"),
+            };
+            w.column(x, z, y - 3, y, soil);
+            w.set(x, y, z, top);
+            w.column(x, z, y + 1, SEA + 1, "water[level=0]");
+            let dark = fbm(x as f32 * 0.022 + 60.0, z as f32 * 0.022 + 20.0, 41);
+            let name = match (dark, y) {
+                (_, 90..) => "snowy_slopes",
+                (d, _) if d > 0.55 && village(x, z) > 1.0 => "dark_forest",
+                (d, _) if d > 0.47 && village(x, z) > 1.0 => "forest",
+                _ => "plains",
+            };
+            if x & 3 == 0 && z & 3 == 0 {
+                w.biome(x, z, name);
+            }
+        }
+    }
+
+    road(&mut w, (-46, 2), (52, -6));
+    road(&mut w, (2, -32), (0, 34));
+    road(&mut w, (-24, 22), (0, 2));
+    road(&mut w, (24, -22), (2, 0));
+    for (x, z, dx, dz, crop) in [
+        (-34, -22, 13, 10, "wheat[age=7]"),
+        (18, 8, 15, 11, "carrots[age=5]"),
+        (-28, 8, 11, 9, "potatoes[age=7]"),
+    ] {
+        farm(&mut w, x, z, dx, dz, crop);
+    }
+    for z in -5..=5i32 {
+        for x in -5..=5i32 {
+            if x * x + z * z < 28 {
+                let stone = if hash(x, z, 9) > 0.7 {
+                    "mossy_cobblestone"
+                } else {
+                    "stone_bricks"
+                };
+                w.set(x, 67, z, stone);
+                w.set(x, 68, z, "air");
+            }
+        }
+    }
+    for z in -2..=2i32 {
+        for x in -2..=2i32 {
+            let rim = x.abs().max(z.abs()) == 2;
+            w.set(
+                x,
+                68,
+                z,
+                if rim {
+                    "stone_brick_slab[type=bottom]"
+                } else {
+                    "water[level=0]"
+                },
+            );
+        }
+    }
+    for (x, z, dx, dz, wood) in [
+        (-18, -15, 11, 8, "acacia"),
+        (6, -15, 7, 11, "spruce"),
+        (-18, -3, 8, 7, "dark_oak"),
+        (8, 7, 9, 8, "mangrove"),
+        (-13, 11, 12, 8, "deepslate_tile"),
+        (12, -32, 10, 8, "spruce"),
+        (-30, -34, 14, 9, "mangrove"),
+        (34, -17, 8, 9, "acacia"),
+        (-44, -14, 7, 9, "spruce"),
+        (38, 6, 9, 8, "dark_oak"),
+    ] {
+        house(&mut w, x, z, dx, dz, wood);
+    }
+    for (x, z) in [
+        (-7, -4),
+        (6, -3),
+        (3, 8),
+        (-9, 8),
+        (19, -17),
+        (-21, -5),
+        (-4, -20),
+        (25, 1),
+    ] {
+        w.set(x, 68, z, "oak_fence");
+        w.set(x, 69, z, "lantern[hanging=false]");
+    }
+
+    // Ağaçlar ve otlar
+    for z in -124..124 {
+        for x in -188..188 {
+            let y = height(x, z);
+            if !w.get(x, y, z).starts_with("grass_block") || w.get(x, y + 1, z) != "air" {
+                continue;
+            }
+            let wood = fbm(x as f32 * 0.022 + 60.0, z as f32 * 0.022 + 20.0, 41);
+            let r = hash(x, z, 31);
+            if village(x, z) > 1.05 && r > if wood > 0.5 { 0.955 } else { 0.9965 } {
+                let kind = match hash(x, z, 33) {
+                    k if k > 0.95 => "poplar",
+                    _ if wood > 0.56 => "dark_oak",
+                    k if k > 0.8 => "birch",
+                    _ => "oak",
+                };
+                let radius = if kind == "dark_oak" || hash(x, z, 34) > 0.6 {
+                    3
+                } else {
+                    2
+                };
+                tree(&mut w, x, y + 1, z, radius, kind);
+                continue;
+            }
+            let plant = match hash(x, z, 35) {
+                p if p > 0.985 => "poppy",
+                p if p > 0.972 => "dandelion",
+                p if p > 0.965 => "oxeye_daisy",
+                p if p > 0.96 => "cornflower",
+                p if p > 0.90 => "short_grass",
+                _ => continue,
+            };
+            w.set(x, y + 1, z, plant);
+        }
+    }
+    w
+}
+
+fn road(w: &mut Synth, from: (i32, i32), to: (i32, i32)) {
+    let (mut x, mut z) = from;
+    while (x, z) != to {
+        if (hash(x, z, 8) < 0.5 && x != to.0) || z == to.1 {
+            x += (to.0 - x).signum();
+        } else {
+            z += (to.1 - z).signum();
+        }
+        for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            for y in 63..75 {
+                if w.get(x + i, y, z + j).starts_with("grass_block") {
+                    w.set(x + i, y, z + j, "dirt_path");
+                }
+            }
+        }
+    }
+}
+
+fn farm(w: &mut Synth, x: i32, z: i32, dx: i32, dz: i32, crop: &str) {
+    for j in 0..dz {
+        for i in 0..dx {
+            let edge = i == 0 || j == 0 || i == dx - 1 || j == dz - 1;
+            let (floor, top) = match () {
+                _ if edge => ("oak_log[axis=x]", "air"),
+                _ if i == dx / 2 => ("water[level=0]", "air"),
+                _ => ("farmland[moisture=7]", crop),
+            };
+            w.column(x + i, z + j, 68, 72, "air");
+            w.set(x + i, 67, z + j, floor);
+            w.set(x + i, 68, z + j, top);
+        }
+    }
+}
+
+fn house(w: &mut Synth, x: i32, z: i32, dx: i32, dz: i32, wood: &str) {
+    let tall = dz > dx;
+    let half = if tall { dx } else { dz };
+    for j in 0..dz {
+        for i in 0..dx {
+            w.column(x + i, z + j, 68, 71, "oak_planks");
+            let across = if tall { i } else { j };
+            let rise = across.min(half - 1 - across);
+            let first = across * 2 < half;
+            let facing = match (tall, first) {
+                (true, true) => "east",
+                (true, false) => "west",
+                (false, true) => "south",
+                (false, false) => "north",
+            };
+            w.column(x + i, z + j, 71, 71 + rise, "oak_planks");
+            let roof = format!("{wood}_stairs[facing={facing},half=bottom]");
+            w.set(x + i, 71 + rise, z + j, &roof);
+        }
+    }
+    w.column(x + 1, z + 1, 71, 74, "cobblestone");
+}
+
+fn tree(w: &mut Synth, x: i32, y: i32, z: i32, radius: i32, kind: &str) {
+    let trunk = 3 + radius + (hash(x, z, 36) * 2.0) as i32;
+    let leaves = format!("{kind}_leaves[distance=1,persistent=false]");
+    for level in -2..=1i32 {
+        let r = radius - level.max(0) - (level == -2) as i32;
+        for j in -r..=r {
+            for i in -r..=r {
+                let corner = i.abs() == r && j.abs() == r;
+                let ragged = corner || i.abs().max(j.abs()) == radius;
+                if (corner && hash(x + i, z + j, 4) > 0.3)
+                    || (ragged && hash(x + i, z + j, 5 + level as u32) > 0.8)
+                {
+                    continue;
+                }
+                if w.get(x + i, y + trunk + level, z + j) == "air" {
+                    w.set(x + i, y + trunk + level, z + j, &leaves);
+                }
+            }
+        }
+    }
+    w.column(x, z, y, y + trunk, &format!("{kind}_log[axis=y]"));
+}
+
+/// Kapalı tavan, lav denizi, kızıl orman, ruh kumu vadisi ve kalın duvarlar.
+pub fn nether() -> Synth {
+    let mut w = Synth::new();
+    for z in -128..128 {
+        for x in -192..192 {
+            let (fx, fz) = (x as f32, z as f32);
+            let floor = (18.0 + fbm(fx * 0.02 + 9.0, fz * 0.02 + 3.0, 2) * 42.0) as i32;
+            let kind = fbm(fx * 0.018 + 50.0, fz * 0.018, 9);
+            let ceiling = 84 + (fbm(fx * 0.05, fz * 0.05, 11) * 24.0) as i32;
+            let (top, biome) = match kind {
+                k if k > 0.56 => ("crimson_nylium", "crimson_forest"),
+                k if k < 0.42 => ("soul_soil", "soul_sand_valley"),
+                _ => ("netherrack", "nether_wastes"),
+            };
+            if x & 3 == 0 && z & 3 == 0 {
+                w.biome(x, z, biome);
+            }
+            w.column(x, z, 1, floor, "netherrack");
+            w.set(x, floor, z, top);
+            w.column(x, z, floor + 1, 32, "lava[level=0]");
+            w.column(x, z, ceiling, 127, "netherrack");
+            w.set(x, 0, z, "bedrock");
+            w.set(x, 127, z, "bedrock");
+        }
+    }
+    for z in -124..124 {
+        for x in -188..188 {
+            let r = hash(x, z, 31);
+            let top = (32..70).find(|y| w.get(x, *y, z) == "air").unwrap_or(70);
+            match w.get(x, top - 1, z) {
+                "crimson_nylium" if r > 0.97 => {
+                    fungus(&mut w, x, top, z, "crimson_stem", "nether_wart_block")
+                }
+                "crimson_nylium" if r > 0.85 => w.set(x, top, z, "crimson_roots"),
+                "soul_soil" if r > 0.988 => {
+                    fungus(&mut w, x, top, z, "warped_stem", "warped_wart_block")
+                }
+                "netherrack" if r > 0.998 => w.set(x, top - 1, z, "glowstone"),
+                _ => {}
+            }
+        }
+    }
+    w
+}
+
+fn fungus(w: &mut Synth, x: i32, y: i32, z: i32, stem: &str, cap: &str) {
+    let tall = 4 + (hash(x, z, 3) * 5.0) as i32;
+    for (level, r) in [(-1, 2i32), (0, 2), (1, 1)] {
+        for j in -r..=r {
+            for i in -r..=r {
+                if i.abs() + j.abs() < r + 2 && hash(x + i, z + j, 6) < 0.9 {
+                    w.set(x + i, y + tall + level, z + j, cap);
+                }
+            }
+        }
+    }
+    w.column(x, z, y, y + tall, &format!("{stem}[axis=y]"));
+}
+
+/// Ana ada, obsidyen kuleler ve uzak adacıklar. Aradaki chunk'lar boştur.
+pub fn end() -> Synth {
+    let mut w = Synth::new();
+    for z in -128..128 {
+        for x in -192..192 {
+            let (fx, fz) = (x as f32, z as f32);
+            let from = (fx / 88.0).hypot(fz / 74.0) + (fbm(fx * 0.04, fz * 0.04, 3) - 0.5) * 0.5;
+            let small = from > 1.4 && fbm(fx * 0.03 + 8.0, fz * 0.03 + 3.0, 6) > 0.6;
+            w.set(x, 0, z, "air");
+            if from < 1.0 || small {
+                let top = 56 + (fbm(fx * 0.05, fz * 0.05, 8) * 9.0) as i32;
+                w.column(x, z, top - 14, top, "end_stone");
+                if small && hash(x, z, 31) > 0.98 {
+                    w.column(x, z, top, top + 5, "chorus_plant");
+                    w.set(x, top + 5, z, "chorus_flower[age=5]");
+                }
+            }
+        }
+    }
+    for k in 0..10 {
+        let turn = k as f32 * std::f32::consts::TAU / 10.0;
+        let (x, z) = ((turn.cos() * 42.0) as i32, (turn.sin() * 42.0) as i32);
+        for j in -3..=3i32 {
+            for i in -3..=3i32 {
+                if i * i + j * j < 12 {
+                    w.column(x + i, z + j, 50, 76 + k * 3, "obsidian");
+                }
+            }
+        }
+        w.set(x, 76 + k * 3, z, "bedrock");
+    }
+    w
+}

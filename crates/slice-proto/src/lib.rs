@@ -51,6 +51,10 @@ pub enum State {
     Crashed {
         reason: String,
     },
+    /// Kurulum ya da güncelleme tamamlanamadı. `Start` baştan dener.
+    Failed {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -158,6 +162,20 @@ pub struct Line {
     pub text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Tile {
+    pub zoom: u8,
+    pub x: i32,
+    pub z: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapInfo {
+    pub max_zoom: u8,
+    /// Üretilmiş alanın blok sınırları: `[x0, z0, x1, z1)`. Dünya henüz yoksa `None`.
+    pub area: Option<[i32; 4]>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
     /// İşlemci, bütün çekirdeklerin yüzdesi 0..=100.
@@ -189,6 +207,24 @@ pub enum Ask {
     AcceptEula {
         server: ServerId,
     },
+    Configure {
+        server: ServerId,
+        change: Change,
+    },
+    /// En yeni kararlı sürüme geçer. Yalnızca kapalı sunucuda.
+    Update {
+        server: ServerId,
+    },
+    /// Süren kurulumu durdurur.
+    CancelInstall {
+        server: ServerId,
+    },
+    /// Sunucuyu dünyasıyla birlikte siler. Yalnızca kapalı sunucuda. `name` kullanıcının
+    /// yazdığı addır; sunucunun adıyla aynı değilse silinmez.
+    Delete {
+        server: ServerId,
+        name: String,
+    },
     Start {
         server: ServerId,
     },
@@ -213,6 +249,11 @@ pub enum Ask {
     Inventory {
         server: ServerId,
         player: String,
+    },
+    /// Haritanın sınırı ve en uzak zoom'u.
+    Map {
+        server: ServerId,
+        world: World,
     },
 }
 
@@ -253,6 +294,9 @@ pub enum Reply {
     Inventory {
         items: Vec<Item>,
     },
+    Map {
+        map: MapInfo,
+    },
 }
 
 /// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
@@ -275,13 +319,14 @@ pub enum Event {
         server: ServerId,
         stats: Stats,
     },
-    /// Bu karo değişti, yeniden istenmeli.
-    Tile {
+    Deleted {
+        server: ServerId,
+    },
+    /// Bu karolar değişti, görünenler yeniden istenmeli. 404 dönen karo silinmiştir.
+    Tiles {
         server: ServerId,
         world: World,
-        zoom: u8,
-        x: i32,
-        z: i32,
+        tiles: Vec<Tile>,
     },
 }
 
@@ -323,5 +368,12 @@ mod tests {
         };
         let text = serde_json::to_string(&event).unwrap();
         assert_eq!(serde_json::from_str::<ToClient>(&text).unwrap(), event);
+
+        // Silme isteği, yazılan adı taşımadan çözülmemeli.
+        let bare = r#"{"id":8,"ask":"delete","server":"koy-smp"}"#;
+        assert!(serde_json::from_str::<ToService>(bare).is_err());
+        let failed: State =
+            serde_json::from_str(r#"{"state":"failed","reason":"ağ yok"}"#).unwrap();
+        assert!(matches!(failed, State::Failed { .. }));
     }
 }
