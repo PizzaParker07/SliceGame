@@ -42,10 +42,16 @@ pub enum Input {
         command: String,
         expect: rules::Expect,
         shown: bool,
+        /// Yanıt için beklenecek en uzun süre.
+        patience: Duration,
         reply: oneshot::Sender<rules::Answer>,
     },
     /// Dünyayı diske yazdırır; yazılınca (ya da yazılamayınca) haber verir.
-    Save(oneshot::Sender<()>),
+    Save {
+        reply: oneshot::Sender<()>,
+        /// Az önceki kayıt yetmez.
+        fresh: bool,
+    },
     /// CoreProtect'e geri aldırır.
     Undo {
         command: String,
@@ -239,6 +245,14 @@ pub async fn supervise(
                     if let Some(command) = watch.hold.take().and_then(Hold::stop) {
                         watch.send(command);
                     }
+                    // Zorla yüklenen chunk'lar dünyayla birlikte kaydedilmesin.
+                    for command in instance.explorer.farewell(instance.folder()) {
+                        watch.send(&command);
+                        // Yanıtı kimse beklemiyor, yalnızca konsolda görünmesin.
+                        let until = Instant::now() + stop_after;
+                        let (nobody, _) = oneshot::channel();
+                        watch.dialog.ask(rules::Expect::Forced, false, nobody, until);
+                    }
                     // Yer yoksa süre dolunca zorla kapatılır.
                     let _ = stdin.try_send("stop".into());
                     deadline = Some(Instant::now() + stop_after);
@@ -247,17 +261,17 @@ pub async fn supervise(
                     let command = watch.door.ask(name, on, reply, Instant::now());
                     watch.send_some(command.as_deref());
                 }
-                Input::Rule { command, expect, shown, reply } => {
+                Input::Rule { command, expect, shown, patience, reply } => {
                     // Yazılamazsa soran, gönderici düşünce öğrenir.
                     if stdin.try_send(command.clone()).is_ok() {
-                        watch.dialog.ask(expect, shown, reply, Instant::now());
+                        watch.dialog.ask(expect, shown, reply, Instant::now() + patience);
                         if shown {
                             instance.say(LineKind::Command, command);
                         }
                     }
                 }
-                Input::Save(reply) => {
-                    watch.tracker.want_save(reply, Instant::now());
+                Input::Save { reply, fresh } => {
+                    watch.tracker.want_save(reply, fresh, Instant::now());
                     ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
                 }
                 Input::Undo { command, reply } => {
@@ -308,6 +322,7 @@ pub async fn supervise(
                 if let Some(meter) = &mut meter
                     && let Some(stats) = meter.read(watch.tracker.tps)
                 {
+                    instance.lock().tps = stats.tps;
                     instance.send(Event::Stats { server: instance.id.clone(), stats });
                 }
                 if !killed && deadline.is_some_and(|d| Instant::now() >= d) {
@@ -329,6 +344,9 @@ pub async fn supervise(
     })
     .await;
     instance.mark_saving_off(false);
+    if deadline.is_some() && !killed {
+        instance.explorer.after_stop(instance.folder());
+    }
     instance.set_players(Vec::new());
     end_state(&watch, status.ok(), deadline.is_some())
 }

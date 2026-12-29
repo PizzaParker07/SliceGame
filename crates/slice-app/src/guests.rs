@@ -1,11 +1,13 @@
 //! Sunucuya kim girebilir: izin listesi ve kapıda bekleyenler.
 
-use gpui::{AnyElement, Context, Div, IntoElement, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, IntoElement, SharedString, Window, div, prelude::*, px};
 use slice_proto::{Ask, Change};
 
 use crate::{
     icons::icon,
+    motion::thumb,
     shell::{Field, Page, Shell},
+    sound::Taps,
     ui::{LIME, bold, c, ink, pill, soft, white},
 };
 
@@ -86,7 +88,11 @@ impl Shell {
                 .when(!corner, |d| {
                     d.left_0().right_0().top(px(104.)).flex().justify_center()
                 })
-                .child(card)
+                .child(crate::motion::rise(
+                    card,
+                    SharedString::from(format!("knock-{name}")),
+                    0,
+                ))
                 .into_any_element(),
         )
     }
@@ -108,7 +114,9 @@ impl Shell {
                 .py(px(11.))
                 .rounded(px(15.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(gpui::white()).text_color(ink()))
+                .taps()
+                .relative()
+                .when(on, |d| d.text_color(ink()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     act(this, value);
                     cx.notify();
@@ -119,13 +127,20 @@ impl Shell {
             .relative()
             .child(bold(16., "Kimler girebilir?").mb(px(9.)))
             .child(
-                div()
-                    .flex()
-                    .p(px(5.))
-                    .rounded(px(19.))
-                    .bg(white(0.12))
-                    .child(part("İzin verdiklerim", true, cx))
-                    .child(part("Herkes", false, cx)),
+                div().p(px(5.)).rounded(px(19.)).bg(white(0.12)).child(
+                    div()
+                        .relative()
+                        .flex()
+                        .child(thumb(
+                            "door",
+                            usize::from(!invite_only),
+                            2,
+                            gpui::white(),
+                            15.,
+                        ))
+                        .child(part("İzin verdiklerim", true, cx))
+                        .child(part("Herkes", false, cx)),
+                ),
             )
     }
 
@@ -171,6 +186,7 @@ impl Shell {
                         .size(px(24.))
                         .rounded(px(8.))
                         .cursor_pointer()
+                        .taps()
                         .hover(|s| s.bg(white(0.2)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.allow(out.clone(), false);
