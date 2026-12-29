@@ -1108,6 +1108,9 @@ fn shapes_water_and_plants() {
     let water: Vec<_> = quads(&piece.clear).collect();
     assert_eq!(water.len(), 4);
     assert!(water.iter().all(|q| q[0].at[1] == 64 * 16 - 2));
+    // Yalnızca su işaretlidir.
+    assert!(piece.clear.iter().all(|v| v.spare == 1));
+    assert!(piece.solid.iter().all(|v| v.spare == 0));
     // Göl dibi de yukarı bakar; basamak altındaki çimi örter, kendi üstünü ekler.
     assert_eq!(faces(&piece.solid)[3], 1024.0);
     let tall = piece.solid.iter().filter(|v| v.at[1] > 64 * 16);
@@ -1489,4 +1492,74 @@ fn structures_are_found_once() {
         std::fs::remove_file(region.join("r.1.0.mca")).unwrap();
         assert_eq!(map.places(World::Overworld), expected);
     }
+}
+
+#[test]
+fn glowing_blocks_light_their_own_faces() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(4, 64, 4, "glowstone");
+    w.set(8, 64, 8, "torch");
+    w.set(12, 63, 12, "lava[level=0]");
+    w.set(20, 64, 20, "furnace[facing=north,lit=true]");
+    w.set(24, 64, 24, "furnace[facing=north,lit=false]");
+    let piece = solid(&w, World::Overworld, 0, 0).unwrap();
+    let near = |x: i16| {
+        let inside = move |v: &&Vertex| {
+            let at = |k: usize| (x * 16..=x * 16 + 16).contains(&v.at[k]);
+            at(0) && at(2) && v.at[1] > 64 * 16
+        };
+        piece
+            .solid
+            .iter()
+            .filter(inside)
+            .map(|v| v.light & 15)
+            .collect::<HashSet<_>>()
+    };
+    assert_eq!(near(4), HashSet::from([15]));
+    assert_eq!(near(8), HashSet::from([15]));
+    assert_eq!(near(20), HashSet::from([15]));
+    assert_eq!(near(24), HashSet::from([0]));
+    // Lavın yüzeyi bloğun üstünden iki pay alçaktır; su değildir.
+    let lava: Vec<_> = piece
+        .solid
+        .iter()
+        .filter(|v| v.at[1] == 64 * 16 - 2)
+        .collect();
+    assert_eq!(lava.len(), 4);
+    assert!(lava.iter().all(|v| v.light & 15 == 15 && v.spare == 0));
+}
+
+#[test]
+fn stamps_follow_every_save() {
+    let folder = Folder::new();
+    let region = folder.region("overworld");
+    let mut w = flat(-4..8, -4..8);
+    w.write(&region, Format::New);
+    let map = folder.open();
+    let stamp = |x, z| map.stamp(World::Overworld, x, z);
+    let all = || [stamp(0, 0), stamp(1, 0), stamp(-1, -1), stamp(3, 3)];
+    let before = all();
+    assert!(before.iter().all(Option::is_some));
+    assert_eq!(stamp(9, 9), None);
+    assert_eq!(stamp(i32::MIN, i32::MAX), None);
+    map.tile(World::Overworld, 0, 0, 0);
+    assert_eq!(map.refresh(), []);
+    assert_eq!(all(), before);
+
+    // Yerin altındaki değişiklik 2B karoyu değiştirmez ama parçayı eskitir. (2, 0) numaralı
+    // chunk (1, 0) parçasının içinde, (0, 0) parçasının kenarındadır.
+    w.set(35, 61, 5, "air");
+    w.save(2, 0);
+    w.write(&region, Format::New);
+    assert_eq!(map.refresh(), []);
+    let after = all();
+    assert_ne!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+    assert_eq!(after[2..], before[2..]);
+    // Yeniden açılınca da aynı sayı çıkar; başka atlasla başka.
+    assert_eq!(folder.open().stamp(World::Overworld, 0, 0), after[0]);
+    let look = Look::new(&folder);
+    look.flat("stone", [1, 2, 3]);
+    map.set_atlas(look.atlas());
+    assert_ne!(map.stamp(World::Overworld, 0, 0), after[0]);
 }

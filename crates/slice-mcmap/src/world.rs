@@ -25,11 +25,15 @@ use crate::surface::{self, Edit, Edits, Surface};
 use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCALE};
 
 /// Çizim değişince artır: eski önbellek geçersiz olur.
-const RENDER_VERSION: u64 = 4;
+const RENDER_VERSION: u64 = 5;
+/// 3B örme değişince artır: servisin sakladığı parçalar geçersiz olur.
+const SOLID_VERSION: u64 = 1;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 /// Yakın karonun kenarı, blok.
 const CLOSE_BLOCKS: i32 = 32;
+/// 3B parça konumları: dünya sınırı ±30 milyon blok.
+const SOLID_AREA: std::ops::RangeInclusive<i32> = -1_000_000..=1_000_000;
 const CHUNKS: i32 = draw::BLOCKS / 16;
 
 type At = (i32, i32);
@@ -546,10 +550,25 @@ impl Dimension {
 
     // ---- 3B ----
 
+    pub fn stamp(&self, atlas: &Atlas, x: i32, z: i32) -> Option<u64> {
+        if !SOLID_AREA.contains(&x) || !SOLID_AREA.contains(&z) {
+            return None;
+        }
+        let state = lock(&self.state);
+        let mut any = false;
+        // Çevredeki chunk'lar da gölgeyi, ışığı ve mağara ağızlarını etkiler.
+        let chunks = (0..16).map(|i| (i % 4 - 1, i / 4 - 1));
+        let start = blend(SOLID_VERSION, atlas.id);
+        let stamp = chunks.fold(start, |hash, (i, j)| {
+            let entry = state.entry((x * 2 + i, z * 2 + j));
+            any |= entry != 0 && (0..2).contains(&i) && (0..2).contains(&j);
+            blend(hash, entry)
+        });
+        any.then_some(stamp)
+    }
+
     pub fn solid(&self, atlas: &Atlas, x: i32, z: i32) -> Option<Piece> {
-        // Dünya sınırı ±30 milyon blok.
-        let inside = |v: i32| (-1_000_000..=1_000_000).contains(&v);
-        if !inside(x) || !inside(z) {
+        if !SOLID_AREA.contains(&x) || !SOLID_AREA.contains(&z) {
             return None;
         }
         let dir = region_dir(&self.world, self.kind);

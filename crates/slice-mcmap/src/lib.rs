@@ -236,11 +236,20 @@ impl Map {
         *self.atlas.write().unwrap_or_else(PoisonError::into_inner) = atlas;
     }
 
+    /// [`Map::solid`]'in vereceği parçanın kimliği; saklanan parça geçerli mi anlamak için. Parçanın
+    /// ve çevresinin chunk'larından biri kaydedilince ya da atlas değişince değişir, görünüşü
+    /// aynı kalsa bile. Orada kayıtlı chunk yoksa `None`.
+    ///
+    /// Diske bakmaz, son [`Map::refresh`]'teki hâli söyler. Parçayla saklarken önce bunu, sonra
+    /// `solid`'i çağır: arada dünya değişirse sonraki yenilemede kimlik değişir, parça yeniden örülür.
+    pub fn stamp(&self, world: World, x: i32, z: i32) -> Option<u64> {
+        self.dimension(world).stamp(&self.atlas(), x, z)
+    }
+
     /// 32×32 blokluk 3B parça; `x` ve `z` blok konumunun 32'ye bölümüdür. Orada tamamlanmış chunk
     /// yoksa `None`.
     ///
-    /// Diski her çağrıda yeniden okur, sonucu saklamaz. Bir chunk değişince [`Map::refresh`]'in
-    /// verdiği zoom 0 karosunun içindeki 4×4 parça eskimiş olur.
+    /// Diski her çağrıda yeniden okur, sonucu saklamaz; saklayan [`Map::stamp`] kullanmalı.
     pub fn solid(&self, world: World, x: i32, z: i32) -> Option<Piece> {
         self.dimension(world).solid(&self.atlas(), x, z)
     }

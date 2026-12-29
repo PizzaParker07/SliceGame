@@ -258,6 +258,17 @@ impl Atlas {
     }
 
     fn build(&self, state: &State) -> Model {
+        let mut props = Props::default();
+        for (name, value) in &state.props {
+            props.set(name, value);
+        }
+        Model {
+            glows: blocks::glows(state.name, props),
+            ..self.shape(state)
+        }
+    }
+
+    fn shape(&self, state: &State) -> Model {
         let own = self.plain_model(state);
         let Some(assets) = &self.assets else {
             return own;
