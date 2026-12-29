@@ -10,10 +10,11 @@ actions!(
 );
 
 pub fn install(cx: &mut App) {
-    // `secondary`: macOS'ta Cmd, ötekilerde Ctrl.
-    cx.bind_keys([KeyBinding::new("secondary-v", Paste, None)]);
     if cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("cmd-v", Paste, None)]);
         menu(cx);
+    } else {
+        cx.bind_keys([KeyBinding::new("ctrl-v", Paste, None)]);
     }
 }
 
