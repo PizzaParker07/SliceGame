@@ -29,7 +29,7 @@ pub struct TileRequest {
     pub z: i32,
 }
 
-/// 32×32 blokluk 3B parça; `x` ve `z` blok konumunun 32'ye bölümü.
+/// 32×32 blokluk 3B parça ya da yakın karo; `x` ve `z` blok konumunun 32'ye bölümü.
 pub struct PieceRequest {
     pub server: ServerId,
     pub folder: PathBuf,
@@ -45,6 +45,8 @@ pub trait TileSource: Send + Sync + 'static {
     fn tile(&self, request: &TileRequest) -> Option<Vec<u8>>;
     /// `slice_proto::solid` biçiminde; orada tamamlanmış chunk yoksa `None`.
     fn piece(&self, request: &PieceRequest) -> Option<Bytes>;
+    /// Özgün dokulu yakın karo, 512×512 PNG; dokular inmemişse `None`.
+    fn close(&self, request: &PieceRequest) -> Option<Vec<u8>>;
     /// Parçaların dokusu, PNG. Dünya yokken de vardır.
     fn atlas(&self, server: &ServerId, folder: &std::path::Path) -> Option<Vec<u8>>;
 }
@@ -85,6 +87,10 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         .route(
             "/v1/servers/{server}/worlds/{world}/solid/{x}/{file}",
             get(piece),
+        )
+        .route(
+            "/v1/servers/{server}/worlds/{world}/close/{x}/{file}",
+            get(close),
         )
         .route("/v1/servers/{server}/atlas.png", get(atlas))
         .route("/v1/servers/{server}/backups/{file}", get(backup_picture))
@@ -360,30 +366,42 @@ async fn tile(
     in_turn(queue, "image/png", move || tiles.tile(&request)).await
 }
 
-async fn piece(
-    State(api): State<Arc<Api>>,
-    headers: HeaderMap,
-    Path((server, world, x, file)): Path<(String, String, i32, String)>,
-) -> Response {
+/// Yolun son üç parçası: dünya, x ve uzantısıyla z.
+type Spot = Path<(String, String, i32, String)>;
+
+fn piece_request(api: &Api, spot: Spot, ending: &str) -> Option<PieceRequest> {
+    let Path((server, world, x, file)) = spot;
+    let server = ServerId::parse(&server)?;
+    Some(PieceRequest {
+        folder: api.service.map_folder(&server)?,
+        server,
+        world: serde_json::from_value(world.into()).ok()?,
+        x,
+        z: file.strip_suffix(ending)?.parse().ok()?,
+    })
+}
+
+async fn piece(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> Response {
     if !api.trusts(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let request = || {
-        let server = ServerId::parse(&server)?;
-        Some(PieceRequest {
-            folder: api.service.map_folder(&server)?,
-            server,
-            world: serde_json::from_value(world.into()).ok()?,
-            x,
-            z: file.strip_suffix(".bin")?.parse().ok()?,
-        })
-    };
-    let Some(request) = request() else {
+    let Some(request) = piece_request(&api, spot, ".bin") else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let tiles = api.tiles.clone();
     let kind = "application/octet-stream";
     in_turn(&api.pieces, kind, move || tiles.piece(&request)).await
+}
+
+async fn close(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(request) = piece_request(&api, spot, ".png") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tiles = api.tiles.clone();
+    in_turn(&api.near, "image/png", move || tiles.close(&request)).await
 }
 
 async fn atlas(
