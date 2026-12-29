@@ -88,7 +88,7 @@ fn is_green([r, g, b, a]: [u8; 4]) -> bool {
 }
 
 #[test]
-fn old_and_new_chunk_formats_look_the_same() {
+fn every_chunk_format_looks_the_same() {
     let mut w = flat(0..2, 0..2);
     w.set(3, 64, 3, "wheat[age=7]");
     w.set(9, 64, 9, "oak_stairs[facing=east,half=bottom]");
@@ -103,12 +103,21 @@ fn old_and_new_chunk_formats_look_the_same() {
         w.set(i as i32, 63, 12, &format!("{dye}_wool"));
         w.set(i as i32, 63, 13, &format!("{dye}_concrete"));
     }
-    let images = [Format::Old, Format::New].map(|format| {
+    let formats = [Format::New, Format::Old, Format::Level, Format::Spanning];
+    let images = formats.map(|format| {
         let folder = Folder::new();
         w.write(&folder.region("overworld"), format);
         tile(&folder.open(), 0, 0, 0)
     });
-    assert!(images[0].0 == images[1].0);
+    for (i, image) in images.iter().enumerate() {
+        assert!(image.0 == images[0].0, "biçim {i}");
+    }
+
+    // Güncellenmiş dünya: her chunk başka biçimde.
+    let folder = Folder::new();
+    let mixed = |(x, z)| formats[(x + z * 2) as usize];
+    w.write_mixed(&folder.region("overworld"), mixed);
+    assert!(tile(&folder.open(), 0, 0, 0).0 == images[0].0);
     assert!(is_red(images[0].block(14, 12)));
     assert!(is_green(images[0].block(2, 2)));
     assert_ne!(
@@ -370,6 +379,12 @@ fn half_written_files_do_not_break_the_map() {
 /// Rastgele bozulan dosya hiçbir zaman panik ettirmez.
 #[test]
 fn random_damage_never_panics() {
+    for format in [Format::New, Format::Level, Format::Spanning] {
+        damage(format);
+    }
+}
+
+fn damage(format: Format) {
     let mut w = flat(0..2, 0..1);
     w.set(3, 64, 3, "wheat[age=7]");
     let mut seed = 7u32;
@@ -380,7 +395,7 @@ fn random_damage_never_panics() {
     // Sıkıştırmasız yaz ki bozulan baytlar NBT okuyucusuna ulaşsın.
     let mut clean = vec![0u8; 8192];
     for x in 0..2 {
-        let nbt = w.nbt((x, 0), Format::New);
+        let nbt = w.nbt((x, 0), format);
         let first = clean.len() / 4096;
         clean.extend((nbt.len() as u32 + 1).to_be_bytes());
         clean.push(3);
@@ -433,13 +448,102 @@ fn oversized_chunks_live_in_their_own_file() {
 
 #[test]
 fn unfinished_chunks_stay_clear() {
+    for format in [Format::New, Format::Level] {
+        let folder = Folder::new();
+        let mut w = flat(0..2, 0..1);
+        w.proto.push((1, 0));
+        w.write(&folder.region("overworld"), format);
+        let image = tile(&folder.open(), 0, 0, 0);
+        assert!(is_green(image.block(8, 8)));
+        assert_eq!(image.block(24, 8), [0; 4]);
+    }
+}
+
+#[test]
+fn old_nether_and_scenes() {
+    let mut w = Synth::new();
+    for (x, z) in (0..256).map(|i| (i % 16, i / 16)) {
+        w.column(x, z, 0, 40, "netherrack");
+        w.set(x, 40, z, "warped_nylium");
+        w.column(x, z, 90, 128, "netherrack");
+    }
+    let [old, new] = [
+        ("DIM-1/region", Format::Level),
+        ("dimensions/minecraft/the_nether/region", Format::New),
+    ]
+    .map(|(dir, format)| {
+        let folder = Folder::new();
+        w.write(&folder.world().join(dir), format);
+        let changes = [change(4, 60, 4, Some("gold_block"))];
+        let map = folder.open();
+        let scene = map
+            .scene(World::Nether, [0, 0, 16, 16], 4, &changes)
+            .unwrap();
+        (map.tile(World::Nether, 0, 0, 0).unwrap(), scene)
+    });
+    assert!(old == new);
+}
+
+/// Tür değişince (Paper → Fabric) iki klasör de kalır; oyunun son yazdığı geçerlidir.
+#[test]
+fn the_folder_in_use_wins() {
     let folder = Folder::new();
-    let mut w = flat(0..2, 0..1);
-    w.proto.push((1, 0));
-    w.write(&folder.region("overworld"), Format::New);
-    let image = tile(&folder.open(), 0, 0, 0);
-    assert!(is_green(image.block(8, 8)));
-    assert_eq!(image.block(24, 8), [0; 4]);
+    let paper = folder.0.join("dunya_nether/DIM-1/region");
+    let vanilla = folder.world().join("DIM-1/region");
+    let shown = |map: &Map| map.tiles(World::Nether, 0);
+    let age = |dir: &Path, seconds: u64| {
+        for file in std::fs::read_dir(dir).unwrap() {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(file.unwrap().path());
+            let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            file.unwrap().set_modified(time).unwrap();
+        }
+    };
+    flat(0..1, 0..1).write(&paper, Format::Level);
+    // Bölgesi olmayan klasör dolu olanı gizlemesin.
+    std::fs::create_dir_all(&vanilla).unwrap();
+    std::fs::create_dir_all(folder.region("the_nether")).unwrap();
+    let map = folder.open();
+    assert_eq!(shown(&map), [(0, 0)]);
+
+    flat(16..17, 0..1).write(&vanilla, Format::Level);
+    age(&paper, 2000);
+    age(&vanilla, 1000);
+    map.refresh();
+    assert_eq!(shown(&map), [(0, 0)]);
+    age(&vanilla, 3000);
+    map.refresh();
+    assert_eq!(shown(&map), [(2, 0)]);
+
+    // 26.1'e yükseltilince yeni düzen her zaman önce gelir.
+    flat(32..33, 0..1).write(&folder.region("the_nether"), Format::New);
+    age(&folder.region("the_nether"), 10);
+    map.refresh();
+    assert_eq!(shown(&map), [(4, 0)]);
+}
+
+#[test]
+fn mod_dimensions_are_found() {
+    let folder = Folder::new();
+    let root = folder.world().join("dimensions");
+    for name in [
+        "aether/the_aether",
+        "mod/deep/dark",
+        "minecraft/overworld",
+        "mod/empty",
+    ] {
+        std::fs::create_dir_all(root.join(name).join("region")).unwrap();
+    }
+    for name in ["aether/the_aether", "mod/deep/dark", "minecraft/overworld"] {
+        std::fs::write(root.join(name).join("region/r.0.0.mca"), []).unwrap();
+    }
+    std::fs::write(root.join("not.txt"), []).unwrap();
+    let found = slice_mcmap::mod_dimensions(&folder.world());
+    let ids: Vec<&str> = found.iter().map(|(id, _)| &**id).collect();
+    assert_eq!(ids, ["aether:the_aether", "mod:deep/dark"]);
+    assert_eq!(found[1].1, root.join("mod/deep/dark/region"));
+    assert!(slice_mcmap::mod_dimensions(&folder.0.join("yok")).is_empty());
 }
 
 #[test]
