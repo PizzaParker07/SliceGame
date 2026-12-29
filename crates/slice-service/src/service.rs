@@ -420,7 +420,7 @@ impl Service {
                 Err(e) => eprintln!("{} kaydı okunamadı, atlandı: {e}", id.0),
             }
         }
-        Ok(Self(Arc::new(Inner {
+        let service = Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
             items: Items::new(&config.sources.items, &config.home)?,
             textures: textures::Shelf::new(&config.home),
@@ -435,7 +435,11 @@ impl Service {
             java: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
             maps,
-        })))
+        }));
+        for instance in service.all() {
+            service.dress(&instance);
+        }
+        Ok(service)
     }
 
     pub fn home(&self) -> &Path {
@@ -998,6 +1002,7 @@ impl Service {
             instance.read_invite_only(&mut data);
             instance.save(&data.record)?;
         }
+        self.dress(instance);
         if moved {
             let (service, instance) = (self.clone(), instance.clone());
             tokio::spawn(async move { service.report_misfits(&instance).await });
