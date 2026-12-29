@@ -14,7 +14,8 @@ use crate::{
     data::{Person, Stack},
     link::{Link, News, TileAsk},
     map::{Room, Spot, View, Walker},
-    shell::{LineKind, Page, Shell},
+    plugins::Plugins,
+    shell::{Field, LineKind, Page, Shell},
     tiles::Tiles,
 };
 
@@ -37,6 +38,9 @@ enum Wait {
     Map(usize),
     Create,
     Backups,
+    Plugins,
+    Find(String, u32),
+    Offer,
     Other,
 }
 
@@ -51,6 +55,7 @@ pub struct Live {
     pub maps: [Option<MapInfo>; 3],
     pub tiles: Tiles,
     pub backups: Backups,
+    pub plugins: Plugins,
     focus: [Option<Spot>; 3],
     /// Haritayı kullanıcı oynattı ya da bir oyuncuya açıldı; artık kendiliğinden kaymaz.
     pub settled: [bool; 3],
@@ -105,6 +110,7 @@ impl Live {
             maps: [None; 3],
             tiles: Tiles::default(),
             backups: Backups::default(),
+            plugins: Plugins::default(),
             focus: [None; 3],
             settled: [false; 3],
             setup: false,
@@ -206,6 +212,8 @@ impl Shell {
         let picked = picked.map(|i| self.people[i].name.clone());
         let looking = matches!(self.page, Page::Map | Page::Players);
         let shelf = self.page == Page::Backups;
+        let plugins = self.page == Page::Plugins;
+        let text = self.text(Field::Plugin).to_owned();
         let Some(live) = &mut self.live else { return };
         if live.status == Status::Online && live.current.is_some() {
             for dim in 0..3 {
@@ -221,6 +229,21 @@ impl Shell {
             if live.area(dim).is_some() {
                 let wanted = live.tiles.want(dim, &view, area, live.most(dim));
                 live.ask_tiles(dim, wanted);
+            }
+            if let (true, Some(server)) = (plugins, live.current.clone()) {
+                if live.plugins.shop
+                    && let Some(text) = live.plugins.settle(&text)
+                {
+                    let ask = Ask::FindPlugins {
+                        server,
+                        text: text.clone(),
+                        skip: 0,
+                    };
+                    live.ask(ask, Wait::Find(text, 0));
+                }
+                for project in live.plugins.unseen() {
+                    live.link.icon(project);
+                }
             }
             if let (true, Some(server)) = (shelf, live.current.clone()) {
                 for backup in live.backups.unseen() {
@@ -264,6 +287,11 @@ impl Shell {
                     live.tiles.arrive(dim_of(ask.world), ask.tile, got);
                 }
             }
+            News::Icon(project, picture) => {
+                if let Some(place) = live.plugins.icons.get_mut(&project) {
+                    *place = picture;
+                }
+            }
             News::Shot(server, backup, picture) => {
                 if Some(&server) == live.current.as_ref()
                     && let Some(place) = live.backups.shots.get_mut(&backup)
@@ -278,8 +306,17 @@ impl Shell {
             News::Message(ToClient::Failed { id, message }) => {
                 let wait = live.waits.remove(&id);
                 live.creating &= !matches!(wait, Some(Wait::Create));
+                if matches!(wait, Some(Wait::Find(..))) {
+                    live.plugins.looking = false;
+                }
+                if matches!(wait, Some(Wait::Offer)) {
+                    live.plugins.wanted = None;
+                }
                 // Arka plan soruları kullanıcıyı ilgilendirmez.
-                if matches!(wait, Some(Wait::Create | Wait::Other)) {
+                if matches!(
+                    wait,
+                    Some(Wait::Create | Wait::Find(..) | Wait::Offer | Wait::Other)
+                ) {
                     self.tell(message);
                 }
             }
@@ -319,6 +356,11 @@ impl Shell {
                     fill_bags(person, items);
                 }
             }
+            (Reply::Plugins { plugins }, Some(Wait::Plugins)) => live.plugins.fill(plugins),
+            (Reply::FoundPlugins { found, total }, Some(Wait::Find(text, skip))) => {
+                live.plugins.arrive(&text, skip, found, total);
+            }
+            (Reply::PluginOffer { offer }, Some(Wait::Offer)) => live.plugins.offer = Some(offer),
             (Reply::Backups { backups, plan }, Some(Wait::Backups)) => {
                 let old = live.backups.fill(backups, plan);
                 live.tiles.discard(old);
@@ -360,6 +402,17 @@ impl Shell {
                         Some(id) => self.open_server(id),
                         None => self.wipe(),
                     }
+                }
+            }
+            Event::Plugins { server, plugins } if mine(&server) => live.plugins.fill(plugins),
+            Event::PluginWork {
+                server,
+                work,
+                error,
+            } if mine(&server) => {
+                live.plugins.work = work;
+                if let Some(error) = error {
+                    self.tell(error);
                 }
             }
             Event::Backups {
@@ -425,6 +478,8 @@ impl Shell {
             live.tiles.clear();
             let shots = std::mem::take(&mut live.backups).shots;
             live.tiles.discard(shots.into_values().flatten());
+            let icons = std::mem::take(&mut live.plugins).icons;
+            live.tiles.discard(icons.into_values().flatten());
             live.maps = [None; 3];
             live.focus = [None; 3];
             live.settled = [false; 3];
@@ -453,13 +508,19 @@ impl Shell {
         );
         live.ask(Ask::Players { server: id }, Wait::Players);
         if let Some(server) = live.current.clone() {
-            live.ask(Ask::Backups { server }, Wait::Backups);
+            live.ask(
+                Ask::Backups {
+                    server: server.clone(),
+                },
+                Wait::Backups,
+            );
+            live.ask(Ask::Plugins { server }, Wait::Plugins);
         }
         (0..3).for_each(|dim| live.ask_map(dim));
     }
 
     pub fn create_server(&mut self) {
-        let name = self.take_text(crate::shell::Field::Name);
+        let name = self.take_text(Field::Name);
         let Some(live) = &mut self.live else { return };
         if live.creating {
             return;
@@ -479,6 +540,33 @@ impl Shell {
             memory_mb: live.draft.1,
         };
         live.ask(Ask::Create { server }, Wait::Create);
+    }
+
+    pub fn want_offer(&mut self, project: String) {
+        let Some(live) = &mut self.live else { return };
+        let Some(server) = live.current.clone() else {
+            return;
+        };
+        live.plugins.wanted = Some(project.clone());
+        live.plugins.offer = None;
+        live.ask(Ask::PluginOffer { server, project }, Wait::Offer);
+    }
+
+    pub fn find_more(&mut self) {
+        let Some(live) = &mut self.live else { return };
+        let (Some(server), Some(text)) = (live.current.clone(), live.plugins.asked.clone()) else {
+            return;
+        };
+        let skip = live.plugins.found.len() as u32;
+        live.plugins.looking = true;
+        live.ask(
+            Ask::FindPlugins {
+                server,
+                text: text.clone(),
+                skip,
+            },
+            Wait::Find(text, skip),
+        );
     }
 
     /// Seçili sunucuya istek; örnek gezilirken etkisizdir.

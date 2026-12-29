@@ -38,6 +38,7 @@ pub struct TileAsk {
 enum Want {
     Tile(TileAsk),
     Shot(ServerId, String),
+    Icon(String),
 }
 
 pub enum News {
@@ -48,6 +49,8 @@ pub enum News {
     Tile(TileAsk, Result<Option<Drawn>, ()>),
     /// Yedeğin resmi.
     Shot(ServerId, String, Option<Picture>),
+    /// Eklentinin simgesi.
+    Icon(String, Option<Picture>),
 }
 
 pub struct Link {
@@ -81,6 +84,11 @@ impl Link {
                         Want::Tile(ask) => {
                             let got = door.and_then(|door| tile(&door, &ask));
                             News::Tile(ask, got)
+                        }
+                        Want::Icon(project) => {
+                            let path = format!("/v1/plugins/{project}.png");
+                            let got = door.and_then(|door| fetch(&door, &path));
+                            News::Icon(project, got.ok().flatten().map(picture))
                         }
                         Want::Shot(server, backup) => {
                             let path = format!("/v1/servers/{}/backups/{backup}.png", server.0);
@@ -122,6 +130,10 @@ impl Link {
 
     pub fn tile(&self, ask: TileAsk) {
         let _ = self.wants.send(Want::Tile(ask));
+    }
+
+    pub fn icon(&self, project: String) {
+        let _ = self.wants.send(Want::Icon(project));
     }
 
     pub fn shot(&self, server: ServerId, backup: String) {

@@ -64,6 +64,8 @@ pub enum Field {
     Name,
     /// Silmeden önce yazılan ad.
     Erase,
+    /// Modrinth araması.
+    Plugin,
 }
 
 /// Fareyle sürüklenen şey.
@@ -125,8 +127,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    texts: [String; 5],
-    focus: [FocusHandle; 5],
+    texts: [String; 6],
+    focus: [FocusHandle; 6],
     pub clock: u32,
     pub searching: bool,
 }
@@ -450,6 +452,10 @@ impl Shell {
         let text = &mut self.texts[field as usize];
         match key.key.as_str() {
             "enter" => {
+                // Aramada metin kalır; sonuçlar yazdıkça gelir.
+                if field == Field::Plugin {
+                    return;
+                }
                 let text = std::mem::take(text);
                 match field {
                     Field::Command => self.run(&text),
@@ -1000,7 +1006,15 @@ impl Shell {
                 "Dün gece 23.12, 214 blok eksik".into(),
             ),
             Page::Console => ("Konsol".into(), format!("{name}, {port}")),
-            Page::Plugins if live.is_some() => ("Eklentiler".into(), soon.into()),
+            Page::Plugins if let Some(live) = live => {
+                let list = live.plugins.list.as_deref().unwrap_or_default();
+                let on = list.iter().filter(|p| p.on).count();
+                let about = match list.len() {
+                    0 => "Kurulu eklenti yok".into(),
+                    all => format!("{all} eklentinin {on} tanesi açık"),
+                };
+                ("Eklentiler".into(), about)
+            }
             Page::Plugins => {
                 let on = self.plugins.iter().filter(|p| p.on).count();
                 (
@@ -1109,7 +1123,8 @@ impl Render for Shell {
         let (title, about) = self.titles();
         let live = self.live.is_some();
         let body: AnyElement = match self.page {
-            Page::Damage | Page::Plugins if live => self.soon_page(),
+            Page::Damage if live => self.soon_page(),
+            Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
             Page::Settings if live => self.server_page(window, cx),
             Page::Map => self.map_page(cx),

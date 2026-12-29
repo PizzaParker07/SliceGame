@@ -316,7 +316,17 @@ impl Shell {
                             .child(bold(16., work.step.clone()))
                             .child(bold(16., format!("%{:.0}", work.done * 100.0))),
                     )
-                    .child(bar(work.done, 9., accent).relative()),
+                    .child(bar(work.done, 9., accent).relative())
+                    .child(
+                        self.on_backup(
+                            pill("drop", "Vazgeç", white(0.16), gpui::white())
+                                .relative()
+                                .mt(px(12.))
+                                .h(px(40.)),
+                            |this| this.order(|server| Ask::CancelBackup { server }),
+                            cx,
+                        ),
+                    ),
             )
         });
 

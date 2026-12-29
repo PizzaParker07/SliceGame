@@ -9,6 +9,7 @@ mod live;
 mod map;
 mod map_page;
 mod pages;
+mod plugins;
 mod setup;
 mod shell;
 mod tiles;

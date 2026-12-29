@@ -447,12 +447,8 @@ impl Shell {
 
     /// Servisin henüz desteklemediği ekranlar uydurma veri göstermez.
     pub fn soon_page(&self) -> AnyElement {
-        let text = match self.page {
-            Page::Damage => {
-                "Kimin hangi bloğu kırdığını görmek için sunucuya bir kayıt eklentisi bağlayacağız."
-            }
-            _ => "Eklentileri buradan kurup kapatabileceksin.",
-        };
+        let text =
+            "Kimin hangi bloğu kırdığını görmek için sunucuya bir kayıt eklentisi bağlayacağız.";
         middle(
             self.glass(30.)
                 .relative()
