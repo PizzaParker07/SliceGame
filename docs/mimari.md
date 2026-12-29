@@ -30,6 +30,14 @@ Karo isteği `Authorization: Bearer <token>` başlığı taşır; yoksa 401 dön
 
 Minecraft 26.x dünya klasörü: `world/dimensions/minecraft/{overworld,the_nether,the_end}/region/r.<x>.<z>.mca` (gerçek Paper 26.3 ile görüldü). Eski sürümlerin düzeni farklıdır.
 
+## Yedekler
+
+- Yeri `<veri klasörü>/backups/<sunucu kimliği>/`, yani sunucu klasörünün dışı. Sunucu silinince durur; yeni sunucu, yedeği duran bir kimliği almaz.
+- İçinde dünya, ayarlar ve eklentiler vardır. Yeniden indirilebilen (jar, kütüphane) ve üretilebilen (harita önbelleği, günlük) dosyalar yoktur.
+- Açık sunucuda `save-off`, `save-all flush`, kopya, `save-on` sırası izlenir. Ne olursa olsun `save-on` geri gelir.
+- Yarım kalan yedek listede görünmez. Geri dönüş önce yana açılır ve doğrulanır, sonra yer değiştirir; yarıda kesilirse eski dünya yerinde kalır.
+- Resim, yedek anındaki haritadan çizilir ve yedekle birlikte saklanır.
+
 ## Minecraft'ta oyuncu bilgisi
 
 İlk sürümde eklenti gerekmez: konum, can, açlık ve seviye sunucunun kendi komutlarıyla (`data get entity`) okunur.

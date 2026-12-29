@@ -2,6 +2,7 @@
 //!
 //! Taşıma: `ws://127.0.0.1:<port>/v1`, her çerçeve bir [`ToService`] ya da [`ToClient`] (JSON).
 //! Harita karoları: `GET /v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{z}.png`.
+//! Yedeğin resmi: `GET /v1/servers/{server}/backups/{backup}.png`.
 //! Ayrıntılar: docs/mimari.md
 
 use serde::{Deserialize, Serialize};
@@ -162,6 +163,45 @@ pub struct Line {
     pub text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupReason {
+    /// Kullanıcı istedi.
+    Manual,
+    /// Zamanı geldi.
+    Scheduled,
+    BeforeUpdate,
+    BeforeRestore,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backup {
+    /// Sunucu içinde benzersiz, [`ServerId`] ile aynı kurala uyar.
+    pub id: String,
+    pub made_ms: u64,
+    pub reason: BackupReason,
+    pub bytes: u64,
+    /// Yedekteki sunucunun sürümü, örneğin "Paper 26.3".
+    pub version: String,
+    /// O an oyunda olan kişi sayısı. Kapalı sunucuda 0.
+    pub players: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupPlan {
+    /// Kaç saatte bir. `None`: otomatik yedek kapalı.
+    pub every_hours: Option<u32>,
+    /// Saklanacak `Scheduled` yedek sayısı. Ötekiler kendiliğinden silinmez.
+    pub keep: u32,
+}
+
+/// Süren yedek ya da geri dönüş. `done` 0..=1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Work {
+    pub step: String,
+    pub done: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Tile {
     pub zoom: u8,
@@ -211,7 +251,8 @@ pub enum Ask {
         server: ServerId,
         change: Change,
     },
-    /// En yeni kararlı sürüme geçer. Yalnızca kapalı sunucuda.
+    /// En yeni kararlı sürüme geçer. Yalnızca kapalı sunucuda. Önce yedek alır; yedek
+    /// alınamazsa güncellemez.
     Update {
         server: ServerId,
     },
@@ -220,7 +261,7 @@ pub enum Ask {
         server: ServerId,
     },
     /// Sunucuyu dünyasıyla birlikte siler. Yalnızca kapalı sunucuda. `name` kullanıcının
-    /// yazdığı addır; sunucunun adıyla aynı değilse silinmez.
+    /// yazdığı addır; sunucunun adıyla aynı değilse silinmez. Yedekler durur.
     Delete {
         server: ServerId,
         name: String,
@@ -249,6 +290,27 @@ pub enum Ask {
     Inventory {
         server: ServerId,
         player: String,
+    },
+    Backups {
+        server: ServerId,
+    },
+    /// Hemen yedek alır. Sunucu açık olabilir.
+    BackUp {
+        server: ServerId,
+    },
+    /// Yedekteki dünyaya, ayarlara ve sürüme döner. Yalnızca kapalı sunucuda. Önce şimdiki
+    /// hâli yedekler; yedek alınamazsa ya da seçilen yedek bozuksa hiçbir şeye dokunmaz.
+    Restore {
+        server: ServerId,
+        backup: String,
+    },
+    DeleteBackup {
+        server: ServerId,
+        backup: String,
+    },
+    PlanBackups {
+        server: ServerId,
+        plan: BackupPlan,
     },
     /// Haritanın sınırı ve en uzak zoom'u.
     Map {
@@ -297,6 +359,10 @@ pub enum Reply {
     Map {
         map: MapInfo,
     },
+    Backups {
+        backups: Vec<Backup>,
+        plan: BackupPlan,
+    },
 }
 
 /// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
@@ -321,6 +387,18 @@ pub enum Event {
     },
     Deleted {
         server: ServerId,
+    },
+    /// Yedek listesinin ya da planın son hâli, eskiden yeniye.
+    Backups {
+        server: ServerId,
+        backups: Vec<Backup>,
+        plan: BackupPlan,
+    },
+    /// Yedekleme işi ilerledi. `None`: bitti. `error` varsa başarısız oldu.
+    BackupWork {
+        server: ServerId,
+        work: Option<Work>,
+        error: Option<String>,
     },
     /// Bu karolar değişti, görünenler yeniden istenmeli. 404 dönen karo silinmiştir.
     Tiles {
