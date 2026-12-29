@@ -178,11 +178,19 @@ impl Maps {
         {
             if open.textures != textures {
                 open.map.set_atlas(self.load_atlas(&textures));
+                let mods = !open.textures.is_empty() && !textures.is_empty();
                 open.textures = textures;
                 lock(&self.pieces).drop_server(server);
                 // Karolar da artık bu dokularla çizilir.
                 for world in WORLDS {
                     self.announce(server, world, every_tile(&open.map, world));
+                }
+                // Oyununkiler inince haberi `Service` verir; burada yalnızca modlar değişti.
+                if mods {
+                    let _ = self.events.send(Event::Textures {
+                        server: server.clone(),
+                        textures: slice_proto::Textures::Ready,
+                    });
                 }
             }
             return Some(open.map.clone());

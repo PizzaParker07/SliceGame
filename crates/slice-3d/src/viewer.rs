@@ -19,7 +19,7 @@ use crate::{
     detail::{Quality, Tuner},
     guard::Guard,
     render::{Pending, Renderer, Shot},
-    scene::{Hit, Loaded, Place, Prepared, place_of},
+    scene::{Distant, FAR_SIDE, Hit, Loaded, Place, Prepared, place_of},
     sky::{Sky, World},
 };
 
@@ -104,6 +104,7 @@ struct Shared {
     /// Parça istenecek merkez, bakış yönü ve yarıçap.
     focus: DVec3,
     ahead: DVec3,
+    far_radius: i32,
     /// Son çizilen bakış ve duruş.
     live: Option<(View, Pose)>,
     radius: i32,
@@ -122,6 +123,11 @@ pub struct Viewer {
     /// Arayüzün elindeki kare hangi bakıştan çizildi, görünümün boyutu ve kesit.
     seen: Mutex<(Option<View>, Size, Option<f64>)>,
     thread: Option<JoinHandle<()>>,
+}
+
+fn far_place(at: DVec3) -> Place {
+    let side = f64::from(FAR_SIDE);
+    ((at.x / side).floor() as i32, (at.z / side).floor() as i32)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -203,20 +209,21 @@ impl Viewer {
 
     /// Parçayı koyar ya da yeniler. Dünyada olmayan yer için boş parça ver, bir daha istenmesin.
     pub fn put(&self, x: i32, z: i32, piece: Piece) {
-        lock(&self.shared).loaded.0.entry((x, z)).or_insert(None);
+        lock(&self.shared).loaded.near.entry((x, z)).or_insert(None);
         self.order(move |s| s.queue.push_back(((x, z), piece)));
     }
 
     pub fn drop(&self, x: i32, z: i32) {
-        lock(&self.shared).loaded.0.remove(&(x, z));
+        lock(&self.shared).loaded.near.remove(&(x, z));
         self.order(move |s| s.forget((x, z)));
     }
 
     /// Bütün parçaları siler (başka dünyaya geçerken).
     pub fn clear(&self) {
-        lock(&self.shared).loaded.0.clear();
+        lock(&self.shared).loaded = Loaded::default();
         self.order(|s| {
             s.queue.clear();
+            s.far_queue.clear();
             s.renderer.clear();
         });
     }
@@ -225,24 +232,39 @@ impl Viewer {
     /// görünüm kendisi bırakır, dönünce yeniden istenir. İstenip gelmemiş olanı arayüz bilir.
     pub fn wanted(&self) -> Vec<Place> {
         let shared = lock(&self.shared);
-        let side = f64::from(SIDE);
-        let (x, z) = place_of(shared.focus.x, shared.focus.z);
-        let radius = shared.radius;
-        let mut out: Vec<(f64, Place)> = Vec::new();
-        for i in -radius..=radius {
-            for j in -radius..=radius {
-                let place = (x + i, z + j);
-                if i * i + j * j > radius * radius || shared.loaded.0.contains_key(&place) {
-                    continue;
-                }
-                let middle = DVec2::new(f64::from(place.0) + 0.5, f64::from(place.1) + 0.5) * side;
-                let to = middle - DVec2::new(shared.focus.x, shared.focus.z);
-                let behind = to.dot(DVec2::new(shared.ahead.x, shared.ahead.z)) < -side;
-                out.push((to.length() * if behind { 1.7 } else { 1.0 }, place));
-            }
-        }
-        out.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        out.into_iter().map(|(_, place)| place).collect()
+        let around = place_of(shared.focus.x, shared.focus.z);
+        missing(&shared, around, shared.radius, SIDE, |place| {
+            shared.loaded.near.contains_key(&place)
+        })
+    }
+
+    // --- Ufuk ---
+
+    /// Kaba uzak parça (`slice-mcmap`'in `Map::far`'ı): 128×128 blok, `x` ve `z` blok / 128.
+    /// Yakın parçası yüklü 32 blokluk kareler kendiliğinden gizlenir. Olmayan yer için boş parça
+    /// ver. Hiç verilmezse görüş yakın parçaların yarıçapında kalır.
+    pub fn put_far(&self, x: i32, z: i32, piece: Piece) {
+        let mut shared = lock(&self.shared);
+        shared.loaded.far.entry((x, z)).or_insert(None);
+        drop(shared);
+        self.order(move |s| s.far_queue.push_back(((x, z), piece)));
+    }
+
+    pub fn drop_far(&self, x: i32, z: i32) {
+        lock(&self.shared).loaded.far.remove(&(x, z));
+        self.order(move |s| {
+            s.far_queue.retain(|(p, _)| *p != (x, z));
+            s.renderer.drop_far((x, z));
+        });
+    }
+
+    /// [`Viewer::wanted`]'in uzak parçalar için olanı.
+    pub fn wanted_far(&self) -> Vec<Place> {
+        let shared = lock(&self.shared);
+        let around = far_place(shared.focus);
+        missing(&shared, around, shared.far_radius, FAR_SIDE, |place| {
+            shared.loaded.far.contains_key(&place)
+        })
     }
 
     /// Ekranda görünen alanın (görüş yarıçapı içinde) yüklü oranı, 0..=1. İnişte 2B haritayı
@@ -270,12 +292,12 @@ impl Viewer {
             }
             seen += 1;
             let place = place_of(ground.x, ground.z);
-            have += i32::from(matches!(shared.loaded.0.get(&place), Some(Some(_))));
+            have += i32::from(matches!(shared.loaded.near.get(&place), Some(Some(_))));
         }
         if seen == 0 {
             // Yatay ya da yukarı bakış: bulunulan yer yeter.
             let place = place_of(shared.focus.x, shared.focus.z);
-            return f32::from(matches!(shared.loaded.0.get(&place), Some(Some(_))));
+            return f32::from(matches!(shared.loaded.near.get(&place), Some(Some(_))));
         }
         have as f32 / seen as f32
     }
@@ -447,6 +469,32 @@ impl Drop for Viewer {
     }
 }
 
+/// Yarıçap içinde eksik parçalar, yakından uzağa; arkada kalanlar sonra.
+fn missing(
+    shared: &Shared,
+    around: Place,
+    radius: i32,
+    side: i32,
+    have: impl Fn(Place) -> bool,
+) -> Vec<Place> {
+    let side = f64::from(side);
+    let mut out: Vec<(f64, Place)> = Vec::new();
+    for i in -radius..=radius {
+        for j in -radius..=radius {
+            let place = (around.0 + i, around.1 + j);
+            if i * i + j * j > radius * radius || have(place) {
+                continue;
+            }
+            let middle = DVec2::new(f64::from(place.0) + 0.5, f64::from(place.1) + 0.5) * side;
+            let to = middle - DVec2::new(shared.focus.x, shared.focus.z);
+            let behind = to.dot(DVec2::new(shared.ahead.x, shared.ahead.z)) < -side;
+            out.push((to.length() * if behind { 1.7 } else { 1.0 }, place));
+        }
+    }
+    out.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    out.into_iter().map(|(_, place)| place).collect()
+}
+
 /// Çizim iş parçacığının durumu.
 struct Studio {
     renderer: Renderer,
@@ -463,6 +511,9 @@ struct Studio {
     time: f64,
     ceiling: Option<f64>,
     queue: VecDeque<(Place, Piece)>,
+    far_queue: VecDeque<(Place, Piece)>,
+    /// Görüntünün sise eridiği uzaklık; kaba parçalar gelince ağır ağır açılır.
+    reach: f64,
     tuner: Tuner,
     frame_ms: f32,
     delivered: Instant,
@@ -511,6 +562,8 @@ fn run(inbox: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, size: Size) {
         time: 0.0,
         ceiling: None,
         queue: VecDeque::new(),
+        far_queue: VecDeque::new(),
+        reach: 0.0,
         tuner: tuner.unwrap_or_else(|| Tuner::new(true)),
         frame_ms: 0.0,
         delivered: Instant::now(),
@@ -542,6 +595,7 @@ impl Studio {
         self.renderer.set_detail(detail);
         let mut shared = lock(&self.shared);
         shared.radius = detail.radius;
+        shared.far_radius = detail.far;
         shared.stats.quality = detail.level;
         shared.stats.adapter = self.renderer.adapter.name.clone();
         shared.stats.backend = self.renderer.adapter.backend.to_string();
@@ -563,7 +617,7 @@ impl Studio {
             {
                 let mut shared = lock(&self.shared);
                 // Bu arada bırakıldıysa boşuna yükleme.
-                let Some(slot) = shared.loaded.0.get_mut(&place) else {
+                let Some(slot) = shared.loaded.near.get_mut(&place) else {
                     continue;
                 };
                 *slot = Some(Arc::new(cells));
@@ -574,7 +628,40 @@ impl Studio {
                 break;
             }
         }
+        // Önce yakın çevre: kaba parçalar kalan süreyi alır, ama hiç beklemez de kalmaz.
+        while start.elapsed() < limit || !any {
+            let Some((place, piece)) = self.far_queue.pop_front() else {
+                break;
+            };
+            let mut ready = Distant::new(&piece);
+            let heights = std::mem::replace(&mut ready.heights, crate::scene::Heights::empty());
+            {
+                let mut shared = lock(&self.shared);
+                let Some(slot) = shared.loaded.far.get_mut(&place) else {
+                    continue;
+                };
+                *slot = Some(Arc::new(heights));
+            }
+            self.renderer.put_far(place, ready);
+            any = true;
+        }
         any
+    }
+
+    /// Kaba parçalar geldikçe görüşü ufka doğru açar; sürüyorsa `true`.
+    fn open_up(&mut self, dt: f64) -> bool {
+        let detail = self.tuner.detail();
+        let near = f64::from(detail.radius * SIDE);
+        let far = f64::from(detail.far * FAR_SIDE);
+        let open = self.renderer.far_places().next().is_some();
+        let want = if open { far.max(near) } else { near };
+        let gap = want - self.reach;
+        if self.reach == 0.0 || gap.abs() < 1.0 {
+            self.reach = want;
+            return false;
+        }
+        self.reach += gap * (1.0 - (-2.5 * dt).exp());
+        true
     }
 
     /// Görüşün epey dışında kalanları bırakır.
@@ -586,8 +673,20 @@ impl Studio {
             let (i, j) = (i64::from(p.0 - x), i64::from(p.1 - z));
             i * i + j * j > i64::from(keep) * i64::from(keep)
         };
-        shared.loaded.0.retain(|place, _| !far(*place));
+        shared.loaded.near.retain(|place, _| !far(*place));
         self.queue.retain(|(place, _)| !far(*place));
+        let (x, z) = far_place(shared.focus);
+        let keep = shared.far_radius + 1;
+        let beyond = |p: Place| {
+            let (i, j) = (i64::from(p.0 - x), i64::from(p.1 - z));
+            i * i + j * j > i64::from(keep) * i64::from(keep)
+        };
+        shared.loaded.far.retain(|place, _| !beyond(*place));
+        self.far_queue.retain(|(place, _)| !beyond(*place));
+        let gone: Vec<Place> = self.renderer.far_places().filter(|p| beyond(*p)).collect();
+        for place in gone {
+            self.renderer.drop_far(place);
+        }
         let gone: Vec<Place> = self.renderer.places().filter(|p| far(*p)).collect();
         for place in gone {
             self.renderer.drop(place);
@@ -646,7 +745,8 @@ impl Studio {
             let taken = lock(&self.shared).latest.is_none();
             let calm = self.animate && self.renderer.water_seen;
             let due = calm && drawn_at.elapsed() >= CALM_STEP;
-            let wants = dirty || moving || due || !self.queue.is_empty();
+            let wants =
+                dirty || moving || due || !self.queue.is_empty() || !self.far_queue.is_empty();
             if taken && wants && flying.len() < FLIGHT {
                 let now = Instant::now();
                 // Uzun duraklamadan sonra kamera sıçramasın.
@@ -698,7 +798,8 @@ impl Studio {
         let mut moving = self.mover.step(dt, self.clearance);
         moving |= self.turn_clock(dt) | self.upload();
         moving |= self.renderer.grow(dt as f32);
-        moving |= !self.queue.is_empty();
+        moving |= !self.queue.is_empty() || !self.far_queue.is_empty();
+        moving |= self.open_up(dt);
 
         let safe = {
             let shared = lock(&self.shared);
@@ -727,6 +828,7 @@ impl Studio {
             sky: &sky,
             time: self.time as f32,
             focus,
+            reach: self.reach,
             ceiling: self.ceiling,
             glowing: self.world != World::Overworld,
             size: self.size.pixels(),

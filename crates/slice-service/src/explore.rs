@@ -1,6 +1,14 @@
 //! Arazi üretimi. Araziyi oyunun kendisi üretir: chunk'lar `forceload` ile zorla yüklenir,
 //! bitince bırakılır. Böylece sürüm, tohum ve modlar kesin doğrudur.
 //!
+//! Oyunu asla bekletmemeliyiz: bir adımı 60 saniye sürerse Vanilla kendini kapatır.
+//!
+//! - `forceload add`, chunk hazır değilse onu ana iş parçacığında bekler. Zorlanan chunk'ın iki
+//!   chunk çevresi ise arka planda üretilir. Bu yüzden her adımda, önceki adımın ürettiği *hazır*
+//!   bir chunk zorlanır; bekleten yalnızca en baştaki chunk olur.
+//! - `execute if block` da üretilmekte olan chunk'ı bekler. Bittiği `save-all` sonrası bölge
+//!   dosyasından anlaşılır (bkz. `region`).
+//!
 //! Zorla yüklenenler dünyaya kaydedilir. Bizimkiler geride kalmasın diye önce
 //! `slice-uretim.json` dosyasına yazılır; sunucu ya da servis çökerse sonraki açılışta
 //! temizlenir. Kullanıcının kendi `forceload`'ları sorulup korunur.
@@ -25,17 +33,19 @@ use crate::{
     Result, backup, files, level,
     map::world_folder,
     process::Input,
+    region::{self, Chunk},
     rules::Expect,
     service::{Instance, Service, not_restoring},
 };
 
 const JOURNAL: &str = "slice-uretim.json";
-/// Hücrenin kenarı, chunk. Bir seferde yüklenen en küçük parça.
-const CELL: i32 = 8;
-/// Oyuncu varken hücre bu kenarda parçalara bölünür: 16 chunk.
-const SMALL: i32 = 4;
-/// Kimse yokken aynı anda en çok bu kadar chunk zorla yüklüdür.
-const FAST: usize = 256;
+/// Zorlanan chunk'ın bu kadar chunk çevresi de tamamen üretilir (oyunun bilet düzeyi 31 → 33).
+const REACH: i32 = 2;
+/// Kimse yokken aynı anda en çok bu kadar zorlanmış chunk'ın çevresi üretilir; her biri çoğunlukla
+/// 8 yeni chunk'tır.
+const FAST: usize = 16;
+/// Çevresi bitmiş ama komşusu daha zorlanmadığı için bırakılmayanlar.
+const HELD: usize = 48;
 pub const WIDEST: u32 = 2048;
 const NARROWEST: u32 = 16;
 /// Yeni dünyanın doğuş çevresi.
@@ -44,13 +54,10 @@ const FIRST: u32 = 128;
 const CHUNK_BYTES: u64 = 16 * 1024;
 /// Oyunun izin verdiği en uzak yer.
 const EDGE: i32 = 29_999_000;
-const SAVE_EVERY: Duration = Duration::from_secs(10);
 /// Üretim oyunu yorar, yanıt gecikebilir.
 const PATIENCE: Duration = Duration::from_secs(120);
 /// Bir hücre bu sürede bitmezse vazgeçilir.
 const STUCK: Duration = Duration::from_secs(10 * 60);
-
-type Chunk = (i32, i32);
 
 /// Zorla yüklediğimiz dikdörtgen: iki ucu dahil, chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,26 +70,6 @@ impl Cell {
     fn chunks(self) -> impl Iterator<Item = Chunk> {
         let xs = self.low.0..=self.high.0;
         xs.flat_map(move |x| (self.low.1..=self.high.1).map(move |z| (x, z)))
-    }
-
-    fn size(self) -> usize {
-        let side = |low: i32, high: i32| (high - low + 1) as usize;
-        side(self.low.0, self.high.0) * side(self.low.1, self.high.1)
-    }
-
-    /// En çok `SMALL` kenarlı parçaları.
-    fn quarters(self) -> impl Iterator<Item = Cell> {
-        let xs = (self.low.0..=self.high.0).step_by(SMALL as usize);
-        xs.flat_map(move |x| {
-            let zs = (self.low.1..=self.high.1).step_by(SMALL as usize);
-            zs.map(move |z| Cell {
-                low: (x, z),
-                high: (
-                    (x + SMALL - 1).min(self.high.0),
-                    (z + SMALL - 1).min(self.high.1),
-                ),
-            })
-        })
     }
 
     /// `forceload` komutunun sonuna, blok olarak.
@@ -119,6 +106,8 @@ struct Journal {
 struct Going {
     work: Explore,
     stop: Arc<AtomicBool>,
+    /// Kapandıysa üretim, artık çalışmayan bir oyuna aittir.
+    console: Console,
     /// Üretim bitip temizlenince düşer.
     over: mpsc::Receiver<()>,
 }
@@ -127,6 +116,8 @@ struct Going {
 pub struct Explorer {
     going: Mutex<Option<Going>>,
     journal: Mutex<()>,
+    /// Sunucu fazla yavaşladığı için üretimin durdurulduğu an.
+    tired: Mutex<Option<Instant>>,
     /// Başlatma ve durdurma sırayla olur.
     turn: tokio::sync::Mutex<()>,
 }
@@ -192,41 +183,53 @@ pub fn listed(text: &str) -> Option<BTreeSet<Chunk>> {
     list.split("], [").map(chunk).collect()
 }
 
-/// Ortadan dışa, çembere değen hücreler.
-fn cells(center: [i32; 2], radius: u32) -> Vec<Cell> {
-    let radius = radius as i32;
-    let edge = |block: i32| block.clamp(-EDGE, EDGE).div_euclid(16);
-    let low = (edge(center[0] - radius), edge(center[1] - radius));
-    let high = (edge(center[0] + radius), edge(center[1] + radius));
+/// Zorlanan chunk'ın üretilen çevresi, kendisi dahil.
+fn around((x, z): Chunk) -> impl Iterator<Item = Chunk> {
+    let near = -REACH..=REACH;
+    near.clone()
+        .flat_map(move |dx| near.clone().map(move |dz| (x + dx, z + dz)))
+}
+
+fn near(a: Chunk, b: Chunk) -> bool {
+    (a.0 - b.0).abs() <= REACH && (a.1 - b.1).abs() <= REACH
+}
+
+/// Çemberi kaplayan zorlanacak chunk'lar, ortadan dışa. İlki dışında her birinin iki chunk
+/// yakınında daha içeride bir komşusu vardır: tarak gibi, ortada bir omurga ve ondan çıkan sıralar.
+fn points(center: [i32; 2], radius: u32) -> Vec<Chunk> {
+    let radius = i64::from(radius);
+    let middle = center.map(|block| block.clamp(-EDGE, EDGE).div_euclid(16));
+    let steps = radius as i32 / 32 + 2;
     let mut found = Vec::new();
-    for x in low.0.div_euclid(CELL)..=high.0.div_euclid(CELL) {
-        for z in low.1.div_euclid(CELL)..=high.1.div_euclid(CELL) {
-            let cell = Cell {
-                low: ((x * CELL).max(low.0), (z * CELL).max(low.1)),
-                high: (
-                    (x * CELL + CELL - 1).min(high.0),
-                    (z * CELL + CELL - 1).min(high.1),
-                ),
+    for j in -steps..=steps {
+        for i in -steps..=steps {
+            // Sıralar dört chunk arayla: her biri iki yanındaki ikişer chunk'ı da üretir.
+            if j % 2 != 0 && i != 0 {
+                continue;
+            }
+            let at = (middle[0] + i * REACH, middle[1] + j * REACH);
+            let away = |chunk: i32, block: i32| {
+                let (low, high) = ((chunk - REACH) * 16, (chunk + REACH) * 16 + 15);
+                i64::from((low - block).max(block - high).max(0))
             };
-            let away = |at: i32, from: i32, to: i32| (from * 16 - at).max(at - to * 16 - 15).max(0);
-            let dx = i64::from(away(center[0], cell.low.0, cell.high.0));
-            let dz = i64::from(away(center[1], cell.low.1, cell.high.1));
-            let far = dx * dx + dz * dz;
-            if far <= i64::from(radius).pow(2) {
-                let middle = |low: i32, high: i32| i64::from(low + high) * 8 + 8;
-                let mx = middle(cell.low.0, cell.high.0) - i64::from(center[0]);
-                let mz = middle(cell.low.1, cell.high.1) - i64::from(center[1]);
-                found.push((mx * mx + mz * mz, cell));
+            let (dx, dz) = (away(at.0, center[0]), away(at.1, center[1]));
+            let inside = [at.0, at.1].iter().all(|c| (c * 16).abs() <= EDGE);
+            if inside && dx * dx + dz * dz <= radius * radius {
+                found.push((i64::from(i).pow(2) + i64::from(j).pow(2), at));
             }
         }
     }
     found.sort_by_key(|(far, _)| *far);
-    found.into_iter().map(|(_, cell)| cell).collect()
+    found.into_iter().map(|(_, at)| at).collect()
 }
 
 impl Explorer {
     fn going(&self) -> MutexGuard<'_, Option<Going>> {
         self.going.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tired(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.tired.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn work(&self) -> Option<Explore> {
@@ -285,6 +288,19 @@ impl Explorer {
 
 type Console = mpsc::Sender<Input>;
 
+const EXHAUSTED: &str = "sunucu çok yavaşladı, çökmesin diye durduruldu. \
+                         Bilgisayar boşalınca yeniden deneyin.";
+/// Yavaşlayan sunucu bu kadar dinlenir; yeni istek nedenini söyleyerek reddedilir.
+const RECOVERY: Duration = Duration::from_secs(60);
+
+fn still_tired(since: Duration) -> Option<String> {
+    let left = RECOVERY.checked_sub(since)?.as_secs() + 1;
+    Some(format!(
+        "Az önce sunucu çok yavaşladığı için arazi üretimi durduruldu. \
+         Toparlanması için {left} saniye sonra yeniden deneyin."
+    ))
+}
+
 fn say(
     console: &Console,
     command: String,
@@ -307,32 +323,8 @@ async fn ask(console: &Console, command: String, expect: Expect) -> Result<Optio
     answer.await.map_err(|_| "Sunucu kapandı.")?
 }
 
-/// Verilen chunk'lardan henüz bitmemiş olanlar. Bitmemiş chunk'ta oyun "yüklü değil" der.
-async fn unfinished(console: &Console, world: World, chunks: &[Chunk]) -> Result<Vec<Chunk>> {
-    let mut left = Vec::new();
-    // Konsol kuyruğu dolmasın diye öbek öbek.
-    for part in chunks.chunks(128) {
-        let mut asked = Vec::new();
-        for chunk in part {
-            let (x, z) = (chunk.0 * 16, chunk.1 * 16);
-            let test = format!(
-                "execute in {} if block {x} 64 {z} minecraft:air",
-                game_name(world)
-            );
-            asked.push((*chunk, say(console, test, Expect::Loaded)?));
-        }
-        for (chunk, answer) in asked {
-            let answer = answer.await.map_err(|_| "Sunucu kapandı.")??;
-            if answer.as_deref() != Some("yes") {
-                left.push(chunk);
-            }
-        }
-    }
-    Ok(left)
-}
-
 struct Loading {
-    cell: Cell,
+    at: Chunk,
     left: Vec<Chunk>,
     since: Instant,
 }
@@ -368,6 +360,10 @@ impl Service {
         let radius = radius.max(NARROWEST);
         let instance = self.instance(server)?;
         self.explore_console(&instance)?;
+        let tired = *instance.explorer.tired();
+        if let Some(why) = tired.and_then(|at| still_tired(at.elapsed())) {
+            return Err(why);
+        }
         let _turn = instance.explorer.turn.lock().await;
         self.halt(&instance).await;
         instance.explorer.forget_first(instance.folder())?;
@@ -383,10 +379,10 @@ impl Service {
         radius: u32,
     ) -> Result<()> {
         let console = self.explore_console(instance)?;
-        let cells = cells(center, radius);
-        let chunks: usize = cells.iter().map(|c| c.chunks().count()).sum();
+        let points = points(center, radius);
+        let chunks: HashSet<Chunk> = points.iter().copied().flat_map(around).collect();
         let free = self.config().free_space;
-        backup::check_space(free(self.home()), chunks as u64 * CHUNK_BYTES)?;
+        backup::check_space(free(self.home()), chunks.len() as u64 * CHUNK_BYTES)?;
         // Dünya kapalıysa (Nether kapatılabilir) burada anlaşılır.
         let list = ask(&console, command(world, "forceload query"), Expect::Forced).await?;
         let keep = (list.as_deref().and_then(listed)).ok_or("Sunucuda bu dünya açık değil.")?;
@@ -401,6 +397,7 @@ impl Service {
         *instance.explorer.going() = Some(Going {
             work,
             stop: stop.clone(),
+            console: console.clone(),
             over,
         });
         publish(instance, Some(work));
@@ -414,7 +411,10 @@ impl Service {
                 work,
                 keep,
             };
-            if let Err(e) = run.go(cells).await {
+            if let Err(e) = run.go(points).await {
+                if e == EXHAUSTED {
+                    *instance.explorer.tired() = Some(Instant::now());
+                }
                 instance.say(LineKind::Warn, format!("Arazi üretimi durdu: {e}"));
             }
             *instance.explorer.going() = None;
@@ -462,23 +462,60 @@ impl Service {
     pub(crate) async fn settle_world(&self, instance: Arc<Instance>) {
         let folder = instance.folder().to_owned();
         self.learn_seed(&instance).await;
+        let _turn = instance.explorer.turn.lock().await;
+        // Kullanıcı bizden önce başlattıysa kayıttakiler eskiden kalma değil, onunkilerdir.
+        let going = (instance.explorer.going().as_ref()).map(|going| going.console.is_closed());
+        match going {
+            Some(false) => return,
+            Some(true) => self.halt(&instance).await,
+            None => {}
+        }
         let journal = instance
             .explorer
             .journal(&folder, |journal| journal.clone());
         let Ok(journal) = journal else { return };
-        let _turn = instance.explorer.turn.lock().await;
-        if !journal.forced.is_empty() {
+        let crashed = !journal.forced.is_empty();
+        if crashed {
             let Ok(console) = self.explore_console(&instance) else {
                 return;
             };
-            for command in journal.forced.iter().flat_map(removals) {
-                if ask(&console, command, Expect::Forced).await.is_err() {
-                    return; // Kayıt durur, sonraki açılışta yeniden denenir.
+            // Bırakıldığı oyunun yanıtıyla kesinleşmeyen dünyanın kaydı durur, sonraki açılışta
+            // yeniden denenir. Örneğin Nether o sırada kapatılmış olabilir.
+            for forced in &journal.forced {
+                let mut gone = true;
+                for command in removals(forced) {
+                    match ask(&console, command, Expect::Forced).await {
+                        Ok(answer) => gone &= answer.is_some(),
+                        Err(_) => return,
+                    }
+                }
+                let forget = |journal: &mut Journal| {
+                    journal.forced.retain(|f| f.world != forced.world);
+                };
+                if gone && instance.explorer.journal(&folder, forget).is_err() {
+                    return;
                 }
             }
-            instance.explorer.after_stop(&folder);
+        }
+        // Belki de üretim çökertti: her açılışta yeniden denemek sunucuyu açılmaz kılardı.
+        if crashed && journal.first {
+            let _ = instance.explorer.forget_first(&folder);
+            instance.say(
+                LineKind::Warn,
+                "Arazi üretilirken sunucu beklenmedik biçimde kapanmış. Üretim sürdürülmedi, \
+                 haritadan yeniden başlatabilirsiniz."
+                    .into(),
+            );
+        }
+        // Bu özellikten önce kurulmuş dünyaya bir kez bakılır, yeni dünyada zaten üretilir.
+        let seen = instance.see_surroundings();
+        if crashed {
+            return;
         }
         if !journal.first {
+            if !seen {
+                self.fill_surroundings(&instance).await;
+            }
             return;
         }
         // Doğuş noktası dosyaya ancak kayıtla geçer.
@@ -492,11 +529,37 @@ impl Service {
             );
             return;
         };
+        self.first_explore(&instance, spawn).await;
+    }
+
+    async fn first_explore(&self, instance: &Arc<Instance>, spawn: [i32; 2]) {
         if let Err(e) = self
-            .begin_explore(&instance, World::Overworld, spawn, FIRST)
+            .begin_explore(instance, World::Overworld, spawn, FIRST)
             .await
         {
             eprintln!("{}: doğuş çevresi üretilemedi: {e}", instance.id.0);
+        }
+    }
+
+    /// Doğuş çevresinin yarısından azı üretilmişse gerisini de ürettirir.
+    async fn fill_surroundings(&self, instance: &Arc<Instance>) {
+        let world = world_folder(instance.folder());
+        let look = move || {
+            let world = world?;
+            let spawn = level::spawn(&world)?;
+            let chunks: HashSet<Chunk> =
+                (points(spawn, FIRST).into_iter().flat_map(around)).collect();
+            let chunks: Vec<Chunk> = chunks.into_iter().collect();
+            let done = region::finished(&world, World::Overworld, &chunks).len();
+            (done * 2 < chunks.len()).then_some(spawn)
+        };
+        let spawn = tokio::task::spawn_blocking(look).await.ok().flatten();
+        if let Some(spawn) = spawn {
+            // Yarıda kalırsa yeni dünyanınki gibi sonraki açılışta sürer.
+            let mark = |journal: &mut Journal| journal.first = true;
+            if instance.explorer.journal(instance.folder(), mark).is_ok() {
+                self.first_explore(instance, spawn).await;
+            }
         }
     }
 }
@@ -508,29 +571,41 @@ fn publish(instance: &Instance, work: Option<Explore>) {
     });
 }
 
-/// Oyunu ne kadar yoracağımız.
-#[derive(Default)]
+/// Oyunu ne kadar yoracağımız. İki ölçüye bakar: `forceload` ve `save-all` yanıtının gecikmesi
+/// (oyunun en uzun adımı) ve oyuncu varken adımların olağan süresi.
 struct Pace {
-    /// Oyuncu varken aynı anda yüklenecek küçük parça sayısı; oyun rahatsa artar.
-    share: usize,
+    /// Aynı anda çevresi üretilen zorlanmış chunk sayısı; oyun rahatsa artar.
+    width: usize,
 }
 
 impl Pace {
-    /// En çok kaç chunk yüklü olsun, sonra ne kadar beklensin. `tick`: oyuncu varken oyunun bir
-    /// adımının süresi; sağlıklı oyunda 50 ms'dir.
-    fn next(&mut self, tick: Option<Duration>) -> (usize, Duration) {
-        let Some(tick) = tick else {
-            self.share = 0;
-            return (FAST, Duration::from_millis(50));
+    /// Genişlik ve bir sonraki tura kadar bekleme. `tick`: yalnızca oyuncu varken; sağlıklı oyunda
+    /// 50 ms'dir. Oyun bekçisinin 60 saniyesine yaklaşmadan `Err`.
+    fn next(&mut self, tick: Option<Duration>, lag: Duration) -> Result<(usize, Duration)> {
+        if lag > Duration::from_secs(20) {
+            return Err(EXHAUSTED.into());
+        }
+        let (most, rest) = match tick.map(|tick| tick.as_millis()) {
+            None => (FAST, 1),
+            Some(..58) => (4, 5),
+            Some(..100) => (1, 10),
+            Some(_) => (1, 15),
         };
-        let (share, rest) = match tick.as_millis() {
-            100.. => (1, 5000),
-            58.. => (1, 1000),
-            _ => ((self.share + 1).min(4), 250),
+        let wider = if tick.is_some() { 1 } else { 4 };
+        self.width = if lag > Duration::from_secs(5) {
+            1
+        } else if lag > Duration::from_secs(1) {
+            self.width / 2
+        } else {
+            self.width + wider
+        }
+        .clamp(1, most);
+        let calm = if lag > Duration::from_secs(1) {
+            lag * 2
+        } else {
+            Duration::ZERO
         };
-        self.share = share;
-        let small = (SMALL * SMALL) as usize;
-        (share * small, Duration::from_millis(rest))
+        Ok((self.width, calm.max(Duration::from_secs(rest))))
     }
 }
 
@@ -545,7 +620,7 @@ struct Run {
 
 impl Run {
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.stop.load(Ordering::SeqCst) || self.console.is_closed()
     }
 
     fn record(&self, change: impl FnOnce(&mut Vec<Cell>)) -> Result<()> {
@@ -570,18 +645,17 @@ impl Run {
         })
     }
 
-    async fn add(&self, cell: Cell) -> Result<Loading> {
+    /// Yanıtın gelmesi, oyunun chunk'ı beklemesini de içerir.
+    async fn add(&self, at: Chunk) -> Result<Duration> {
+        let cell = Cell { low: at, high: at };
         // Önce kayıt: tam bu anda çökülürse de temizlenebilsin.
         self.record(|cells| cells.push(cell))?;
         let add = command(self.work.world, &format!("forceload add {}", cell.blocks()));
+        let start = Instant::now();
         ask(&self.console, add, Expect::Forced)
             .await?
             .ok_or("Sunucu araziyi yüklemeyi kabul etmedi.")?;
-        Ok(Loading {
-            cell,
-            left: cell.chunks().collect(),
-            since: Instant::now(),
-        })
+        Ok(start.elapsed())
     }
 
     async fn remove(&self, cell: Cell) -> Result<()> {
@@ -591,12 +665,17 @@ impl Run {
             keep: self.keep.clone(),
         };
         for command in removals(&ours) {
-            ask(&self.console, command, Expect::Forced).await?;
+            // Reddedildiyse kayıt durur, sonraki açılışta yeniden denenir.
+            ask(&self.console, command, Expect::Forced)
+                .await?
+                .ok_or("Sunucu araziyi bırakmayı kabul etmedi.")?;
         }
         self.record(|cells| cells.retain(|c| *c != cell))
     }
 
-    async fn save(&self) {
+    /// Ne kadar sürdüğü. Üretilenler böylece bölge dosyasına geçer, harita da dolar.
+    async fn save(&self) -> Duration {
+        let start = Instant::now();
         let (reply, saved) = oneshot::channel();
         if self
             .console
@@ -605,22 +684,40 @@ impl Run {
         {
             let _ = tokio::time::timeout(PATIENCE, saved).await;
         }
+        start.elapsed()
     }
 
     /// Oyunun bir adımı ne kadar sürüyor? Konsol her adımda bir okunur, art arda sorulan
     /// sorular bu yüzden adım sayar. Oyunun söylediği TPS dakikalık ortalamadır, geç kalır.
     async fn tick(&self) -> Result<Duration> {
         const ASKED: u32 = 10;
-        let spot = [(self.work.center[0].div_euclid(16), 0)];
         let start = Instant::now();
         for _ in 0..ASKED {
-            unfinished(&self.console, self.work.world, &spot).await?;
+            // Dünyaya dokunmayan, her sürümde olan bir soru.
+            ask(&self.console, "seed".into(), Expect::Seed).await?;
         }
         Ok(start.elapsed() / ASKED)
     }
 
-    async fn go(mut self, cells: Vec<Cell>) -> Result<()> {
-        let result = self.generate(&cells).await;
+    async fn on_disk(&self, chunks: Vec<Chunk>) -> HashSet<Chunk> {
+        let world = world_folder(self.instance.folder());
+        let kind = self.work.world;
+        let look = move || Some(region::finished(&world?, kind, &chunks));
+        let found = tokio::task::spawn_blocking(look).await;
+        found.ok().flatten().unwrap_or_default()
+    }
+
+    /// Durdurulunca erken döner.
+    async fn wait(&self, time: Duration) {
+        let end = Instant::now() + time;
+        while !self.stopped() && Instant::now() < end {
+            let left = end.saturating_duration_since(Instant::now());
+            tokio::time::sleep(left.min(Duration::from_millis(100))).await;
+        }
+    }
+
+    async fn go(mut self, points: Vec<Chunk>) -> Result<()> {
+        let result = self.generate(points).await;
         // Yarıda kalanlar da bırakılır. Sunucu kapandıysa kayıt sonraki açılışı bekler.
         let left = self
             .instance
@@ -629,11 +726,8 @@ impl Run {
                 let ours = journal.forced.iter().filter(|f| f.world == self.work.world);
                 ours.flat_map(|f| f.cells.clone()).collect::<Vec<_>>()
             })?;
-        for cell in left {
-            if self.remove(cell).await.is_err() {
-                break;
-            }
-        }
+        // Bırakmak beklemez, birlikte yollanabilir. Kapanıyorsa kayıt durur.
+        let _ = try_join_all(left.into_iter().map(|cell| self.remove(cell))).await;
         let open = matches!(self.instance.lock().state, State::Running { .. });
         if open {
             self.service.save_world(&self.instance, true).await;
@@ -648,81 +742,101 @@ impl Run {
         }
     }
 
-    async fn generate(&mut self, cells: &[Cell]) -> Result<()> {
-        let mut waiting: VecDeque<Cell> = cells.iter().copied().collect();
-        let all: usize = cells.iter().map(|cell| cell.size()).sum();
+    async fn generate(&mut self, mut waiting: Vec<Chunk>) -> Result<()> {
+        let all = waiting.len().max(1);
         let mut loading: Vec<Loading> = Vec::new();
-        let mut finished = 0;
-        let mut saved = Instant::now();
-        let mut pace = Pace::default();
+        let mut held: VecDeque<Chunk> = VecDeque::new();
+        let mut ready: HashSet<Chunk> = HashSet::new();
+        let mut pace = Pace { width: 0 };
+        let mut lag = Duration::ZERO;
         while !self.stopped() {
-            // Kimse yokken oyunun yavaşlaması kimseyi rahatsız etmez, hiç beklenmez.
             let crowded = !self.instance.lock().players.is_empty();
             let tick = if crowded {
                 Some(self.tick().await?)
             } else {
                 None
             };
-            let (most, rest) = pace.next(tick);
-            let mut adding = Vec::new();
-            let mut loaded: usize = loading.iter().map(|part| part.cell.size()).sum();
-            while let Some(cell) = waiting.pop_front() {
-                if crowded && cell.size() > (SMALL * SMALL) as usize {
-                    cell.quarters().for_each(|part| waiting.push_front(part));
+            let (width, rest) = pace.next(tick, lag)?;
+            lag = Duration::ZERO;
+            // Hâlâ yüklü ve bitmiş olanlar: bunlardan birini zorlamak oyunu bekletmez.
+            let warm: HashSet<Chunk> = (held.iter().copied())
+                .chain(loading.iter().map(|part| part.at))
+                .flat_map(around)
+                .filter(|chunk| ready.contains(chunk))
+                .collect();
+            while loading.len() < width && !self.stopped() {
+                let next = waiting.iter().position(|at| warm.contains(at));
+                // Yüklü değilse oyun bekler: üretilmişse diskten okur, en baştaki ise üretilir.
+                // Arkada iş yokken tek başına yapılır ki sıra beklemesin.
+                let next = next.or_else(|| {
+                    let known = waiting.iter().position(|at| ready.contains(at));
+                    loading.is_empty().then_some(known.unwrap_or(0))
+                });
+                let Some(next) = next.filter(|next| *next < waiting.len()) else {
+                    break;
+                };
+                let at = waiting.remove(next);
+                let left: Vec<Chunk> = around(at).filter(|c| !ready.contains(c)).collect();
+                let old = self.on_disk(left.clone()).await;
+                let left: Vec<Chunk> = left.into_iter().filter(|c| !old.contains(c)).collect();
+                ready.extend(old);
+                if left.is_empty() {
                     continue;
                 }
-                if loaded > 0 && loaded + cell.size() > most {
-                    waiting.push_front(cell);
+                // Tek tek: yanıt gelmeden ikincisi yazılmaz.
+                let took = self.add(at).await?;
+                loading.push(Loading {
+                    at,
+                    left,
+                    since: Instant::now(),
+                });
+                lag = lag.max(took);
+                if took > Duration::from_secs(1) {
                     break;
                 }
-                loaded += cell.size();
-                adding.push(cell);
             }
-            // Birlikte sorulanlar oyunun tek adımında yanıtlanır.
-            loading.extend(try_join_all(adding.into_iter().map(|cell| self.add(cell))).await?);
-            if loading.is_empty() {
+            // Komşularının hepsi zorlanmış olanlar artık gereksiz.
+            let mut over: Vec<Chunk> = Vec::new();
+            held.retain(|at| {
+                let needed = waiting.iter().any(|next| near(*at, *next));
+                if !needed {
+                    over.push(*at);
+                }
+                needed
+            });
+            let extra = held.len().saturating_sub(HELD);
+            over.extend(held.drain(..extra));
+            let over = over.into_iter().map(|at| Cell { low: at, high: at });
+            try_join_all(over.map(|cell| self.remove(cell))).await?;
+            if loading.is_empty() && waiting.is_empty() {
                 break;
             }
-            tokio::time::sleep(rest).await;
-            // Birkaçı bitmediyse hücrenin hepsini sormaya gerek yok.
-            let few = |part: &Loading| {
-                let step = (part.left.len() / 4).max(1);
-                part.left.iter().copied().step_by(step).collect::<Vec<_>>()
-            };
-            let some: Vec<Chunk> = loading.iter().flat_map(few).collect();
-            let left = unfinished(&self.console, self.work.world, &some).await?;
-            let ready = |part: &Loading| !part.left.iter().any(|chunk| left.contains(chunk));
-            let rest: Vec<Chunk> = (loading.iter().filter(|part| ready(part)))
-                .flat_map(|part| part.left.iter().copied())
-                .collect();
-            let left: HashSet<Chunk> = unfinished(&self.console, self.work.world, &rest)
-                .await?
-                .into_iter()
-                .chain(left)
-                .collect();
-            let asked: HashSet<Chunk> = rest.into_iter().collect();
-            for part in &mut loading {
-                part.left.retain(|c| !asked.contains(c) || left.contains(c));
+            if !loading.is_empty() {
+                self.wait(rest).await;
+                if self.stopped() {
+                    break;
+                }
+                lag = lag.max(self.save().await);
+                let left = loading.iter().flat_map(|part| part.left.iter().copied());
+                ready.extend(self.on_disk(left.collect()).await);
+                for part in &mut loading {
+                    part.left.retain(|chunk| !ready.contains(chunk));
+                }
+                let (over, still): (Vec<_>, Vec<_>) =
+                    loading.into_iter().partition(|part| part.left.is_empty());
+                loading = still;
+                held.extend(over.iter().map(|part| part.at));
+                if loading.iter().any(|part| part.since.elapsed() > STUCK) {
+                    return Err("oyun araziyi üretmiyor ya da kaydetmiyor.".into());
+                }
             }
-            let (over, still): (Vec<_>, Vec<_>) =
-                loading.into_iter().partition(|part| part.left.is_empty());
-            loading = still;
-            try_join_all(over.iter().map(|part| self.remove(part.cell))).await?;
-            finished += over.iter().map(|part| part.cell.size()).sum::<usize>();
-            if loading.iter().any(|part| part.since.elapsed() > STUCK) {
-                return Err("Oyun araziyi üretmiyor.".into());
-            }
-            let done = finished as f32 / all.max(1) as f32;
+            let done = 1.0 - (waiting.len() + loading.len()) as f32 / all as f32;
             if done - self.work.done >= 0.005 {
                 self.work.done = done;
                 if let Some(going) = &mut *self.instance.explorer.going() {
                     going.work = self.work;
                 }
                 publish(&self.instance, Some(self.work));
-            }
-            if saved.elapsed() > SAVE_EVERY {
-                self.save().await;
-                saved = Instant::now();
             }
         }
         // Yedek için durdurulan ilk üretim bir sonraki açılışta sürer.
@@ -740,53 +854,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cells_go_outwards_and_cover_the_circle() {
-        let all = cells([-100, 37], 128);
-        let first = all[0];
-        assert!(first.low.0 * 16 <= -100 + 64 && first.high.0 * 16 >= -100 - 64);
-        let chunks: BTreeSet<Chunk> = all.iter().flat_map(|c| c.chunks()).collect();
-        let count: usize = all.iter().map(|c| c.chunks().count()).sum();
-        assert_eq!(chunks.len(), count, "hücreler çakışmaz");
-        assert!(all.iter().all(|c| c.chunks().count() <= 64));
-        for x in (-100i32 - 128..=-100 + 128).step_by(16) {
-            for z in (37i32 - 128..=37 + 128).step_by(16) {
+    fn points_go_outwards_and_cover_the_circle() {
+        let all = points([-100, 37], 128);
+        assert_eq!(all[0], (-7, 2), "ortadaki chunk");
+        for (i, at) in all.iter().enumerate().skip(1) {
+            let before = &all[..i];
+            assert!(before.iter().any(|b| near(*b, *at)), "{at:?} kopuk");
+        }
+        let chunks: BTreeSet<Chunk> = all.iter().copied().flat_map(around).collect();
+        for x in (-100i32 - 128..=-100 + 128).step_by(4) {
+            for z in (37i32 - 128..=37 + 128).step_by(4) {
                 if (x + 100).pow(2) + (z - 37).pow(2) <= 128 * 128 {
-                    assert!(
-                        chunks.contains(&(x.div_euclid(16), z.div_euclid(16))),
-                        "{x} {z}"
-                    );
+                    let chunk = (x.div_euclid(16), z.div_euclid(16));
+                    assert!(chunks.contains(&chunk), "{x} {z}");
                 }
             }
         }
-        assert!(cells([0, 0], WIDEST).len() < 1200);
-        assert!(!cells([EDGE, EDGE], 64).is_empty());
+        assert!(points([0, 0], WIDEST).len() < 8000);
+        assert!(!points([EDGE, EDGE], 64).is_empty());
+        assert!(!points([0, 0], NARROWEST).is_empty());
     }
 
     #[test]
-    fn players_make_it_gentle() {
-        let ms = Duration::from_millis;
-        let mut pace = Pace::default();
-        assert_eq!(pace.next(None).0, FAST);
-        let sizes = [50, 51, 50, 50, 50].map(|t| pace.next(Some(ms(t))).0);
-        assert_eq!(sizes, [16, 32, 48, 64, 64]);
-        assert_eq!(pace.next(Some(ms(70))), (16, ms(1000)));
-        assert_eq!(pace.next(Some(ms(160))), (16, ms(5000)));
-        assert_eq!(pace.next(Some(ms(50))).0, 32);
-        assert_eq!(pace.next(None).0, FAST);
+    fn a_struggling_server_is_left_alone() {
+        let (ms, secs) = (Duration::from_millis, Duration::from_secs);
+        let mut pace = Pace { width: 0 };
+        let widths = [0; 6].map(|_| pace.next(None, ms(60)).unwrap().0);
+        assert_eq!(widths, [4, 8, 12, 16, 16, 16]);
+        assert_eq!(pace.next(None, secs(2)), Ok((8, secs(4))));
+        assert_eq!(pace.next(None, secs(6)), Ok((1, secs(12))));
+        assert!(pace.next(None, secs(21)).is_err());
+        assert_eq!(pace.next(None, ms(60)), Ok((5, secs(1))));
+        // Oyuncu varken.
+        let mut pace = Pace { width: 0 };
+        let widths = [50; 6].map(|t| pace.next(Some(ms(t)), ms(60)).unwrap().0);
+        assert_eq!(widths, [1, 2, 3, 4, 4, 4]);
+        assert_eq!(pace.next(Some(ms(70)), ms(60)), Ok((1, secs(10))));
+        assert_eq!(pace.next(Some(ms(160)), ms(60)), Ok((1, secs(15))));
+        assert!(pace.next(Some(ms(50)), secs(21)).is_err());
+    }
 
-        let cell = Cell {
-            low: (-8, 0),
-            high: (-1, 5),
-        };
-        let parts: Vec<Cell> = cell.quarters().collect();
-        assert_eq!(parts.len(), 4);
-        assert!(parts.iter().all(|part| part.size() <= 16));
-        let chunks: BTreeSet<Chunk> = parts.iter().flat_map(|c| c.chunks()).collect();
-        assert_eq!(chunks, cell.chunks().collect());
-        assert_eq!(
-            parts.iter().map(|part| part.size()).sum::<usize>(),
-            cell.size()
-        );
+    #[test]
+    fn a_tired_server_says_why_and_recovers() {
+        let secs = Duration::from_secs;
+        assert!(still_tired(secs(0)).unwrap().contains("yavaşladığı"));
+        assert!(still_tired(secs(50)).unwrap().contains(" 11 saniye"));
+        assert_eq!(still_tired(secs(61)), None);
+        let mut pace = Pace { width: 0 };
+        assert_eq!(pace.next(None, secs(21)), Err(EXHAUSTED.into()));
     }
 
     #[test]

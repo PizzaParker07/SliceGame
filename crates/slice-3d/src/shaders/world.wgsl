@@ -11,7 +11,7 @@ struct SolidOut {
     @location(2) tint: vec3<f32>,
     @location(3) @interpolate(perspective, centroid) light: vec3<f32>, // gök, meşale, köşe
     @location(4) @interpolate(flat, either) face: u32,
-    @location(5) fade: f32,
+    @location(5) @interpolate(flat, either) fade: f32,
     @location(6) @interpolate(flat, either) kind: u32,
 };
 
@@ -58,7 +58,7 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
     v.light = clamp(v.light, vec3(0.0), vec3(1.0));
     let size = vec2<f32>(textureDimensions(atlas));
     let texel = textureSampleBias(atlas, atlas_sampler, v.uv / size, -0.6);
-    if texel.a < 0.5 || v.at.y > g.offset.w {
+    if texel.a < 0.5 || v.at.y > g.offset.w || dissolved(v.fade, v.clip.xy) {
         discard;
     }
     let albedo = texel.rgb * v.tint;
@@ -97,7 +97,7 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // Arka yüz görünüyorsa bakış bir bloğun içinden geçmiştir: orada kesit düzlemi vardır.
         return vec4(cut_color(normalize(v.at - g.eye.xyz)), 1.0);
     }
-    return vec4(hazed(color, v.at, 1.0 - v.fade), 1.0);
+    return vec4(hazed(color, v.at, 1.0 - shown(v.fade)), 1.0);
 }
 
 struct SkyOut {

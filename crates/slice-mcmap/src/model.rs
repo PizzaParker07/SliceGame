@@ -92,6 +92,8 @@ pub struct Model {
     pub quads: Vec<Quad>,
     /// Komşunun yüzünü bütünüyle kapatan yanlar.
     pub covers: [bool; 6],
+    /// Yaprak: komşu yüzü örter ama ışık ve bakış arasından geçer.
+    pub airy: bool,
     /// Yarı saydam: `Piece::clear` listesine gider.
     pub clear: bool,
     /// Sıfırdan farklıysa aynı kümedeki komşuya bakan yüz çizilmez (cam, yaprak, buz).
@@ -112,6 +114,7 @@ impl Model {
             cube: None,
             quads: Vec::new(),
             covers: [false; 6],
+            airy: false,
             clear: false,
             group: 0,
             glows: false,
@@ -131,7 +134,7 @@ impl Model {
 
     /// Işığı ve bakışı kesen tam blok mu?
     pub fn blocks_view(&self) -> bool {
-        self.covers == [true; 6]
+        self.covers == [true; 6] && !self.airy
     }
 }
 

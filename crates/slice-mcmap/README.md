@@ -58,7 +58,12 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 - Dokular yokken `Atlas::plain()` kullanılır: gri desenler; asıl renk köşenin `tint` alanındadır.
 - Her doku atlasta 4×4 kez yinelenir. Aynı yüzler en çok 4×4 blokluk dörtgenlerde birleşir ve
   dokusu gerilmez; çizen tarafın bir şey yapması gerekmez.
-- Gökten ya da dünyanın açık kenarından 15 adımdan uzak boşlukların yüzleri örülmez.
+- Gökten ya da dünyanın açık kenarından 12 adımdan uzak boşluklar örülmez; görünen boşluğun ucu
+  karanlık bir kapakla kapanır. Zeminin içinden gök görünmemeli: `parca ... --denetle` bunu ışınlarla arar.
+- Bütünüyle ışıksız yüz yoktur (en az 1 gök ışığı): çizen taraf öylelerini uzaktan atlayabilir.
+- Yapraklar bir bütün sayılır: iç yüzleri örülmez, blok başına tek ışık ve gölge tonu vardır, beş
+  yanı dolu iğne delikleri kapanır. Loş mağara duvarlarında da köşe ayrıntısı yoktur.
+- Çapraz bitki tek yüzdür; çizen taraf iki yandan da göstermelidir.
 - Komşu chunk yoksa kenar, kesilmiş pasta gibi yan yüzlerle kapanır. Dünyanın altı kapanmaz.
 - Işık chunk'tan okunur. Gök ışığı kaydı yoksa (Nether, End) açık yer 15, içerisi uzaklığa göre
   azalır; Nether'ın karanlığını çizen taraf ayarlar.
@@ -113,12 +118,12 @@ Atlas özgünse 2B harita da dokuludur:
 ## Komut satırı örnekleri
 
 ```sh
-cargo run --release -p slice-mcmap --example sentetik -- /tmp/dunya          # deneme dünyası yazar
+cargo run --release -p slice-mcmap --example sentetik -- /tmp/dunya [orman]  # deneme dünyası yazar
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # büyük PNG
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
-cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3]  # 3B parçaların basit görüntüsü
+cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3] [--denetle]  # 3B parçaların basit görüntüsü
 ```
 
 ## Okunan biçimler

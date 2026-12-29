@@ -26,6 +26,8 @@ pub struct Detail {
     pub bloom: bool,
     /// Görüş yarıçapı, parça.
     pub radius: i32,
+    /// Kaba parçalarla uzak görüş yarıçapı, 128 blokluk parça.
+    pub far: i32,
 }
 
 pub(crate) const LEVELS: [Detail; 5] = [
@@ -40,6 +42,7 @@ pub(crate) const LEVELS: [Detail; 5] = [
         steps: 0,
         bloom: false,
         radius: 6,
+        far: 3,
     },
     Detail {
         level: Quality::Low,
@@ -51,6 +54,7 @@ pub(crate) const LEVELS: [Detail; 5] = [
         steps: 0,
         bloom: false,
         radius: 8,
+        far: 5,
     },
     Detail {
         level: Quality::Medium,
@@ -62,6 +66,7 @@ pub(crate) const LEVELS: [Detail; 5] = [
         steps: 14,
         bloom: true,
         radius: 10,
+        far: 7,
     },
     Detail {
         level: Quality::High,
@@ -73,6 +78,7 @@ pub(crate) const LEVELS: [Detail; 5] = [
         steps: 24,
         bloom: true,
         radius: 12,
+        far: 8,
     },
     Detail {
         level: Quality::Ultra,
@@ -84,6 +90,7 @@ pub(crate) const LEVELS: [Detail; 5] = [
         steps: 40,
         bloom: true,
         radius: 16,
+        far: 10,
     },
 ];
 

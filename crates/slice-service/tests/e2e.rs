@@ -3357,24 +3357,81 @@ async fn exploring_is_gentle_while_someone_plays() {
         server: id.clone(),
         world: World::Overworld,
         center: [0, 0],
-        radius: 64,
+        radius: 16,
     })
     .await;
     let seen = c.explored().await;
     assert!(seen.windows(2).all(|w| w[0].done <= w[1].done));
     assert_eq!(seen.last().unwrap().done, 1.0);
     assert_eq!(forced(&folder), [""; 0]);
+    one_at_a_time(&folder);
+}
+
+/// Her `forceload add` tek chunk'tır ve yanıtı gelmeden ikincisi yazılmaz.
+fn one_at_a_time(folder: &Path) {
     let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
-    let mut parts = 0;
+    let mut count = 0;
     for line in log.lines().filter(|l| l.contains("forceload add")) {
         let at: Vec<i32> = line.split(' ').filter_map(|w| w.parse().ok()).collect();
-        assert!(
-            at[2] - at[0] < 64 && at[3] - at[1] < 64,
-            "en çok 4×4 chunk: {line}"
-        );
-        parts += 1;
+        assert_eq!((at[2] - at[0], at[3] - at[1]), (15, 15), "{line}");
+        count += 1;
     }
-    assert!(parts > 4);
+    assert!(count > 4);
+    assert!(!log.contains(" if block "));
+}
+
+/// Yavaş makine: chunk başına 400 ms, bekçi 3 sn'de kapatır. Bekleten yalnızca ilk chunk olmalı.
+#[tokio::test]
+async fn exploring_never_holds_the_game_up() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("yavas.txt"), "400 3000").unwrap();
+    start(c, &id).await;
+    c.done(Ask::Explore {
+        server: id.clone(),
+        world: World::Overworld,
+        center: [0, 0],
+        radius: 48,
+    })
+    .await;
+    let seen = c.explored().await;
+    assert_eq!(seen.last().unwrap().done, 1.0);
+    let longest = fs::read_to_string(folder.join("en-uzun-adim.txt")).unwrap();
+    let longest: u64 = longest.parse().unwrap();
+    assert!((400..800).contains(&longest), "{longest} ms");
+    one_at_a_time(&folder);
+    assert_eq!(forced(&folder), [""; 0]);
+}
+
+/// Üretim sürerken çöken sunucu, açılınca üretime kendiliğinden dönmez.
+#[tokio::test]
+async fn a_crash_while_exploring_is_not_repeated() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed_new(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("yavas.txt"), "3000 1000").unwrap();
+    start(c, &id).await;
+    c.states(|s| matches!(s, State::Crashed { .. })).await;
+    fs::remove_file(folder.join("yavas.txt")).unwrap();
+    let count = || {
+        let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+        log.matches("forceload add").count()
+    };
+    assert_eq!(count(), 1);
+    c.events.clear();
+    start(c, &id).await;
+    c.event(|e| match e {
+        Event::Line { line, .. } => line.text.contains("sürdürülmedi").then_some(()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(count(), 1);
+    assert_eq!(forced(&folder), [""; 0]);
+    assert!(!folder.join("slice-uretim.json").exists());
 }
 
 #[tokio::test]
@@ -3460,8 +3517,11 @@ async fn the_map_wears_the_textures() {
         world: World::Overworld,
     };
     c.ask(ask).await.unwrap();
-    c.event(|e| matches!(e, Event::Tiles { .. }).then_some(()))
-        .await;
+    c.event(|e| {
+        let ready = Textures::Ready;
+        matches!(e, Event::Textures { textures, .. } if *textures == ready).then_some(())
+    })
+    .await;
     for (path, before) in paths.iter().zip(&before) {
         assert_ne!(get(path).await, *before, "{path}");
     }
@@ -3630,4 +3690,81 @@ async fn the_first_versions_are_asked_in_their_own_words() {
     let refused = slice_service::replace::lock(&home.0, Some(false)).await;
     let open = slice_service::replace::Refusal::Open(vec!["Açık".into()]);
     assert_eq!(refused.unwrap_err(), open);
+}
+
+/// Üretim özelliğinden önce kurulmuş, haritası boş görünen sunucu.
+#[tokio::test]
+async fn an_older_world_gets_its_surroundings_once() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed_new(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let mut land = synth::Synth::new();
+    land.set(-160, 64, 48, "stone");
+    let region = folder.join("world/dimensions/minecraft/overworld/region");
+    land.write(&region, synth::Format::New);
+    // Doğuş noktası (-160, 48); oyunun kendi dosyası gibi.
+    let mut nbt = vec![10, 0, 0, 10, 0, 4];
+    nbt.extend(b"Data");
+    for (name, value) in [("SpawnX", -160i32), ("SpawnZ", 48)] {
+        nbt.extend([3, 0, 6]);
+        nbt.extend(name.as_bytes());
+        nbt.extend(value.to_be_bytes());
+    }
+    nbt.extend([0, 0]);
+    let file = fs::File::create(folder.join("world/level.dat")).unwrap();
+    let mut out = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    out.write_all(&nbt).unwrap();
+    out.finish().unwrap();
+    start(c, &id).await;
+    let seen = c.explored().await;
+    assert_eq!((seen[0].center, seen[0].radius), ([-160, 48], 128));
+
+    c.stop(&id).await;
+    fs::remove_dir_all(&region).unwrap();
+    c.events.clear();
+    start(c, &id).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    let last = log.rfind("stop\n").unwrap();
+    assert!(!log[last..].contains("forceload add"), "bir kez bakılır");
+}
+
+/// Oyun bırakmayı onaylamadıysa kayıt silinmez, sonraki açılışta yeniden denenir.
+#[tokio::test]
+async fn chunks_are_forgotten_only_when_really_released() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let journal = folder.join("slice-uretim.json");
+    fs::write(folder.join("birakma.txt"), "").unwrap();
+    start(c, &id).await;
+    c.done(Ask::Explore {
+        server: id.clone(),
+        world: World::Overworld,
+        center: [0, 0],
+        radius: 16,
+    })
+    .await;
+    c.explored().await;
+    assert!(!forced(&folder).is_empty() && journal.exists());
+    for refused in [true, false] {
+        c.events.clear();
+        c.console(&id, "cok").await;
+        c.states(|s| matches!(s, State::Crashed { .. })).await;
+        if !refused {
+            fs::remove_file(folder.join("birakma.txt")).unwrap();
+        }
+        c.events.clear();
+        start(c, &id).await;
+        for _ in 0..30 {
+            if !journal.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(journal.exists(), refused);
+        assert_eq!(forced(&folder).is_empty(), !refused);
+    }
 }

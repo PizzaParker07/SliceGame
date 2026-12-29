@@ -30,6 +30,9 @@ const HOURS: [(f32, &str, &str); 3] = [
     (0.02, "moon", "Gece"),
 ];
 
+/// Parçanın yeri; `true` ise 128 blokluk uzak parça.
+type Spotted = ((i32, i32), bool);
+
 /// Açık 3B görünüm.
 pub struct Deep {
     viewer: Viewer,
@@ -37,11 +40,11 @@ pub struct Deep {
     server: ServerId,
     world: World,
     /// Yolda olan parçalar.
-    road: HashSet<(i32, i32)>,
+    road: HashSet<Spotted>,
     /// Alınamayanlar ve yeniden denenecekleri tur.
-    failed: HashMap<(i32, i32), u32>,
+    failed: HashMap<Spotted, u32>,
     /// Değişen ama ekranda duran parçalar.
-    stale: Vec<(i32, i32)>,
+    stale: Vec<Spotted>,
     hour: usize,
     /// Haritaya dönülüyor; geçiş bitince kapanır.
     leaving: bool,
@@ -88,15 +91,17 @@ impl Deep {
     pub fn stale(&mut self, world: World, tiles: &[Tile]) {
         if world == self.world {
             let near = tiles.iter().filter(|t| t.zoom == 0);
-            self.stale.extend(near.flat_map(|t| pieces(*t)));
+            for tile in near {
+                self.stale.extend(pieces(*tile).map(|at| (at, false)));
+                self.stale.push(((tile.x, tile.z), true));
+            }
         }
     }
 
     pub fn arrive(
         &mut self,
-        server: &ServerId,
-        world: World,
-        at: (i32, i32),
+        (server, world): (&ServerId, World),
+        at: Spotted,
         got: Result<Option<Piece>, ()>,
         turn: u32,
     ) {
@@ -109,7 +114,14 @@ impl Deep {
         }
         match got {
             // Dünyada olmayan yer boş sayılır; üretilince karo haberiyle yeniden istenir.
-            Ok(piece) => self.viewer.put(at.0, at.1, piece.unwrap_or_default()),
+            Ok(piece) => {
+                let ((x, z), piece) = (at.0, piece.unwrap_or_default());
+                if at.1 {
+                    self.viewer.put_far(x, z, piece);
+                } else {
+                    self.viewer.put(x, z, piece);
+                }
+            }
             Err(()) => {
                 self.failed.insert(at, turn + 60);
             }
@@ -143,8 +155,13 @@ impl Deep {
         let mut next: Vec<_> = std::mem::take(&mut self.stale);
         next.sort_unstable();
         next.dedup();
-        let wanted = self.viewer.wanted();
-        next.extend(wanted);
+        // Önce yakın; ufuk yakın parçalar bitmeye yaklaşınca gelir.
+        let near = self.viewer.wanted();
+        let calm = near.len() < ROAD;
+        next.extend(near.into_iter().map(|at| (at, false)));
+        if calm {
+            next.extend(self.viewer.wanted_far().into_iter().map(|at| (at, true)));
+        }
         for at in next {
             if self.road.contains(&at) || self.failed.contains_key(&at) {
                 continue;
@@ -153,7 +170,7 @@ impl Deep {
                 break;
             }
             self.road.insert(at);
-            link.solid(self.server.clone(), self.world, at);
+            link.solid(self.server.clone(), self.world, at.0, at.1);
         }
     }
 }

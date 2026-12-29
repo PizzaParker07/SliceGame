@@ -28,7 +28,7 @@ use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCAL
 /// Çizim değişince artır: eski önbellek geçersiz olur.
 const RENDER_VERSION: u64 = 5;
 /// 3B örme değişince artır: servisin sakladığı parçalar geçersiz olur.
-const SOLID_VERSION: u64 = 2;
+const SOLID_VERSION: u64 = 3;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 /// Yakın karonun kenarı, blok.
@@ -174,7 +174,7 @@ fn read_chunks<T>(
     dir: &Path,
     mut chunks: Vec<At>,
     read: impl Fn(&mut Region, At) -> Result<Option<T>, ReadError>,
-) -> (Vec<(At, u64, T)>, bool) {
+) -> (Read<T>, bool) {
     chunks.sort_by_key(|chunk| region_of(*chunk));
     let (mut found, mut whole) = (Vec::new(), true);
     for group in chunks.chunk_by(|a, b| region_of(*a) == region_of(*b)) {
@@ -237,6 +237,8 @@ pub fn mod_dimensions(world: &Path) -> Vec<(String, PathBuf)> {
     found.sort();
     found
 }
+
+type Read<T> = Vec<(At, u64, T)>;
 
 struct Pixels {
     rgba: Vec<u8>,
@@ -587,8 +589,7 @@ impl Dimension {
         }
         let dir = region_dir(&self.world, self.kind);
         let corner = (x * 2 - 1, z * 2 - 1);
-        let chunks = (0..16).map(|i| (corner.0 + i % 4, corner.1 + i / 4));
-        let (read, _) = read_chunks(&dir, chunks.collect(), |region, at| {
+        let load = |region: &mut Region, at: At| {
             let Some(bytes) = region.chunk(at)? else {
                 return Ok(None);
             };
@@ -601,9 +602,15 @@ impl Dimension {
                 .map_err(|_| ReadError::Broken)?
                 .is_some()
                 .then_some(bytes))
+        };
+        let rows: [Mutex<Read<Vec<u8>>>; 4] = Default::default();
+        spread(rows.len(), |row| {
+            let chunks = (0..4).map(|i| (corner.0 + i, corner.1 + row as i32));
+            *lock(&rows[row]) = read_chunks(&dir, chunks.collect(), load).0;
         });
+        let rows = rows.map(|row| row.into_inner().unwrap_or_else(PoisonError::into_inner));
         let mut chunks: [Option<surface::Chunk>; 16] = Default::default();
-        for (at, _, bytes) in &read {
+        for (at, _, bytes) in rows.iter().flatten() {
             let place = (at.1 - corner.1) * 4 + at.0 - corner.0;
             chunks[place as usize] = surface::read(bytes, *at, self.kind).ok().flatten();
         }

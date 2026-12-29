@@ -22,7 +22,7 @@ pub struct Vertex {
     pub uv: [u16; 2],
     /// Biyom rengi; dokuyla çarpılır.
     pub tint: [u8; 3],
-    /// Alt 3 bit yön (0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z, 6 çapraz bitki), sonraki 2 bit köşe
+    /// Alt 3 bit yön (0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z, 6 çapraz bitki: tek yüz, iki yandan görünür), sonraki 2 bit köşe
     /// gölgesi (3 açık, 0 en koyu).
     pub face: u8,
     /// Gök ışığı üst 4 bit, blok ışığı alt 4 bit.
