@@ -19,6 +19,8 @@ png = "0.18"
 # Eklenti simgelerini küçültmek için; çözücüler gpui ile zaten geliyor.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # plugin.yml okumak için.
+# CoreProtect'in kayıtlarını salt okunur okumak için.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde-saphyr = "3"
 # Çevrimdışı kipteki oyuncu kimliği için; oyun da böyle hesaplar.
 md-5 = "0.11"

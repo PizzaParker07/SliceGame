@@ -20,6 +20,31 @@ fn reply(text: &str) {
     info(&format!("{}{text}", if old { "" } else { "System chat: " }));
 }
 
+/// CoreProtect gibi: kayıttaki satırları işaretler, dünyaya dokunmaz.
+fn undo(command: &str, mode: &str) {
+    let undo = command.starts_with("co rollback ");
+    let word = if undo { "Rollback" } else { "Restore" };
+    if mode == "tanimiyor" {
+        return reply("CoreProtect - User \"#tnt\" not found.");
+    }
+    reply(&format!("CoreProtect - {word} started on \"yaman\"."));
+    if mode == "yarida" {
+        exit(1);
+    }
+    let db = rusqlite::Connection::open("plugins/CoreProtect/database.db").unwrap();
+    let mark = |table: &str| {
+        let sql = format!("UPDATE {table} SET rolled_back = ?1 WHERE action = 0");
+        db.execute(&sql, [undo]).unwrap();
+    };
+    mark("co_container");
+    if !command.ends_with(" a:container") {
+        mark("co_block");
+    }
+    reply("-----");
+    reply(&format!("CoreProtect - {word} completed for \"yaman\"."));
+    reply("CoreProtect - Modified 4 items, 3 blocks, 1 chunk.");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-version") {
@@ -79,6 +104,7 @@ fn main() {
                 fs::write("whitelist.json", "[]").unwrap();
                 reply("Removed Ali from the whitelist");
             }
+            co if co.starts_with("co ") => undo(co, &mode),
             "yuk" => {
                 std::thread::spawn(|| {
                     loop {

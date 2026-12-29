@@ -26,6 +26,8 @@ const FULL: Duration = Duration::from_secs(10);
 const TPS: Duration = Duration::from_secs(5);
 /// Haritaya bakılırken dünyanın diske yazdırılma aralığı. Gerekçesi README'de.
 const SAVE: Duration = Duration::from_secs(120);
+/// Bu kadar yeni kayıt varken yeniden yazdırılmaz.
+const SAVED: Duration = Duration::from_secs(10);
 /// Sunucu bundan yavaşsa kayıtla daha da yavaşlatma.
 const HEALTHY_TPS: f32 = 18.0;
 /// Bu kadar sürede gelmeyen yanıttan vazgeçilir.
@@ -73,6 +75,9 @@ pub struct Tracker {
     has_tps: Option<bool>,
     error_tail: bool,
     asked_save: Option<Instant>,
+    /// Dünyanın hemen yazılmasını bekleyenler.
+    save_waiters: Vec<oneshot::Sender<()>>,
+    saved: Option<Instant>,
     /// Biri `save-off` yazdı; büyük olasılıkla yedek alıyor.
     saving_off: bool,
     pub tps: Option<f32>,
@@ -137,6 +142,23 @@ impl Tracker {
         }
     }
 
+    /// Az önce yazıldıysa ya da kayıt kapalıysa bekletmez.
+    pub fn want_save(&mut self, reply: oneshot::Sender<()>, now: Instant) {
+        let recent = self.saved.is_some_and(|at| now.duration_since(at) < SAVED);
+        if recent || self.saving_off {
+            let _ = reply.send(());
+        } else {
+            self.save_waiters.push(reply);
+        }
+    }
+
+    fn save_ended(&mut self, now: Instant) {
+        self.saved = Some(now);
+        for reply in self.save_waiters.drain(..) {
+            let _ = reply.send(());
+        }
+    }
+
     /// Yedek alınırken (`save-off`) dünyaya yazdırmamak için.
     pub fn saving(&mut self, text: &str, kind: LineKind) {
         if kind == LineKind::Info {
@@ -198,7 +220,9 @@ impl Tracker {
         // Oyuncu yokken dünya pek değişmez; oyunun kendi kaydı yeter.
         let healthy = self.tps.is_none_or(|tps| tps >= HEALTHY_TPS);
         let useful = map && healthy && !self.saving_off && !self.players.is_empty();
-        if useful && due(self.asked_save, SAVE) {
+        self.save_waiters.retain(|reply| !reply.is_closed());
+        let wanted = !self.save_waiters.is_empty() && !self.saving_off;
+        if wanted || useful && due(self.asked_save, SAVE) {
             self.asked_save = Some(now);
             ask(What::Save, "", "save-all".into());
         }
@@ -247,10 +271,12 @@ impl Tracker {
             }
             if text == "Saved the game" {
                 self.pending.drain(..=at);
+                self.save_ended(now);
                 return true;
             }
             if text.starts_with("Unable to save the game") {
                 self.pending.drain(..=at);
+                self.save_ended(now);
                 return false; // Bunu kullanıcı bilmeli.
             }
         }

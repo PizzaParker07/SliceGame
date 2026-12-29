@@ -66,7 +66,12 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
             get(tile),
         )
         .route("/v1/servers/{server}/backups/{file}", get(backup_picture))
+        .route(
+            "/v1/servers/{server}/harms/{harm}/{file}",
+            get(harm_picture),
+        )
         .route("/v1/plugins/{file}", get(plugin_icon))
+        .route("/v1/items/{file}", get(item_icon))
         .with_state(api)
         .layer(middleware::from_fn(refuse_browsers))
 }
@@ -147,6 +152,7 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Map { .. }
                             | Ask::Delete { .. }
                             | Ask::Allow { .. }
+                            | Ask::Harms { .. }
                             | Ask::Plugins { .. }
                             | Ask::FindPlugins { .. }
                             | Ask::PluginOffer { .. }
@@ -221,6 +227,41 @@ async fn send(socket: &mut WebSocket, message: &ToClient) -> bool {
 /// Süresi, ilk farkın yerini ele vermeyen karşılaştırma.
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn picture(png: Option<Vec<u8>>) -> Response {
+    match png {
+        Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn item_icon(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(file): Path<String>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(name) = file.strip_suffix(".png") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    picture(api.service.items().icon(name).await)
+}
+
+async fn harm_picture(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path((server, harm, file)): Path<(String, String, String)>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let (Some(server), Some(step)) = (ServerId::parse(&server), file.strip_suffix(".png")) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    picture(api.service.harm_picture(&server, &harm, step).await)
 }
 
 async fn plugin_icon(

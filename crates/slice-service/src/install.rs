@@ -19,6 +19,8 @@ pub struct Sources {
     pub modrinth: String,
     /// Eklentiler ve simgeler yalnızca buradan iner.
     pub modrinth_files: String,
+    /// Eşya simgeleri.
+    pub items: String,
 }
 
 impl Default for Sources {
@@ -30,6 +32,7 @@ impl Default for Sources {
             profiles: "https://api.minecraftservices.com".into(),
             modrinth: "https://api.modrinth.com/v2".into(),
             modrinth_files: "https://cdn.modrinth.com".into(),
+            items: "https://mcitemgallery.com".into(),
         }
     }
 }

@@ -22,6 +22,7 @@ use crate::{
     allow::{self, Door},
     console::{self, News, Parsed},
     files,
+    harmwork::Wait,
     hold::{self, Hold},
     service::Instance,
     track::Tracker,
@@ -33,6 +34,13 @@ pub enum Input {
     Allow {
         name: Option<String>,
         on: bool,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    /// Dünyayı diske yazdırır; yazılınca (ya da yazılamayınca) haber verir.
+    Save(oneshot::Sender<()>),
+    /// CoreProtect'e geri aldırır.
+    Undo {
+        command: String,
         reply: oneshot::Sender<Result<()>>,
     },
     /// Yedek için dünyayı diske yazdırıp kaydı durdurur.
@@ -181,6 +189,7 @@ pub async fn supervise(
         errors: VecDeque::new(),
         hold: None,
         door: Door::default(),
+        undo: None,
         knocks: HashMap::new(),
         commands: stdin.clone(),
     };
@@ -219,6 +228,17 @@ pub async fn supervise(
                     let command = watch.door.ask(name, on, reply, Instant::now());
                     watch.send_some(command.as_deref());
                 }
+                Input::Save(reply) => {
+                    watch.tracker.want_save(reply, Instant::now());
+                    ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
+                }
+                Input::Undo { command, reply } => {
+                    // Dünyayı değiştirdiği için kullanıcı yazmış gibi konsolda görünür.
+                    watch.tracker.user_typed(Instant::now());
+                    watch.send(&command);
+                    instance.say(LineKind::Command, command);
+                    watch.undo = Some(Wait::new(reply, Instant::now()));
+                }
                 Input::Hold(asker) => {
                     let refusal = if !watch.ready || deadline.is_some() {
                         Some("Sunucu şu an yedeklenemez.")
@@ -247,6 +267,7 @@ pub async fn supervise(
                 watch.after_hold(command);
             },
             _ = tick.tick() => {
+                watch.undo = watch.undo.take().and_then(|wait| wait.tick(Instant::now()));
                 let command = watch.door.tick(Instant::now());
                 watch.send_some(command.as_deref());
                 let command = watch.hold.as_mut().and_then(|h| h.tick(Instant::now()));
@@ -343,6 +364,7 @@ struct Watch<'a> {
     errors: VecDeque<String>,
     hold: Option<Hold>,
     door: Door,
+    undo: Option<Wait>,
     /// Kapıdan dönenler ve en son ne zaman duyuruldukları.
     knocks: HashMap<String, Instant>,
     commands: mpsc::Sender<String>,
@@ -379,6 +401,7 @@ impl Watch<'_> {
                 Some(allow::News::List) => self.instance.publish_allowed(),
                 None => {}
             }
+            self.undo = (self.undo.take()).and_then(|wait| wait.line(&line.text, Instant::now()));
             let (ours, next) = self.door.line(&line.text, Instant::now());
             self.send_some(next.as_deref());
             if ours {

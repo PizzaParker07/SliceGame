@@ -46,6 +46,8 @@ pub enum Kind {
     /// Sunucunun dosyaları değişiyor: ayarlara da dokunulmasın.
     Restore,
     Plugin,
+    /// Zararı geri alma ya da bunu bozma.
+    Harm,
     /// Bir anlık iş, haberi yapılmaz.
     Quiet,
 }
@@ -54,6 +56,11 @@ fn news(server: &ServerId, kind: Kind, work: Option<Work>, error: Option<String>
     let server = server.clone();
     match kind {
         Kind::Quiet => None,
+        Kind::Harm => Some(Event::HarmWork {
+            server,
+            work,
+            error,
+        }),
         Kind::Plugin => Some(Event::PluginWork {
             server,
             work,
@@ -208,6 +215,7 @@ pub fn not_busy(data: &Data) -> Result<()> {
         Some(Kind::Plugin | Kind::Quiet) => {
             Err("Eklenti değişikliği sürüyor. Bitmesini bekleyin.".into())
         }
+        Some(Kind::Harm) => Err("Geri alma sürüyor. Bitmesini bekleyin.".into()),
         Some(_) => Err("Yedekleme sürüyor. Bitmesini bekleyin.".into()),
     }
 }

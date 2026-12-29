@@ -6,6 +6,7 @@ use slice_proto::{BackupReason, Event, Plugin, Reply, ServerId, State};
 
 use crate::{
     Result,
+    harmwork::{RECORDER, prefer_sqlite},
     modrinth::{Pick, Plan},
     plugins::{Change, Found, Loaded, Plugins},
     process::Running,
@@ -39,7 +40,7 @@ fn minecraft(data: &Data) -> Result<String> {
 
 impl Service {
     /// Diskteki liste, Modrinth'ten bilinenlerle birlikte. Ağa çıkmaz.
-    async fn scan(&self, instance: &Arc<Instance>) -> Result<Vec<Found>> {
+    pub(crate) async fn scan(&self, instance: &Arc<Instance>) -> Result<Vec<Found>> {
         let (service, instance) = (self.clone(), instance.clone());
         let scan = move || {
             let (loaded, minecraft) = {
@@ -392,6 +393,10 @@ impl Service {
         job.check()?;
         for (pick, ..) in &wanted {
             self.modrinth().remember(pick);
+        }
+        if wanted.iter().any(|(pick, ..)| pick.project == RECORDER) {
+            // Eklentiden önce: ilk açılışta hazır olsun.
+            prefer_sqlite(job.instance.folder())?;
         }
         let result = self.apply(job, changes).await;
         if result.is_ok() {

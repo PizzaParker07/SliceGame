@@ -161,6 +161,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         profiles: root.clone(),
         modrinth: "http://127.0.0.1:9".into(),
         modrinth_files: "http://127.0.0.1:9".into(),
+        items: "http://127.0.0.1:9".into(),
     }
 }
 
@@ -1417,7 +1418,15 @@ type Release = (
     &'static [&'static str],
 );
 
-const RELEASES: [Release; 9] = [
+const RELEASES: [Release; 10] = [
+    (
+        "Lu3KuzdV",
+        "25.0",
+        "release",
+        "2026-01-01",
+        "CoreProtect-25.0.jar",
+        &[],
+    ),
     (
         "ana",
         "1.0",
@@ -1531,7 +1540,11 @@ impl Shop {
                 mine.map(|hash| (hash, version(latest))).collect()
             }
             ["dosya", project, number] => return release_file(project, number).into_response(),
-            ["simge"] => {
+            ["images-v2", "versions.json"] => {
+                serde_json::json!({"versions": ["26.2", "1.21.1"], "base": "1.21.1"})
+            }
+            ["images-v2", "1.21.1", "bozuk.png"] => return "<html>".into_response(),
+            ["simge"] | ["images-v2", "1.21.1", "bread.png"] => {
                 let mut png = std::io::Cursor::new(Vec::new());
                 image::RgbImage::new(300, 300)
                     .write_to(&mut png, image::ImageFormat::Png)
@@ -1562,7 +1575,8 @@ async fn world_with_shop(change: impl FnOnce(&mut Config)) -> (World1, Arc<Shop>
     tokio::spawn(async move { axum::serve(listener, router).await });
     let world = world_with(|config| {
         config.sources.modrinth = base.clone();
-        config.sources.modrinth_files = base;
+        config.sources.modrinth_files = base.clone();
+        config.sources.items = base;
         change(config);
     });
     (world.await, shop)
@@ -2029,4 +2043,240 @@ async fn only_the_invited_may_enter() {
         ),
         (2, 0, 0)
     );
+}
+
+// ---- Zararlar ve simgeler ----
+
+/// CoreProtect 25.0'ın SQLite düzeninde: Ali'nin evi, Yaman'ın yıktığı üç blok ve aldığı elmas.
+const RECORDS: &str = "
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE co_user (id INTEGER PRIMARY KEY ASC, time INTEGER, user TEXT, uuid TEXT);
+    CREATE TABLE co_world (id INTEGER, world TEXT);
+    CREATE TABLE co_material_map (id INTEGER, material TEXT);
+    CREATE TABLE co_blockdata_map (id INTEGER, data TEXT);
+    CREATE TABLE co_block (time INTEGER, user INTEGER, wid INTEGER, x INTEGER, y INTEGER,
+        z INTEGER, type INTEGER, data INTEGER, meta BLOB, blockdata BLOB, action INTEGER,
+        rolled_back INTEGER);
+    CREATE INDEX block_index ON co_block (wid, x, z, time);
+    CREATE TABLE co_container (time INTEGER, user INTEGER, wid INTEGER, x INTEGER, y INTEGER,
+        z INTEGER, type INTEGER, data INTEGER, amount INTEGER, metadata BLOB, action INTEGER,
+        rolled_back INTEGER);
+    INSERT INTO co_user VALUES (1, 0, 'Ali', ''), (2, 0, 'Yaman', '');
+    INSERT INTO co_world VALUES (1, 'world');
+    INSERT INTO co_material_map VALUES (1, 'minecraft:red_wool'), (2, 'minecraft:chest'),
+        (3, 'minecraft:diamond');
+    WITH now(t) AS (SELECT unixepoch()), n(x) AS (VALUES (0), (1), (2))
+        INSERT INTO co_block SELECT t - 900, 1, 1, x, 64, 0, 1, 0, NULL, NULL, 1, 0 FROM now, n;
+    INSERT INTO co_block VALUES (unixepoch() - 900, 1, 1, 4, 64, 0, 2, 0, NULL, NULL, 1, 0);
+    WITH now(t) AS (SELECT unixepoch()), n(x) AS (VALUES (0), (1), (2))
+        INSERT INTO co_block SELECT t - 60 + x, 2, 1, x, 64, 0, 1, 0, NULL, NULL, 0, 0 FROM now, n;
+    INSERT INTO co_container VALUES (unixepoch() - 50, 2, 1, 4, 64, 0, 3, 0, 4, NULL, 0, 0);";
+
+impl Client {
+    async fn harms(&mut self, server: &ServerId) -> (Recorder, Vec<Harm>) {
+        let ask = Ask::Harms {
+            server: server.clone(),
+        };
+        match self.ask(ask).await {
+            Ok(Reply::Harms { recorder, harms }) => (recorder, harms),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn harm_work(&mut self) -> Result<(), String> {
+        self.event(|e| match e {
+            Event::HarmWork {
+                work: None, error, ..
+            } => Some(error.clone().map_or(Ok(()), Err)),
+            _ => None,
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn harm_is_shown_undone_and_redone() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    assert_eq!(c.harms(&id).await, (Recorder::Missing, vec![]));
+    let plugin = folder.join("plugins/CoreProtect");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        folder.join("plugins/cp.jar"),
+        plugin_jar("CoreProtect", "25.0"),
+    )
+    .unwrap();
+    assert_eq!(c.harms(&id).await.0, Recorder::Waits);
+    fs::write(plugin.join("config.yml"), "database-type: sqlite\n").unwrap();
+    fs::write(plugin.join("database.db"), "bozuk ".repeat(500)).unwrap();
+    let (broken, _) = c.harms(&id).await;
+    assert!(
+        matches!(&broken, Recorder::Broken { reason } if reason.contains("bozuk")),
+        "{broken:?}"
+    );
+    fs::remove_file(plugin.join("database.db")).unwrap();
+    let db = rusqlite::Connection::open(plugin.join("database.db")).unwrap();
+    db.execute_batch(RECORDS).unwrap();
+
+    let (recorder, harms) = c.harms(&id).await;
+    assert_eq!((recorder, harms.len()), (Recorder::Ready, 1));
+    let harm = harms[0].clone();
+    assert_eq!(
+        (harm.victim.as_str(), harm.broken, harm.steps),
+        ("Ali", 3, 3)
+    );
+    let undo = |items_only| Ask::UndoHarm {
+        server: id.clone(),
+        harm: harm.id.clone(),
+        items_only,
+    };
+    let redo = Ask::RedoHarm {
+        server: id.clone(),
+        harm: harm.id.clone(),
+    };
+    assert!(
+        c.ask(undo(false))
+            .await
+            .unwrap_err()
+            .contains("açık olmalı")
+    );
+
+    small_world(&folder);
+    c.events.clear();
+    start(c, &id).await;
+
+    // Resimler: ilk karede ev var, sonda yok.
+    let base = format!("http://{}/v1/servers/{}/harms/{}", w.address, id.0, harm.id);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let get = async |name: &str| {
+        let request = client.get(format!("{base}/{name}")).bearer_auth(TOKEN);
+        request.send().await.unwrap()
+    };
+    let bare = client.get(format!("{base}/0.png")).send().await.unwrap();
+    assert_eq!(bare.status(), 401);
+    for missing in ["4.png", "-1.png", "x.png", "0"] {
+        assert_eq!(get(missing).await.status(), 404, "{missing}");
+    }
+    let mut frames = Vec::new();
+    for name in ["0.png", "3.png", "now.png"] {
+        let png = get(name).await.bytes().await.unwrap();
+        frames.push(image::load_from_memory(&png).unwrap().into_rgb8());
+    }
+    let [x0, z0, x1, _] = harm.view;
+    assert_eq!(frames[0].width(), 1536);
+    let scale = 1536 / (x1 - x0);
+    let pixel = |frame: &image::RgbImage| {
+        *frame.get_pixel(
+            ((1 - x0) * scale + scale / 2) as u32,
+            (-z0 * scale + scale / 2) as u32,
+        )
+    };
+    assert!(pixel(&frames[0])[0] > pixel(&frames[0])[1], "kırmızı yün");
+    assert_ne!(pixel(&frames[0]), pixel(&frames[1]));
+    assert_eq!(saves(&folder), ["save-all"], "yalnız `now` diske yazdırır");
+
+    let ghost = Ask::UndoHarm {
+        server: id.clone(),
+        harm: "yok".into(),
+        items_only: false,
+    };
+    c.done(ghost).await;
+    assert!(c.harm_work().await.unwrap_err().contains("artık"));
+    c.done(redo.clone()).await;
+    assert!(c.harm_work().await.unwrap_err().contains("geri alınmamış"));
+
+    c.done(undo(true)).await;
+    assert!(
+        c.ask(back_up(&id))
+            .await
+            .unwrap_err()
+            .contains("Geri alma sürüyor")
+    );
+    c.harm_work().await.unwrap();
+    assert_eq!(c.harms(&id).await.1[0].state, HarmState::ItemsBack);
+    c.done(undo(false)).await;
+    let news = c
+        .event(|e| match e {
+            Event::Harms { harms, .. } => Some(harms[0].state),
+            _ => None,
+        })
+        .await;
+    assert_eq!(news, HarmState::Undone);
+    c.harm_work().await.unwrap();
+    c.done(redo).await;
+    c.harm_work().await.unwrap();
+    assert_eq!(c.harms(&id).await.1[0].state, HarmState::Open);
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    let commands: Vec<_> = log.lines().filter(|l| l.starts_with("co ")).collect();
+    assert_eq!(commands.len(), 3, "{commands:?}");
+    assert!(commands[0].starts_with("co rollback u:Yaman t:"));
+    assert!(
+        commands[0].ends_with(" c:2,64,0 r:2x1x1 a:container"),
+        "{}",
+        commands[0]
+    );
+
+    // Reddedilen ve yarıda kesilen geri alma.
+    for (mode, reason) in [("tanimiyor", "tanımadı"), ("yarida", "belli değil")] {
+        c.stop(&id).await;
+        fs::write(folder.join("sahte.txt"), mode).unwrap();
+        c.events.clear();
+        start(c, &id).await;
+        c.done(undo(false)).await;
+        let error = c.harm_work().await.unwrap_err();
+        assert!(error.contains(reason), "{mode}: {error}");
+        if mode == "tanimiyor" {
+            continue;
+        }
+        assert_eq!(c.harms(&id).await.1[0].state, HarmState::Open);
+    }
+}
+
+#[tokio::test]
+async fn the_recorder_is_installed_with_readable_records() {
+    let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0).join("plugins");
+    c.install(&id, "Lu3KuzdV").await.unwrap();
+    let config = fs::read_to_string(folder.join("CoreProtect/config.yml")).unwrap();
+    assert_eq!(config, "database-type: sqlite\n");
+    assert_eq!(c.harms(&id).await.0, Recorder::Waits);
+}
+
+#[tokio::test]
+async fn item_icons_are_fetched_once() {
+    let (w, shop) = world_with_shop(|_| {}).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = |name: &str| format!("http://{}/v1/items/{name}", w.address);
+    assert_eq!(
+        client.get(url("bread.png")).send().await.unwrap().status(),
+        401
+    );
+    let get = async |name: &str| {
+        client
+            .get(url(name))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    // 26.2'de yok, tabanda var.
+    assert_eq!(get("bread.png").await, 200);
+    for missing in [
+        "yok.png",
+        "bozuk.png",
+        "Bread.png",
+        "..%2Ftoken.png",
+        "bread",
+    ] {
+        assert_eq!(get(missing).await, 404, "{missing}");
+    }
+    let before = shop.asked.lock().unwrap().len();
+    assert_eq!(get("bread.png").await, 200);
+    assert_eq!(get("yok.png").await, 404);
+    assert_eq!(shop.asked.lock().unwrap().len(), before);
 }

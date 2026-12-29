@@ -19,6 +19,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
   backups/<id>/
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
+  esyalar/                       eşya simgeleri, silinebilir
   modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
   servers/<id>/
     slice.json                   kayıt
@@ -93,6 +94,24 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 - **Gizlilik:** Modrinth'e arama metni, Minecraft sürümü, proje ve sürüm kimlikleri ile jar'ların SHA-512 özetleri gider. Elle konan jar'ların özetleri de buna dahildir.
 - **İstek sınırı** dolunca süre bitene kadar hiç istek gönderilmez, kullanıcıya kaç saniye kaldığı söylenir.
 
+## Zararlar
+
+Çözümleme `src/harm.rs`, istekler `src/harmwork.rs` içindedir. Kurallar: [`docs/zararlar.md`](../../docs/zararlar.md).
+
+- **Kaydedici:** CoreProtect bizden kurulurken, daha önce hiç çalışmamışsa `config.yml` yalnızca `database-type: sqlite` satırıyla oluşturulur. Kalan ayarları ilk açılışta CoreProtect'in tamamladığı varsayılmadı ve denenmedi. DuckDB ile çalışmış kurulumun ayarına dokunulmaz, nedeni `Broken` ile söylenir.
+- **Okuma:** Veritabanı salt okunur açılır, oyunun yazmasını engellemez. Son 30 günün en yeni bir milyon kaydına bakılır; bu sınırda bir okuma yaklaşık 5 saniye sürdü (üç milyon satırlık yapay kayıt, bulut makinesi).
+- **Sahiplik:** Kırılan bloğun sahibi, o yere geri alınmamış son bloğu koyan oyuncudur. Arada başka biri kırdıysa sahip kalmaz.
+- **Nedenler:** TNT, creeper, ateş, lav ve patlama gibi zararlar gösterilir. Piston, su ve yaprak dökülmesi gibi sıradan olaylar sayılmaz.
+- **Sandık:** Kişinin aynı sandığa son 30 günde koyduğu, aldığından düşülür. Sandığın yeri CoreProtect'in yazdığı yerdir; çift sandığın öteki yarısını başkası koyduysa sahip yanlış çıkabilir.
+- **Olay:** En çok 16 blok ve 10 dakika arayla olan zararlar birleşir, tek olay 96 bloktan geniş olmaz.
+- **Durum:** Kayıtların %80'i geri alınmışsa zarar geri alınmış sayılır.
+- **Geri alma:** Komut yalnız olaydaki adları, zamanı (3 saniye payla) ve kutuyu kapsar. O kişilerin aynı anda aynı kutuya koydukları da geri alınır. Komut ve CoreProtect'in yanıtları konsolda görünür. Bitince kayıtlar en çok 20 saniye izlenir, değişmezse hata verilir.
+- **Resim:** Adımların hepsi ilk istekte birlikte çizilir; son iki olayınki bellekte tutulur. `now.png` önce dünyayı diske yazdırır, en çok 10 saniyede bir.
+
+## Eşya simgeleri
+
+`src/items.rs`. [Minecraft Item Gallery](https://mcitemgallery.com/docs)'den ilk istekte iner. Bulunamayan ad bir gün, yanıt vermeyen site bir dakika yeniden sorulmaz. Yalnızca eşya adı gönderilir.
+
 ## Testler
 
 ```bash
@@ -109,6 +128,8 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 
 ## Bilinen eksikler
 
+- Zararlar, geri alma ve izin listesi gerçek Paper'da denenmedi. CoreProtect'in kayıt düzeni ve iletileri 25.0 jar'ından okundu, testler yapay veritabanı kullanır.
+- Nether ve End'de geri alma komutuna `r:#<dünya>` eklenir; gerçek sunucuda doğrulanmadı.
 - **Gerçek Paper'da denenen:** 26.3 ile kurulum, başlatma, konsol, TPS ve durdurma; 26.1.2 ile bot oyuncuların girişi, konumu, canı, kipi, envanteri ve sohbeti. Gerçek oyun istemcisiyle ve 26.3'te oyuncuyla denenmedi. `gercek_paper` testinin kendisi henüz koşturulmadı.
 - **Windows'ta çalıştırılmadı,** yalnızca derlemesi ve clippy'si denetlendi. Windows'ta arkada açık kalan süreç dünya kaydedilmeden kapatılır.
 - Sorduğumuz komutlar arayüzün konsolunda görünmez ama Paper'ın kendi `logs/latest.log` dosyasına yazılır.

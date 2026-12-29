@@ -24,7 +24,9 @@ use crate::{
     backup::Shelf,
     console,
     files::{self, now_ms},
+    harmwork::Harms,
     install::{PaperBuild, Sources, Web},
+    items::Items,
     java,
     map::Maps,
     modrinth::{self, Modrinth},
@@ -125,6 +127,7 @@ pub struct Instance {
     /// Son gösterilen liste ve yeniden başlatmak gerekip gerekmediği.
     shown_plugins: Mutex<Option<(Vec<Plugin>, bool)>>,
     offers: Mutex<Vec<modrinth::Plan>>,
+    pub harms: Harms,
 }
 
 impl Instance {
@@ -330,6 +333,7 @@ struct Inner {
     closing: AtomicBool,
     maps: Arc<Maps>,
     modrinth: Modrinth,
+    items: Items,
 }
 
 #[derive(Clone)]
@@ -371,6 +375,7 @@ impl Service {
         }
         Ok(Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
+            items: Items::new(&config.sources.items, &config.home)?,
             modrinth: Modrinth::new(
                 &config.sources.modrinth,
                 &config.sources.modrinth_files,
@@ -453,6 +458,10 @@ impl Service {
 
     pub(crate) fn modrinth(&self) -> &Modrinth {
         &self.0.modrinth
+    }
+
+    pub(crate) fn items(&self) -> &Items {
+        &self.0.items
     }
 
     pub(crate) fn not_closing(&self) -> Result<()> {
@@ -550,9 +559,13 @@ impl Service {
             Ask::Restore { server, backup } => self.restore(&server, &backup),
             Ask::Allowed { server } => self.allowed(&server),
             Ask::Allow { server, name, on } => self.allow(&server, name, on).await,
-            Ask::Harms { .. } | Ask::UndoHarm { .. } | Ask::RedoHarm { .. } => {
-                Err("Zarar kayıtları henüz hazır değil.".into())
-            }
+            Ask::Harms { server } => self.harms(&server).await,
+            Ask::UndoHarm {
+                server,
+                harm,
+                items_only,
+            } => self.change_harm(&server, harm, true, items_only),
+            Ask::RedoHarm { server, harm } => self.change_harm(&server, harm, false, false),
             Ask::CancelBackup { server } => self.cancel_backup(&server),
             Ask::Plugins { server } => self.plugins(&server).await,
             Ask::FindPlugins { server, text, skip } => {
@@ -626,6 +639,7 @@ impl Service {
             plugins: Plugins::new(folder.clone(), self.0.config.plugin_locked),
             shown_plugins: Mutex::default(),
             offers: Mutex::default(),
+            harms: Harms::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
@@ -1114,6 +1128,7 @@ fn load(
         plugins: Plugins::new(folder.clone(), config.plugin_locked),
         shown_plugins: Mutex::default(),
         offers: Mutex::default(),
+        harms: Harms::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,

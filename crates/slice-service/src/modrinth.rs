@@ -671,7 +671,7 @@ fn busy(wait: Duration) -> String {
 }
 
 /// Yanıtın gövdesi; bildirilen boyuta güvenmeden sınırlanır.
-async fn body(mut reply: Response, most: usize) -> Result<Vec<u8>> {
+pub async fn body(mut reply: Response, most: usize) -> Result<Vec<u8>> {
     let size = reply.headers().get(header::CONTENT_LENGTH);
     let size = size.and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
     let too_big = || "Modrinth'in yanıtı beklenmedik kadar büyük.".to_owned();

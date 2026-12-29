@@ -11,11 +11,11 @@ use std::{
     time::Duration,
 };
 
-use slice_mcmap::{MAX_ZOOM, Map};
+use slice_mcmap::{BlockChange, MAX_CHANGES, MAX_ZOOM, Map};
 use slice_proto::{Event, MapInfo, Position, ServerId, Tile, World};
 use tokio::sync::broadcast;
 
-use crate::{Result, TileRequest, TileSource};
+use crate::{Result, TileRequest, TileSource, harm};
 
 const CACHE: &str = "slice-harita";
 const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
@@ -193,6 +193,44 @@ impl Maps {
     /// `close`'dan sonra: dünya klasörü değişmiş olabilir, ilk işte baştan açılır.
     pub fn reopen(&self, server: &ServerId) {
         self.slot(server).closed.store(false, Ordering::SeqCst);
+    }
+
+    /// `area`'nın her adımdaki PNG'si; adımlar diskteki dünyanın üstüne konur.
+    pub fn scenes(
+        &self,
+        server: &ServerId,
+        folder: &Path,
+        world: World,
+        area: [i32; 4],
+        steps: &[Vec<(harm::Place, Option<String>)>],
+    ) -> Option<Vec<Vec<u8>>> {
+        const WIDE: u32 = 1536;
+        let wide = area[2].checked_sub(area[0])?.try_into().ok()?;
+        // Çizim ölçüsü 4'ün katı olmalı.
+        let scale = (WIDE.checked_div(wide)? / 4 * 4).clamp(4, 32);
+        let frames: Vec<Vec<BlockChange>> = (steps.iter())
+            .map(|places| {
+                let change = |((x, y, z), block): &(harm::Place, Option<String>)| BlockChange {
+                    x: *x,
+                    y: *y,
+                    z: *z,
+                    block: block.clone(),
+                };
+                places.iter().map(change).collect()
+            })
+            .collect();
+        let slot = self.slot(server);
+        slot.work(|| {
+            let map = self.open(server, &slot, folder)?;
+            // Çok büyük olayda kareler birlikte sınıra sığmaz, tek tek çizilir.
+            let together = frames.iter().map(Vec::len).sum::<usize>() <= MAX_CHANGES;
+            let size = if together { frames.len().max(1) } else { 1 };
+            let mut drawn = Vec::new();
+            for part in frames.chunks(size) {
+                drawn.extend(map.scenes(world, area, scale, part)?);
+            }
+            Some(drawn)
+        })?
     }
 
     /// Yedeğin resmi: 384×256 blok, 1536×1024 PNG. Ortası `spot`, o yoksa dünyanın
