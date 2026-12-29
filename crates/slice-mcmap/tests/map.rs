@@ -1022,7 +1022,14 @@ fn edges_without_neighbours_are_closed() {
     // Dünya yalnızca bu parça kadar: dört yan, dört blok yüksekliğinde.
     let w = flat(-2..0, -2..0);
     let piece = solid(&w, World::Overworld, -1, -1).unwrap();
-    let [west, east, _, up, north, south, _] = faces(&piece.solid);
+    // Zemin havada asılı: altındaki karanlığın kapakları sayılmaz.
+    let lit: Vec<Vertex> = piece
+        .solid
+        .iter()
+        .filter(|v| v.tint != [6, 6, 8])
+        .copied()
+        .collect();
+    let [west, east, _, up, north, south, _] = faces(&lit);
     assert_eq!(
         [west, east, up, north, south],
         [128.0, 128.0, 1024.0, 128.0, 128.0]
@@ -1115,7 +1122,7 @@ fn shapes_water_and_plants() {
     assert_eq!(faces(&piece.solid)[3], 1024.0);
     let tall = piece.solid.iter().filter(|v| v.at[1] > 64 * 16);
     let (cross, slab): (Vec<&Vertex>, Vec<&Vertex>) = tall.partition(|v| v.face & 7 == 6);
-    assert_eq!(cross.len(), 8, "iki levha, ikişer yüz, üstte ikişer köşe");
+    assert_eq!(cross.len(), 4, "iki levha, tek yüz, üstte ikişer köşe");
     assert!(slab.iter().all(|v| v.at[1] == 64 * 16 + 8));
 }
 
@@ -1716,4 +1723,34 @@ fn mod_folders_come_after_the_game() {
         r2 > 120 && g2 < 30 && b2 < 70,
         "modun bloğu: {r2} {g2} {b2}"
     );
+}
+
+/// Hiçbir açıdan zeminin içinden gök görünmemeli.
+#[test]
+fn no_look_goes_through_the_ground() {
+    let folder = Folder::new();
+    synth::wilds().write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let atlas = {
+        let (width, _, rgba) = sized(&map.atlas().png());
+        synth::rays::Picture {
+            width: width as usize,
+            rgba,
+        }
+    };
+    let mut pieces = Vec::new();
+    for (x, z) in (-3..3).flat_map(|x| (-3..3).map(move |z| (x, z))) {
+        let piece = map.solid(World::Overworld, x, z).unwrap();
+        pieces.push(([x * 32, z * 32], piece));
+    }
+    let mut bad = Vec::new();
+    for middle in [[-32, -32], [-64, -32], [0, 0], [0, -32], [-32, 0]] {
+        for look in synth::rays::LOOKS {
+            let holes = synth::rays::holes(&pieces, &atlas, middle, 64.0, look);
+            if !holes.is_empty() {
+                bad.push((middle, look, holes.len(), holes[0]));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
 }

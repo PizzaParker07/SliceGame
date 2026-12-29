@@ -6,7 +6,7 @@
 //! 3. Tam küplerin aynı yüzleri birleştirilir, öbür biçimler tek tek eklenir.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use slice_proto::World;
 use slice_proto::solid::{Piece, UNIT, Vertex};
@@ -14,6 +14,7 @@ use slice_proto::solid::{Piece, UNIT, Vertex};
 use crate::atlas::{Atlas, REPEAT};
 use crate::model::{self, CROSS, DOWN, Fluid, Model, Paint, Spot, State, UP, opposite};
 use crate::surface::{Block, Chunk};
+use crate::world::spread;
 
 /// Açılmış chunk NBT'si bundan büyükse örülmez.
 pub const MAX_CHUNK: usize = 16 << 20;
@@ -24,7 +25,9 @@ const FIRST: usize = 16;
 const SIDE: usize = 32;
 const LAYER: usize = WIDE * WIDE;
 /// Işığın gökten içeri sızdığı adım.
-const REACH: u8 = 15;
+const REACH: u8 = 12;
+/// Bu kadar ve daha az ışıkta ayrıntı azalır.
+const DIM: u8 = 8;
 /// `Vertex::spare`: çizenin ayrı işlediği yüzler.
 pub type Mark = u8;
 pub const PLAIN: Mark = 0;
@@ -39,9 +42,9 @@ const MOST: usize = 3_900_000;
 
 // Blok durumunun hızlı bakılan özellikleri.
 const OPAQUE: u8 = 1;
-const CUBE: u8 = 2;
 /// Dörtgenleri ya da sıvısı var.
 const OTHER: u8 = 4;
+const LEAFY: u8 = 8;
 
 struct Light<'a> {
     block: &'a [u8],
@@ -117,19 +120,32 @@ pub fn piece(chunks: &[Option<Chunk>; 16], world: World, atlas: &Atlas) -> Optio
     if world == World::Nether {
         grid.open_nether();
     }
+    grid.fill_pits();
     grid.find_sky();
     grid.creep_in();
-    let mut tints = Tints {
-        atlas,
-        chunks,
-        bottom: grid.bottom,
-        known: HashMap::new(),
-    };
+    // Altı yön ve küp olmayanlar birbirinden bağımsızdır.
+    let parts: [Mutex<Piece>; 7] = Default::default();
+    spread(parts.len(), |job| {
+        let mut tints = Tints {
+            atlas,
+            chunks,
+            bottom: grid.bottom,
+            known: HashMap::new(),
+        };
+        let mut part = Piece::default();
+        if job < 6 {
+            grid.cubes(job, atlas, &mut tints, &mut part);
+        } else {
+            grid.others(atlas, &mut tints, &mut part);
+        }
+        *parts[job].lock().unwrap_or_else(PoisonError::into_inner) = part;
+    });
     let mut piece = Piece::default();
-    for dir in 0..6 {
-        grid.cubes(dir, atlas, &mut tints, &mut piece);
+    for part in parts {
+        let part = part.into_inner().unwrap_or_else(PoisonError::into_inner);
+        piece.solid.extend(part.solid);
+        piece.clear.extend(part.clear);
     }
-    grid.others(atlas, &mut tints, &mut piece);
     // Buraya ancak uydurma bir dünya gelebilir; yarım parça bozuk dosyadan iyidir.
     piece.solid.truncate(MOST / 2);
     piece.clear.truncate(MOST / 2);
@@ -210,8 +226,8 @@ impl<'a> Grid<'a> {
             if model.blocks_view() {
                 flags |= OPAQUE;
             }
-            if model.cube.is_some() {
-                flags |= CUBE;
+            if model.airy {
+                flags |= LEAFY;
             }
             if !model.quads.is_empty() || model.fluid != Fluid::None {
                 flags |= OTHER;
@@ -257,6 +273,35 @@ impl<'a> Grid<'a> {
                     self.cells[at] = 0;
                 }
             }
+        }
+    }
+
+    /// Beş yanı yaprakla (ya da blokla) çevrili tek boşluk yaprak sayılır: taçtaki iğne delikleri
+    /// yüz sayısını katlar, uzaktan yalnızca beneklenme yapar.
+    fn fill_pits(&mut self) {
+        let inside = |at: usize| {
+            let (x, z) = (at % WIDE, at / WIDE % WIDE);
+            (1..WIDE - 1).contains(&x)
+                && (1..WIDE - 1).contains(&z)
+                && at >= LAYER
+                && at + LAYER < self.cells.len()
+        };
+        let mut pits: Vec<(usize, u16)> = Vec::new();
+        for at in 0..self.cells.len() {
+            // Çukuru dibindeki yapraktan bul: üstündeki boşluğa bakmak yeter.
+            let up = at + LAYER;
+            if self.flag(at) & LEAFY == 0 || !inside(up) || self.cells[up] != 0 {
+                continue;
+            }
+            let full = STEP
+                .iter()
+                .filter(|step| self.flag(up.wrapping_add_signed(**step)) & (OPAQUE | LEAFY) != 0);
+            if full.count() >= 5 {
+                pits.push((up, self.cells[at]));
+            }
+        }
+        for (at, leaf) in pits {
+            self.cells[at] = leaf;
         }
     }
 
@@ -328,7 +373,9 @@ impl<'a> Grid<'a> {
     /// Gök ışığı üst, blok ışığı alt dört bit.
     fn light(&self, at: usize) -> [u8; 2] {
         let (x, y, z) = (at % WIDE, at / LAYER, at / WIDE % WIDE);
-        let guess = || if self.open(at) { 15 } else { self.near[at] };
+        let guess = || {
+            if self.open(at) { 15 } else { self.near[at] }
+        };
         let Some(light) = self.light[z / 16 * 4 + x / 16].get(y / 16) else {
             return [15, 0];
         };
@@ -367,10 +414,14 @@ impl<'a> Grid<'a> {
                         _ => (a, b, layer),
                     };
                     let at = y * LAYER + (z + FIRST) * WIDE + x + FIRST;
-                    let id = self.cells[at];
-                    if id != 0
-                        && let Some(face) = self.cube_face(at, dir, atlas, tints)
-                    {
+                    let face = if self.dark(at) {
+                        self.lid(at, dir, atlas)
+                    } else if self.cells[at] != 0 {
+                        self.cube_face(at, dir, atlas, tints)
+                    } else {
+                        None
+                    };
+                    if let Some(face) = face {
                         mask[b * SIDE + a] = Some(face);
                         any = true;
                     }
@@ -402,7 +453,24 @@ impl<'a> Grid<'a> {
         if self.hidden(model, to, dir) || !self.visible(to) {
             return None;
         }
-        let (ao, light) = self.shade(to, dir);
+        let (mut ao, mut light) = self.shade(to, dir);
+        if model.airy {
+            // Yaprak yüzü çok ve küçüktür: blok başına tek ton, komşusuyla birleşebilsin.
+            (ao, light) = ([self.crowd(to, dir); 4], [coarse(self.light(to)); 4]);
+        } else if light.iter().all(|v| v >> 4 <= DIM && v & 15 <= DIM) {
+            // Mağara duvarı: karanlıkta köşe ayrıntısı seçilmez, yüz sayısını katlar.
+            let sum = |shift: u8| {
+                light
+                    .iter()
+                    .map(|v| v >> shift & 15)
+                    .sum::<u8>()
+                    .div_ceil(4)
+            };
+            ao = [ao.iter().sum::<u8>().div_ceil(4); 4];
+            light = [coarse([sum(4), sum(0)]); 4];
+        } else {
+            light = calm(light);
+        }
         let (spot, tint) = match side.paint {
             Paint::Baked(first) => (atlas.baked(first, tints.biome(at)), [255; 3]),
             paint => (side.spot, tints.colour(paint, at)),
@@ -415,6 +483,28 @@ impl<'a> Grid<'a> {
             drop,
             clear,
             mark,
+        })
+    }
+
+    /// Boş ama gökten `REACH` adımda ulaşılamayan hücre: mağaranın derini.
+    fn dark(&self, at: usize) -> bool {
+        self.near[at] == 0 && !self.opaque(at) && !self.open(at)
+    }
+
+    /// Mağaranın derini karanlık bir kütle sayılır: görünen boşluğun açık ucu kapanır, zeminin
+    /// içinden gök görünmez.
+    fn lid(&self, at: usize, dir: usize, atlas: &Atlas) -> Option<Face> {
+        let to = self.beyond(at, dir)?;
+        let open = self.visible(to) && !self.opaque(to);
+        let next = &self.models[self.cells[to] as usize];
+        (open && !next.covers[opposite(dir)]).then_some(Face {
+            spot: atlas.white(),
+            tint: [6, 6, 8],
+            ao: [3; 4],
+            light: [0; 4],
+            drop: 0,
+            clear: false,
+            mark: PLAIN,
         })
     }
 
@@ -476,6 +566,22 @@ impl<'a> Grid<'a> {
                 );
             }
         }
+    }
+
+    /// Yaprak yüzünün önü ne kadar kalabalık: çevredeki yaprak ve bloklara göre tek gölge tonu.
+    fn crowd(&self, to: usize, dir: usize) -> u8 {
+        if dir == DOWN {
+            // Tacın altı: içeriden bakınca hep loş.
+            return 2;
+        }
+        let (right, down) = ALONG[dir];
+        let around = [right, opposite(right), down, opposite(down)];
+        let full = around.iter().filter(|side| {
+            let at = to.checked_add_signed(STEP[**side]);
+            at.is_none_or(|at| at < self.cells.len() && self.flag(at) & (OPAQUE | LEAFY) != 0)
+        });
+        // Çukur, duvar dibi, açık.
+        [3, 2, 2, 1, 1][full.count()]
     }
 
     /// Her köşede iki yan ve çapraz komşuya bakar: köşe gölgesi ve yumuşak ışık.
@@ -554,7 +660,15 @@ impl<'a> Grid<'a> {
         piece: &mut Piece,
     ) {
         let inside = self.light(at).map(|v| v.min(15));
-        for quad in &model.quads {
+        for (i, quad) in model.quads.iter().enumerate() {
+            // Çapraz levhanın arka yüzü: çizen taraf yüzü iki yandan da gösterir.
+            let back = |old: &model::Quad| {
+                let same = |p: &[i16; 3]| quad.at.contains(p);
+                old.dir == CROSS && old.at.iter().all(same)
+            };
+            if quad.dir == CROSS && model.quads[..i].iter().any(back) {
+                continue;
+            }
             let mut light = inside;
             if let Some(dir) = quad.cull {
                 let Some(to) = self.beyond(at, dir as usize) else {
@@ -722,6 +836,27 @@ fn light<'a>(sections: &'a [crate::surface::Section<'a>], low: i32, high: i32) -
     light
 }
 
+/// Köşeleri arasında fark edilmeyecek kadar az ışık farkı olan yüz düzleşir, birleşebilir.
+fn calm(light: [u8; 4]) -> [u8; 4] {
+    let span = |shift: u8| {
+        let all = light.map(|v| v >> shift & 15);
+        let low = all.into_iter().min().unwrap_or(0);
+        (low, all.into_iter().max().unwrap_or(0))
+    };
+    let ((low, sky), (dim, block)) = (span(4), span(0));
+    if sky - low <= 1 && block - dim <= 1 {
+        [sky << 4 | block; 4]
+    } else {
+        light
+    }
+}
+
+/// Yaprak için ışığı üçer üçer yuvarlar.
+fn coarse([sky, block]: [u8; 2]) -> u8 {
+    let round = |v: u8| ((v + 1) / 3 * 3).min(15);
+    round(sky) << 4 | round(block)
+}
+
 /// Işık yayan bloğun kendi yüzlerinde blok ışığı en yüksektir.
 fn lit(model: &Model, light: [u8; 4]) -> [u8; 4] {
     if model.glows {
@@ -748,6 +883,8 @@ pub fn push(
     ao: [u8; 4],
     light: [u8; 4],
 ) {
+    // Bütünüyle ışıksız yüzü çizen taraf uzaktan atlar; oysa buraya gelen her yüz görünür.
+    let light = if light == [0; 4] { [0x10; 4] } else { light };
     let vertices = std::array::from_fn::<_, 4, _>(|i| {
         let ao = if dir == CROSS { 3 } else { ao[i] };
         Vertex {

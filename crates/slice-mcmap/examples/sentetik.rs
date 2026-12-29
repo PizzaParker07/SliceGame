@@ -19,6 +19,12 @@ fn main() {
         std::process::exit(1);
     }
     let dimensions = target.join("dimensions/minecraft");
+    // `sentetik <klasör> orman`: sık orman, obruk ve mağaralar.
+    if std::env::args().nth(2).as_deref() == Some("orman") {
+        synth::wilds().write(&dimensions.join("overworld/region"), Format::New);
+        println!("{} yazıldı", target.display());
+        return;
+    }
     synth::overworld().write(&dimensions.join("overworld/region"), Format::New);
     synth::nether().write(&dimensions.join("the_nether/region"), Format::New);
     synth::end().write(&dimensions.join("the_end/region"), Format::New);
