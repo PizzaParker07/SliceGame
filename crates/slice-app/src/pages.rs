@@ -12,7 +12,9 @@ use crate::{
     live::MODE_WORDS,
     map::{SAMPLE, SIZE, Spot, View},
     shell::{Field, Grab, LineKind, Page, Shell},
-    ui::{RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, switch, white},
+    ui::{
+        RED, bar, bold, c, crop, head, ink, meter, pill, round, shade, slot, soft, switch, white,
+    },
 };
 
 /// Dock ile başlık arasında kalan alan.
@@ -1442,17 +1444,4 @@ impl Shell {
             )
             .into_any_element()
     }
-}
-
-/// Resmin altını yazı için karartır.
-fn shade(radius: f32) -> impl IntoElement {
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(px(radius))
-        .bg(gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(gpui::black().opacity(0.0), 0.3),
-            gpui::linear_color_stop(gpui::black().opacity(0.9), 0.85),
-        ))
 }

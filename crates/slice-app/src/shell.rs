@@ -1010,7 +1010,6 @@ impl Shell {
             }
             Page::Worlds if live.is_some() => ("Dünyalar".into(), "Haritası çıkan alanlar".into()),
             Page::Worlds => ("Dünyalar".into(), "Üç dünya, toplam 6,8 GB".into()),
-            Page::Backups if live.is_some() => ("Yedekler".into(), soon.into()),
             Page::Backups => (
                 "Yedekler".into(),
                 "Bir ana dön, dünya o hâline gelsin".into(),
@@ -1110,7 +1109,8 @@ impl Render for Shell {
         let (title, about) = self.titles();
         let live = self.live.is_some();
         let body: AnyElement = match self.page {
-            Page::Damage | Page::Plugins | Page::Backups if live => self.soon_page(),
+            Page::Damage | Page::Plugins if live => self.soon_page(),
+            Page::Backups if live => self.real_backups_page(cx),
             Page::Settings if live => self.server_page(window, cx),
             Page::Map => self.map_page(cx),
             Page::Players => self.players_page(cx),

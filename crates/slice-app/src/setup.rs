@@ -451,8 +451,7 @@ impl Shell {
             Page::Damage => {
                 "Kimin hangi bloğu kırdığını görmek için sunucuya bir kayıt eklentisi bağlayacağız."
             }
-            Page::Plugins => "Eklentileri buradan kurup kapatabileceksin.",
-            _ => "Dünyanın yedeğini buradan alıp geri dönebileceksin.",
+            _ => "Eklentileri buradan kurup kapatabileceksin.",
         };
         middle(
             self.glass(30.)
@@ -548,7 +547,7 @@ impl Shell {
             .gap(px(12.))
             .child(title(25., "Sunucuyu sil"))
             .child(note(
-                "Dünya ve bütün dosyalar silinir, geri gelmez. Önce sunucu kapalı olmalı.",
+                "Dünya ve bütün dosyalar silinir. Aldığın yedekler bilgisayarında kalır. Önce sunucu kapalı olmalı.",
             ))
             .when(closed && !self.erasing, |d| {
                 d.child(calm("erase", "Silmek istiyorum").on_click(cx.listener(

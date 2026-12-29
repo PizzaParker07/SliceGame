@@ -138,6 +138,11 @@ impl Tiles {
         self.version += 1;
     }
 
+    /// Başka yerden gelen, artık kullanılmayan resimler.
+    pub fn discard(&mut self, pictures: impl IntoIterator<Item = Picture>) {
+        self.trash.extend(pictures);
+    }
+
     pub fn take_trash(&mut self) -> Vec<Picture> {
         std::mem::take(&mut self.trash)
     }

@@ -34,17 +34,25 @@ pub struct TileAsk {
     pub tile: Tile,
 }
 
+/// Resim indiren iş parçacıklarının işi.
+enum Want {
+    Tile(TileAsk),
+    Shot(ServerId, String),
+}
+
 pub enum News {
     Online,
     Offline(String),
     Message(ToClient),
     /// `Ok(None)`: karo yok. `Err`: alınamadı, sonra yeniden istenmeli.
     Tile(TileAsk, Result<Option<Drawn>, ()>),
+    /// Yedeğin resmi.
+    Shot(ServerId, String, Option<Picture>),
 }
 
 pub struct Link {
     asks: Sender<ToService>,
-    tiles: Sender<TileAsk>,
+    wants: Sender<Want>,
     pub news: Receiver<News>,
     last: u64,
 }
@@ -58,7 +66,7 @@ struct Door {
 impl Link {
     pub fn open() -> Self {
         let (asks, asked) = channel();
-        let (tiles, wanted) = channel::<TileAsk>();
+        let (wants, wanted) = channel::<Want>();
         let (tell, news) = channel();
         let door = Arc::new(Mutex::new(None::<Door>));
         let wanted = Arc::new(Mutex::new(wanted));
@@ -67,10 +75,20 @@ impl Link {
             thread::spawn(move || {
                 loop {
                     let next = wanted.lock().map(|w| w.recv());
-                    let Ok(Ok(ask)) = next else { return };
-                    let door = door.lock().ok().and_then(|d| d.clone());
-                    let got = door.ok_or(()).and_then(|door| fetch(&door, &ask));
-                    if tell.send(News::Tile(ask, got)).is_err() {
+                    let Ok(Ok(want)) = next else { return };
+                    let door = door.lock().ok().and_then(|d| d.clone()).ok_or(());
+                    let news = match want {
+                        Want::Tile(ask) => {
+                            let got = door.and_then(|door| tile(&door, &ask));
+                            News::Tile(ask, got)
+                        }
+                        Want::Shot(server, backup) => {
+                            let path = format!("/v1/servers/{}/backups/{backup}.png", server.0);
+                            let got = door.and_then(|door| fetch(&door, &path));
+                            News::Shot(server, backup, got.ok().flatten().map(picture))
+                        }
+                    };
+                    if tell.send(news).is_err() {
                         return;
                     }
                 }
@@ -89,7 +107,7 @@ impl Link {
         });
         Self {
             asks,
-            tiles,
+            wants,
             news,
             last: 0,
         }
@@ -103,7 +121,11 @@ impl Link {
     }
 
     pub fn tile(&self, ask: TileAsk) {
-        let _ = self.tiles.send(ask);
+        let _ = self.wants.send(Want::Tile(ask));
+    }
+
+    pub fn shot(&self, server: ServerId, backup: String) {
+        let _ = self.wants.send(Want::Shot(server, backup));
     }
 }
 
@@ -265,17 +287,20 @@ fn world_name(world: World) -> &'static str {
     }
 }
 
-fn fetch(door: &Door, ask: &TileAsk) -> Result<Option<Drawn>, ()> {
+fn tile(door: &Door, ask: &TileAsk) -> Result<Option<Drawn>, ()> {
+    let Tile { zoom, x, z } = ask.tile;
+    let (server, world) = (&ask.server.0, world_name(ask.world));
+    let path = format!("/v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{z}.png");
+    Ok(fetch(door, &path)?.map(|full| drawn(full, zoom)))
+}
+
+fn fetch(door: &Door, path: &str) -> Result<Option<RgbaImage>, ()> {
     let mut stream = dial(door).map_err(drop)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-    let Tile { zoom, x, z } = ask.tile;
     write!(
         stream,
-        "GET /v1/servers/{}/worlds/{}/tiles/{zoom}/{x}/{z}.png HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
-        ask.server.0,
-        world_name(ask.world),
-        door.port,
-        door.token
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        door.port, door.token
     )
     .map_err(drop)?;
     let mut answer = Vec::new();
@@ -286,10 +311,8 @@ fn fetch(door: &Door, ask: &TileAsk) -> Result<Option<Drawn>, ()> {
     let Some(png) = body(&answer)? else {
         return Ok(None);
     };
-    let full = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map_err(drop)?
-        .into_rgba8();
-    Ok(Some(drawn(full, zoom)))
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png);
+    Ok(Some(image.map_err(drop)?.into_rgba8()))
 }
 
 pub fn drawn(full: RgbaImage, zoom: u8) -> Drawn {

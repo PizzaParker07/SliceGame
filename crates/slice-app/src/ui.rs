@@ -237,3 +237,16 @@ pub fn crop(picture: Option<Picture>, middle: Spot, wide: f32, radius: f32) -> i
     .absolute()
     .size_full()
 }
+
+/// Resmin altını yazı için karartır.
+pub fn shade(radius: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(gpui::black().opacity(0.0), 0.3),
+            gpui::linear_color_stop(gpui::black().opacity(0.9), 0.85),
+        ))
+}

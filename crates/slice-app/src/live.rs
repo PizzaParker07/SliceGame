@@ -10,6 +10,7 @@ use slice_proto::{
 
 use crate::{
     art::{Art, face},
+    backups::Backups,
     data::{Person, Stack},
     link::{Link, News, TileAsk},
     map::{Room, Spot, View, Walker},
@@ -35,6 +36,7 @@ enum Wait {
     Inventory(SharedString),
     Map(usize),
     Create,
+    Backups,
     Other,
 }
 
@@ -48,6 +50,7 @@ pub struct Live {
     pub stats: Option<Stats>,
     pub maps: [Option<MapInfo>; 3],
     pub tiles: Tiles,
+    pub backups: Backups,
     focus: [Option<Spot>; 3],
     /// Haritayı kullanıcı oynattı ya da bir oyuncuya açıldı; artık kendiliğinden kaymaz.
     pub settled: [bool; 3],
@@ -101,6 +104,7 @@ impl Live {
             stats: None,
             maps: [None; 3],
             tiles: Tiles::default(),
+            backups: Backups::default(),
             focus: [None; 3],
             settled: [false; 3],
             setup: false,
@@ -201,6 +205,7 @@ impl Shell {
         let picked = self.selected.filter(|i| !self.gone.contains(i));
         let picked = picked.map(|i| self.people[i].name.clone());
         let looking = matches!(self.page, Page::Map | Page::Players);
+        let shelf = self.page == Page::Backups;
         let Some(live) = &mut self.live else { return };
         if live.status == Status::Online && live.current.is_some() {
             for dim in 0..3 {
@@ -216,6 +221,11 @@ impl Shell {
             if live.area(dim).is_some() {
                 let wanted = live.tiles.want(dim, &view, area, live.most(dim));
                 live.ask_tiles(dim, wanted);
+            }
+            if let (true, Some(server)) = (shelf, live.current.clone()) {
+                for backup in live.backups.unseen() {
+                    live.link.shot(server.clone(), backup);
+                }
             }
             let asked = live.waits.values().any(|w| matches!(w, Wait::Inventory(_)));
             if let (Some(name), true, false) = (picked, looking && frame.is_multiple_of(60), asked)
@@ -252,6 +262,13 @@ impl Shell {
             News::Tile(ask, got) => {
                 if Some(&ask.server) == live.current.as_ref() {
                     live.tiles.arrive(dim_of(ask.world), ask.tile, got);
+                }
+            }
+            News::Shot(server, backup, picture) => {
+                if Some(&server) == live.current.as_ref()
+                    && let Some(place) = live.backups.shots.get_mut(&backup)
+                {
+                    *place = picture;
                 }
             }
             News::Message(ToClient::Reply { id, reply }) => {
@@ -302,6 +319,10 @@ impl Shell {
                     fill_bags(person, items);
                 }
             }
+            (Reply::Backups { backups, plan }, Some(Wait::Backups)) => {
+                let old = live.backups.fill(backups, plan);
+                live.tiles.discard(old);
+            }
             (Reply::Map { map }, Some(Wait::Map(dim))) => {
                 let first = live.maps[dim].is_none_or(|m| m.area.is_none()) && map.area.is_some();
                 live.maps[dim] = Some(map);
@@ -339,6 +360,24 @@ impl Shell {
                         Some(id) => self.open_server(id),
                         None => self.wipe(),
                     }
+                }
+            }
+            Event::Backups {
+                server,
+                backups,
+                plan,
+            } if mine(&server) => {
+                let old = live.backups.fill(backups, plan);
+                live.tiles.discard(old);
+            }
+            Event::BackupWork {
+                server,
+                work,
+                error,
+            } if mine(&server) => {
+                live.backups.work = work;
+                if let Some(error) = error {
+                    self.tell(error);
                 }
             }
             Event::Line { server, line } if mine(&server) => self.hear_line(line, true),
@@ -382,6 +421,8 @@ impl Shell {
         self.dim = 0;
         if let Some(live) = &mut self.live {
             live.tiles.clear();
+            let shots = std::mem::take(&mut live.backups).shots;
+            live.tiles.discard(shots.into_values().flatten());
             live.maps = [None; 3];
             live.focus = [None; 3];
             live.settled = [false; 3];
@@ -409,6 +450,9 @@ impl Shell {
             Wait::History,
         );
         live.ask(Ask::Players { server: id }, Wait::Players);
+        if let Some(server) = live.current.clone() {
+            live.ask(Ask::Backups { server }, Wait::Backups);
+        }
         (0..3).for_each(|dim| live.ask_map(dim));
     }
 
@@ -433,6 +477,13 @@ impl Shell {
             memory_mb: live.draft.1,
         };
         live.ask(Ask::Create { server }, Wait::Create);
+    }
+
+    /// Seçili sunucuya istek; örnek gezilirken etkisizdir.
+    pub fn order(&mut self, ask: impl FnOnce(ServerId) -> Ask) {
+        if let Some(live) = &mut self.live {
+            live.send(ask);
+        }
     }
 
     pub fn save_draft(&mut self) {
