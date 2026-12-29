@@ -1,0 +1,26 @@
+<!doctype html><html lang=tr><meta charset=utf8><link rel=stylesheet href="node_modules/@fontsource-variable/geist/index.css"><style>
+*{box-sizing:border-box;margin:0}body{width:1440px;height:900px;overflow:hidden;position:relative;color:#eef9f6;font:400 17px/1.35 "Geist Variable";background:linear-gradient(#041a26,#0b4150 34%,#2b7c80 58%,#8fc3ad 74%)}svg{position:absolute;inset:0}
+nav{position:absolute;left:56px;right:56px;top:36px;display:flex;gap:34px;align-items:center;font-size:17px}nav b{font-weight:600;font-size:19px;margin-right:16px}nav a{color:#eef9f6b0}nav a.on{color:#fff}nav .r{margin-left:auto;display:flex;gap:24px}.ic{width:19px;height:19px;background:#eef9f6d0;-webkit-mask:var(--i) center/contain no-repeat}
+.t{position:absolute;left:0;right:0;top:128px;text-align:center}.t h1{font-size:256px;line-height:.86;font-weight:200;letter-spacing:-.07em;margin-left:-18px}.t p{font-size:25px;margin-top:26px;font-weight:300}
+.f{position:absolute;transform:translate(-50%,0);text-align:center;font-size:15px;font-weight:500;text-shadow:0 1px 8px #02141b}
+.say{position:absolute;font-size:18px;font-weight:400;text-shadow:0 1px 10px #02141b;white-space:nowrap}
+.bt{position:absolute;left:56px;right:56px;bottom:38px;display:flex;justify-content:space-between;align-items:flex-end}.bt div{font-size:15px;color:#cfe6e0}.bt div b{display:block;font-size:38px;font-weight:300;letter-spacing:-.04em;color:#fff;line-height:1.1}
+.bt .go{display:flex;gap:10px}.bt .go a{height:50px;border-radius:25px;padding:0 24px;background:#eef9f6;color:#06222b;font-weight:600;font-size:16px;display:grid;place-items:center}.bt .go a.q{background:#eef9f624;color:#fff}
+.arc{font:500 15px "Geist Variable"}
+</style><svg id=sv width=1440 height=900></svg>
+<nav><b>Kuzey Adası</b><a class=on>Şimdi</a><a>Harita</a><a>Oyuncular</a><a>Sohbet</a><a>Konsol</a><a>Eklentiler</a><div class=r><div class=ic style="--i:url(icons/magnifying-glass-bold.svg)"></div><div class=ic style="--i:url(icons/minus-bold.svg)"></div><div class=ic style="--i:url(icons/square-bold.svg);width:15px"></div><div class=ic style="--i:url(icons/x-bold.svg)"></div></div></nav>
+<div class=t><h1>22.40</h1><p>Ada sakin, 24 kişi ateş başında</p></div><div id=fl></div>
+<div class=bt><div>Sunucu 5 saattir açık<b>%37 işlemci</b></div><div>Bellek<b>9,3 GB</b></div><div>Wipe'a kalan<b>3 gün</b></div><div>Son yedek<b>15.00</b></div><div class=go><a class=q>Yeniden başlat</a><a>Durdur</a></div></div>
+<script>
+{let s=11;const R=()=>(s=(s*16807)%2147483647)/2147483647,H=n=>{n=Math.sin(n*127.1)*43758.5453;return n-Math.floor(n)},N=x=>{const i=Math.floor(x),f=x-i,u=f*f*(3-2*f);return H(i)*(1-u)+H(i+1)*u},F=(x,o=5)=>{let a=.5,t=0,q=0;for(let i=0;i<o;i++){t+=a*N(x);q+=a;a*=.5;x=x*2.1+9.7}return t/q};
+let o='<defs><radialGradient id=mg><stop offset=0 stop-color=#e9fff6 stop-opacity=.55 /><stop offset=1 stop-color=#e9fff6 stop-opacity=0 /></radialGradient><radialGradient id=fg><stop offset=0 stop-color=#ffb454 stop-opacity=.95 /><stop offset=.25 stop-color=#ff8a2a stop-opacity=.45 /><stop offset=1 stop-color=#ff8a2a stop-opacity=0 /></radialGradient><linearGradient id=mist x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color=#bfe6d6 stop-opacity=0 /><stop offset=1 stop-color=#bfe6d6 stop-opacity=.35 /></linearGradient></defs>';
+for(let i=0;i<190;i++)o+=`<circle cx=${R()*1440} cy=${R()**1.6*430} r=${.5+R()*1.1} fill=#fff opacity=${.25+R()*.7} />`;
+o+='<circle cx=1186 cy=214 r=190 fill=url(#mg) /><circle cx=1186 cy=214 r=58 fill=#f3fff8 /><g fill=#cfe9dc><circle cx=1168 cy=200 r=12 /><circle cx=1204 cy=226 r=9 /><circle cx=1188 cy=246 r=6 /><circle cx=1210 cy=190 r=5 /></g>';
+const L=[[540,210,.0042,'#4d9290',3],[600,170,.0052,'#2f7277',21],[655,130,.0046,'#1b555e',47],[720,95,.0040,'#0d3a45',71],[792,70,.0036,'#062630',95]],Y=[];
+L.forEach(([b,a,f,c,k],n)=>{const y=x=>b-(F(x*f+k)**(n<2?1.9:1.4))*a*1.6+a*.35;Y.push(y);let d=`M0 900`;for(let x=0;x<=1440;x+=4)d+=`L${x} ${y(x).toFixed(1)}`;o+=`<path d="${d}L1440 900Z" fill=${c} />`;
+if(n<2){let e='';for(let x=0;x<1440;x+=4){const p=y(x);if(p<b-a*.42){const g=v=>{const q=y(v);return q+Math.max(0,Math.min(1,(b-a*.42-q)/46))*(10+F(v*.09)*44)};e+=`M${x} ${p}L${x+4.3} ${y(x+4)}L${x+4.3} ${g(x+4)}L${x} ${g(x)}z`}}o+=`<path d="${e}" fill=#dff5ec opacity=${n?'.5':'.7'} />`}
+if(n>1){let t='';const h=[0,0,13,24,42][n],st=[0,0,5,8,13][n];for(let x=0;x<1440;x+=st*(.6+R()*.9)){if(F(x*.012+k*2)<.42)continue;const p=y(x)+3,q=h*(.6+R()*.8),w=q*.27;t+=`M${x-w} ${p}L${x} ${p-q}L${x+w} ${p}Z`}o+=`<path d="${t}" fill=${c} />`}
+if(n<4)o+=`<rect y=${b-40} width=1440 height=150 fill=url(#mist) opacity=${.55-n*.12} />`});
+const fires=[[210,2,'Baran'],[372,3,'Lodos'],[540,2,'Mira ve Defne'],[1010,3,'Asya'],[1262,2,'Alaz'],[760,3,'suSam'],[1130,2,''],[660,2,''],[92,3,''],[890,2,''],[1370,3,'']];let lab='';fires.forEach(([x,l,n])=>{const y=Y[l](x)+(l==3?26:20),r=l==3?60:38;o+=`<circle cx=${x} cy=${y} r=${r} fill=url(#fg) /><path d="M${x-4} ${y+3}q-1-6 4-12q5 6 4 12z" fill=#ffe2a0 />`;if(n)lab+=`<div class=f style="left:${x}px;top:${y+13}px">${n}</div>`});fl.innerHTML=lab+`<div class=say style="left:398px;top:${Y[3](372)-32}px">“karakola gelen var mı”</div><div class=say style="left:1036px;top:${Y[3](1010)-34}px">“gece bitmeden dönelim”</div>`;
+sv.innerHTML=o}
+</script>
