@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/slice-map", "crates/slice-app", "tools/harita"]
+members = ["crates/*", "tools/harita"]
 default-members = ["crates/slice-app"]
 
 [workspace.package]
@@ -13,6 +13,9 @@ gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
 wgpu = "31"
 glam = { version = "0.30", features = ["bytemuck"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slice-proto = { path = "crates/slice-proto" }
 bytemuck = { version = "1", features = ["derive"] }
 
 [profile.dev]

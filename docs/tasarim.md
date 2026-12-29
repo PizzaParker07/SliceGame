@@ -1,6 +1,6 @@
 # Görsel dil
 
-Ölçü: RustNull'un yönetim paneli.
+Ana tasarım: `docs/taslaklar/A-minecraft`. Aşağıdaki notlar eski sürüme aittir, arayüz yenilenince güncellenecek.
 
 - **Nötr gri.** Menü `#1B1B1B`, sayfa `#151515`. Renk yalnızca anlam taşır: yeşil çevrimiçi, turuncu olay, kırmızı tehlike.
 - **Solda tek menü.** Gruplu, dolu simgeli, arama üstte. Menüde sunucu listesi yoktur.

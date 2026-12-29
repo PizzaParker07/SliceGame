@@ -1,0 +1,10 @@
+# SliceGame
+
+Açık kaynak oyun sunucusu yöneticisi. Önce Minecraft, sonra Rust. Tamamı Rust dili, arayüz GPUI.
+
+- Önce `docs/mimari.md` dosyasını oku. Crate sınırlarına uy.
+- Kod adları İngilizce; yorumlar, belgeler ve kullanıcıya görünen yazılar Türkçe.
+- Her değişiklikte: `cargo fmt --all`, `cargo clippy -p <crate> --all-targets` (uyarısız), `cargo test -p <crate>`.
+- Yeni bağımlılık eklemeden önce gerçekten gerekli mi bak. GPL/AGPL bağımlılık ekleme.
+- Oyunların dosyalarını (doku, model, ses) repoya koyma.
+- Tasarım: `docs/taslaklar/A-minecraft` (ana hedef) ve `docs/taslaklar/A`.

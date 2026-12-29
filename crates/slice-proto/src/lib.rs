@@ -1,0 +1,307 @@
+//! Servis ile arayüzün konuştuğu dil. İki taraf da yalnızca bu türleri kullanır.
+//!
+//! Taşıma: `ws://127.0.0.1:<port>/v1`, her çerçeve bir [`ToService`] ya da [`ToClient`] (JSON).
+//! Harita karoları: `GET /v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{z}.png`.
+//! Ayrıntılar: docs/mimari.md
+
+use serde::{Deserialize, Serialize};
+
+pub const PROTOCOL: u32 = 1;
+
+/// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ServerId(pub String);
+
+impl ServerId {
+    pub fn parse(text: &str) -> Option<Self> {
+        let ok = (1..=40).contains(&text.len())
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !text.starts_with('-');
+        ok.then(|| Self(text.to_owned()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Game {
+    Minecraft,
+    Rust,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum State {
+    /// Dosyalar indiriliyor ya da güncelleniyor. `done` 0..=1.
+    Installing {
+        step: String,
+        done: f32,
+    },
+    /// Kullanıcı Minecraft EULA'sını onaylamadan sunucu açılmaz.
+    NeedsEula,
+    Stopped,
+    Starting,
+    Running {
+        since_ms: u64,
+    },
+    Stopping,
+    /// Beklenmedik kapanış.
+    Crashed {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Server {
+    pub id: ServerId,
+    pub name: String,
+    pub game: Game,
+    /// Örneğin "Paper 26.4.1".
+    pub version: String,
+    pub port: u16,
+    pub slots: u32,
+    pub memory_mb: u32,
+    #[serde(flatten)]
+    pub state: State,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NewServer {
+    pub name: String,
+    pub game: Game,
+    /// Boşsa en yeni kararlı sürüm.
+    pub version: Option<String>,
+    pub port: u16,
+    pub slots: u32,
+    pub memory_mb: u32,
+}
+
+/// Minecraft dünyaları. Rust'ta tek dünya vardır ve `Overworld` sayılır.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum World {
+    Overworld,
+    Nether,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    pub world: World,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameMode {
+    Survival,
+    Creative,
+    Adventure,
+    Spectator,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    /// "minecraft:diamond_sword"
+    pub id: String,
+    pub count: u32,
+    pub slot: i32,
+}
+
+/// Bilinmeyen değer `None` olur; servis uydurmaz, arayüz o alanı göstermez.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Player {
+    pub uuid: String,
+    pub name: String,
+    pub position: Option<Position>,
+    /// 0..=20
+    pub health: Option<f32>,
+    /// 0..=20
+    pub food: Option<u32>,
+    pub level: Option<u32>,
+    /// Sonraki seviyeye kalan yolun oranı, 0..=1.
+    pub progress: Option<f32>,
+    pub mode: Option<GameMode>,
+    pub joined_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKind {
+    Info,
+    Warn,
+    Error,
+    Chat,
+    /// Arayüzden yazılan komut.
+    Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub at_ms: u64,
+    pub kind: LineKind,
+    /// `Chat` için konuşan oyuncu.
+    pub who: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stats {
+    /// İşlemci, bütün çekirdeklerin yüzdesi 0..=100.
+    pub cpu: f32,
+    pub memory_mb: u32,
+    pub tps: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToService {
+    pub id: u64,
+    #[serde(flatten)]
+    pub ask: Ask,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum Ask {
+    /// Bağlantının ilk iletisi olmak zorunda.
+    Hello {
+        protocol: u32,
+        token: String,
+    },
+    Servers,
+    Create {
+        server: NewServer,
+    },
+    /// Yalnızca kullanıcı arayüzde açıkça onaylayınca gönderilir.
+    AcceptEula {
+        server: ServerId,
+    },
+    Start {
+        server: ServerId,
+    },
+    Stop {
+        server: ServerId,
+    },
+    Restart {
+        server: ServerId,
+    },
+    Console {
+        server: ServerId,
+        line: String,
+    },
+    /// Son satırlar, eskiden yeniye.
+    History {
+        server: ServerId,
+        limit: u32,
+    },
+    Players {
+        server: ServerId,
+    },
+    Inventory {
+        server: ServerId,
+        player: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToClient {
+    Reply {
+        id: u64,
+        reply: Reply,
+    },
+    /// Kullanıcıya gösterilebilir Türkçe açıklama.
+    Failed {
+        id: u64,
+        message: String,
+    },
+    Event {
+        event: Event,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum Reply {
+    Done,
+    Servers { servers: Vec<Server> },
+    Created { server: Server },
+    History { lines: Vec<Line> },
+    Players { players: Vec<Player> },
+    Inventory { items: Vec<Item> },
+}
+
+/// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Server {
+        server: Server,
+    },
+    Line {
+        server: ServerId,
+        line: Line,
+    },
+    /// Listenin tamamı, en çok saniyede iki kez.
+    Players {
+        server: ServerId,
+        players: Vec<Player>,
+    },
+    Stats {
+        server: ServerId,
+        stats: Stats,
+    },
+    /// Bu karo değişti, yeniden istenmeli.
+    Tile {
+        server: ServerId,
+        world: World,
+        zoom: u8,
+        x: i32,
+        z: i32,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_ids_cannot_leave_their_folder() {
+        assert!(ServerId::parse("koy-smp").is_some());
+        for bad in ["", "..", "a/b", "Koy", "-x", "köy", &"a".repeat(41)] {
+            assert!(ServerId::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn messages_survive_the_wire() {
+        let id = ServerId("koy-smp".into());
+        let ask = ToService {
+            id: 7,
+            ask: Ask::Start { server: id.clone() },
+        };
+        let text = serde_json::to_string(&ask).unwrap();
+        assert_eq!(text, r#"{"id":7,"ask":"start","server":"koy-smp"}"#);
+        assert_eq!(serde_json::from_str::<ToService>(&text).unwrap(), ask);
+
+        let server = Server {
+            id,
+            name: "Köy SMP".into(),
+            game: Game::Minecraft,
+            version: "Paper 26.4.1".into(),
+            port: 25565,
+            slots: 40,
+            memory_mb: 4096,
+            state: State::Running { since_ms: 5 },
+        };
+        let event = ToClient::Event {
+            event: Event::Server { server },
+        };
+        let text = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<ToClient>(&text).unwrap(), event);
+    }
+}

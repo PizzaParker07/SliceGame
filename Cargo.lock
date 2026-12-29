@@ -4568,6 +4568,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "slice-proto"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "slotmap"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
