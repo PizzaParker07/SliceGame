@@ -23,6 +23,7 @@ use crate::{
     Result, allow,
     backup::Shelf,
     console,
+    explore::Explorer,
     files::{self, now_ms},
     harmwork::Harms,
     install::{Sources, Web},
@@ -119,6 +120,8 @@ pub struct Data {
     pub backup_tried: Option<Instant>,
     /// Süreç varken dolu: başlarken yüklediği eklentiler.
     pub loaded: Option<Loaded>,
+    /// Son okunan TPS; süreç yokken `None`.
+    pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
     invite_only: bool,
     restart: bool,
@@ -140,6 +143,7 @@ pub struct Instance {
     offers: Mutex<Vec<modrinth::Plan>>,
     pub harms: Harms,
     pub rules: Rules,
+    pub explorer: Explorer,
 }
 
 impl Instance {
@@ -241,6 +245,7 @@ impl Instance {
             slots: record.slots,
             memory_mb: record.memory_mb,
             invite_only: data.invite_only,
+            seed: None,
             state: data.state.clone(),
         }
     }
@@ -452,6 +457,10 @@ impl Service {
                 .into_iter()
                 .chain(work)
                 .chain(plugins)
+                .chain(instance.explorer.work().map(|work| Event::Explore {
+                    server: instance.id.clone(),
+                    work: Some(work),
+                }))
                 .collect::<Vec<_>>()
             })
             .collect()
@@ -625,6 +634,16 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
+            Ask::Explore {
+                server,
+                world,
+                center,
+                radius,
+            } => self.explore(&server, world, center, radius).await,
+            Ask::StopExplore { server } => self.stop_explore(&server).await,
+            Ask::Places { .. } | Ask::Textures { .. } | Ask::GetTextures { .. } => {
+                Err("Bu özellik henüz hazır değil.".into())
+            }
             Ask::Start { server } => self.start(&self.instance(&server)?),
             Ask::Stop { server } => self.stop(&self.instance(&server)?, false),
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
@@ -689,6 +708,7 @@ impl Service {
             offers: Mutex::default(),
             harms: Harms::default(),
             rules: Rules::default(),
+            explorer: Explorer::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
@@ -995,6 +1015,13 @@ impl Service {
             Ok(child) => {
                 let (service, started) = (self.clone(), instance.clone());
                 tokio::spawn(async move { service.publish_plugins(&started).await });
+                let (service, started) = (self.clone(), instance.clone());
+                let settled = tokio::spawn(async move {
+                    while !matches!(started.lock().state, State::Running { .. }) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    service.settle_world(started).await;
+                });
                 let marker = instance.folder.join(RUNNING);
                 if let Some(running) = child.id().and_then(Running::of)
                     && let Ok(text) = serde_json::to_vec(&running)
@@ -1004,6 +1031,7 @@ impl Service {
                 }
                 let stop_after = self.0.config.stop_after;
                 let state = process::supervise(&instance, child, &mut input, stop_after).await;
+                settled.abort();
                 let _ = fs::remove_file(marker);
                 state
             }
@@ -1016,6 +1044,7 @@ impl Service {
             let mut data = instance.lock();
             data.input = None;
             data.loaded = None;
+            data.tps = None;
             instance.read_invite_only(&mut data);
             instance.set(&mut data, state);
             std::mem::take(&mut data.restart)
@@ -1061,6 +1090,7 @@ impl Service {
             listed.plugins.loaded()
         });
         instance.lock().loaded = Some(loaded.await.unwrap_or_default());
+        instance.explorer.before_start(&instance.folder);
         process::spawn(&java, &instance.folder, record.memory_mb, &start)
     }
 
@@ -1194,6 +1224,7 @@ impl Data {
             backup_tried: None,
             loaded: None,
             invite_only: false,
+            tps: None,
             restart: false,
             cancel: None,
         }
@@ -1223,6 +1254,7 @@ fn load(
         offers: Mutex::default(),
         harms: Harms::default(),
         rules: Rules::default(),
+        explorer: Explorer::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,

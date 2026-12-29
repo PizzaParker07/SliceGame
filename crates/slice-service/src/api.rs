@@ -154,6 +154,9 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Allow { .. }
                             | Ask::Harms { .. }
                             | Ask::GameSettings { .. }
+                            | Ask::Explore { .. }
+                            | Ask::StopExplore { .. }
+                            | Ask::Places { .. }
                             | Ask::SetGame { .. }
                             | Ask::Versions { .. }
                             | Ask::Plugins { .. }
