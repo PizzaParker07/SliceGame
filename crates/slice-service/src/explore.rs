@@ -233,13 +233,14 @@ impl Explorer {
     }
 
     /// Oyun başlatılmadan önce: dünya yoksa birazdan kurulacaktır.
-    pub fn before_start(&self, folder: &Path) {
+    /// Öyleyse `true`.
+    pub fn before_start(&self, folder: &Path) -> bool {
         let world = world_folder(folder);
-        if world.is_some_and(|world| !level::file(&world).exists())
-            && let Err(e) = self.journal(folder, |journal| journal.first = true)
-        {
+        let new = world.is_some_and(|world| !level::file(&world).exists());
+        if new && let Err(e) = self.journal(folder, |journal| journal.first = true) {
             eprintln!("{e}");
         }
+        new
     }
 
     /// `stop`'tan hemen önce yazılacaklar: zorla yüklenenler dünyada kalmasın.
@@ -425,9 +426,19 @@ impl Service {
         }
     }
 
+    /// Tohumu oyunun kendisi söyler; dosya düzeni sürüme göre değişir.
+    async fn learn_seed(&self, instance: &Arc<Instance>) {
+        if let Ok(console) = self.explore_console(instance)
+            && let Ok(Some(seed)) = ask(&console, "seed".into(), Expect::Seed).await
+        {
+            instance.set_seed(Some(seed));
+        }
+    }
+
     /// Sunucu hazır olunca: geçen seferden kalanı temizler, yeni dünyanın çevresini üretir.
     pub(crate) async fn settle_world(&self, instance: Arc<Instance>) {
         let folder = instance.folder().to_owned();
+        self.learn_seed(&instance).await;
         let journal = instance
             .explorer
             .journal(&folder, |journal| journal.clone());

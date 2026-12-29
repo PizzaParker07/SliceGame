@@ -276,6 +276,12 @@ fn rule_line(text: &str) -> Option<(&str, &str, bool)> {
     Some((name, value.trim_start_matches(':').trim(), set))
 }
 
+/// `Seed: [-4172144997902289642]`
+fn seed_line(text: &str) -> Option<&str> {
+    let seed = text.strip_prefix("Seed: ")?.trim_matches(['[', ']']);
+    seed.parse::<i64>().is_ok().then_some(seed)
+}
+
 fn forced_line(text: &str) -> bool {
     let starts = [
         "Marked ",
@@ -318,6 +324,8 @@ pub enum Expect {
     Forced,
     /// Bir yer yüklü mü: "yes" ya da "no".
     Loaded,
+    /// Dünyanın tohumu.
+    Seed,
 }
 
 /// `None`: oyun böyle bir kural tanımıyor.
@@ -374,6 +382,7 @@ impl Dialog {
                 .map(|(_, v, _)| v.to_owned()),
             Expect::Difficulty => difficulty_line(text).map(word),
             Expect::Forced => forced_line(text).then(|| text.to_owned()),
+            Expect::Seed => seed_line(text).map(str::to_owned),
             Expect::Loaded => loaded_line(text).map(str::to_owned),
         };
         if answer.is_none() && !unknown {
@@ -458,7 +467,7 @@ async fn names(instance: &Instance, console: &Console) -> Result<Option<Names>> 
 
 async fn read(instance: &Instance, console: &Console) -> Result<Option<Names>> {
     let names = names(instance, console).await?;
-    let mut last = GameSettings::default();
+    let mut absent = Vec::new();
     let mut fire = None;
     if let Some(names) = names {
         // Hepsi birlikte yazılır; yanıtlar aynı sırayla gelir.
@@ -479,16 +488,25 @@ async fn read(instance: &Instance, console: &Console) -> Result<Option<Names>> {
         for (rule, answer) in asked {
             let answer = answer.map_err(|_| "Sunucu komutları okumuyor.")?;
             let value = answer.await.map_err(|_| "Sunucu kapandı.")??;
-            rule.put(&mut last, value.as_deref());
+            if value.is_none() {
+                absent.push(*rule);
+            }
             if *rule == Rule::Fire {
                 fire = value.and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0);
             }
         }
     }
+    if names.is_none() {
+        absent.extend(RULES);
+    }
     let level = say(console, "difficulty".into(), Expect::Difficulty, false).await?;
-    last.difficulty = level.as_deref().and_then(difficulty);
     instance.rules.edit(instance.folder(), |store| {
-        store.last = last;
+        // Değerleri `heard` satırlar geldikçe yazdı; burada yeniden yazmak, okuma sürerken
+        // yapılan bir değişikliği eskisiyle ezerdi.
+        for rule in absent {
+            rule.put(&mut store.last, None);
+        }
+        store.last.difficulty = level.as_deref().and_then(difficulty);
         store.fire = fire.or(store.fire);
     });
     Ok(names)

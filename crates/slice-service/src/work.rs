@@ -641,6 +641,7 @@ impl Service {
             data.record = record;
             data.state = server.resting();
             server.read_invite_only(&mut data);
+            server.read_seed(&mut data);
             server.rules.forget();
             drop(data);
             settle(&root, &id);

@@ -75,6 +75,12 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 `flush` kullanılmaz, çünkü sunucuyu bütün yazma bitene kadar durdurur. Gerçek sunucuda TPS etkisi ölçülmedi.
 
+### Tohum
+
+- `NewServer.seed` sunucu kurulurken `server.properties` içindeki `level-seed` satırına yazılır. Oyun bunu yalnızca dünyayı kurarken okur; metin de olabilir (en çok 100 karakter).
+- `Server.seed` dünyanın gerçek tohumudur. Sunucu açılınca konsola `seed` yazılarak öğrenilir, `slice.json` içinde saklanır. Sunucu kapalıyken dünya dosyasından okunur: 26.x'te `data/minecraft/world_gen_settings.dat`, daha eskilerde `level.dat`.
+- Dünya yokken `None`'dır; dünya silinip yeniden kurulursa yeniden öğrenilir.
+
 ## Sunucu türleri
 
 `src/software.rs`. Kaynaklar: [`docs/turler.md`](../../docs/turler.md).

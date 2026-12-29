@@ -3090,3 +3090,42 @@ async fn exploring_needs_room_on_the_disk() {
             .contains("yeterli yer yok")
     );
 }
+
+#[tokio::test]
+async fn the_seed_is_asked_for_and_learned() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let bad = NewServer {
+        seed: Some("a\nb".into()),
+        ..new_server()
+    };
+    assert!(c.ask(Ask::Create { server: bad }).await.is_err());
+    let server = NewServer {
+        seed: Some(" köy evi ".into()),
+        ..new_server()
+    };
+    let Ok(Reply::Created { server }) = c.ask(Ask::Create { server }).await else {
+        panic!()
+    };
+    assert_eq!(server.seed, None, "dünya daha yok");
+    c.states(|s| *s == State::NeedsEula).await;
+    let id = server.id;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let properties = fs::read_to_string(folder.join("server.properties")).unwrap();
+    assert!(
+        properties.contains("level-seed=k\\u00f6y evi\n"),
+        "{properties}"
+    );
+    accept(c, &id).await;
+    let seed = "-4172144997902289642";
+    c.done(Ask::Start { server: id.clone() }).await;
+    c.event(|e| match e {
+        Event::Server { server } => (server.seed.as_deref() == Some(seed)).then_some(()),
+        _ => None,
+    })
+    .await;
+    c.stop(&id).await;
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    assert_eq!(again.servers()[0].seed.as_deref(), Some(seed));
+}
