@@ -134,6 +134,19 @@ pub fn spawn(world: &Path) -> Option<[i32; 2]> {
     Some([narrow(data.get("SpawnX")?)?, narrow(data.get("SpawnZ")?)?])
 }
 
+/// Dünyanın tohumu.
+pub fn seed(world: &Path) -> Option<i64> {
+    // 26.x'te ayrı dosyada, öncesinde level.dat'ın içinde.
+    let own = read(&world.join("data/minecraft/world_gen_settings.dat"));
+    let new = || own.as_ref()?.get("data")?.get("seed")?.int();
+    let root = read(&file(world));
+    let old = || {
+        let settings = root.as_ref()?.get("Data")?.get("WorldGenSettings")?;
+        settings.get("seed")?.int()
+    };
+    new().or_else(old)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -163,7 +176,7 @@ pub mod tests {
     }
 
     #[test]
-    fn spawn_is_read_from_both_layouts() {
+    fn spawn_and_seed_are_read_from_both_layouts() {
         let name = format!("slice-dunya-{}", files::random_hex(8).unwrap());
         let dir = files::Temporary(std::env::temp_dir().join(name));
         assert_eq!(spawn(&dir.0), None);
@@ -185,6 +198,17 @@ pub mod tests {
         let new = compound(&[("spawn", 10, compound(&[("pos", 11, pos)]))]);
         write(&file(&dir.0), &compound(&[("Data", 10, new)]));
         assert_eq!(spawn(&dir.0), Some([320, -5]));
+
+        assert_eq!(seed(&dir.0), None);
+        let settings = |seed: i64| compound(&[("seed", 4, seed.to_be_bytes().to_vec())]);
+        let old = compound(&[("WorldGenSettings", 10, settings(-7))]);
+        write(&file(&dir.0), &compound(&[("Data", 10, old)]));
+        assert_eq!(seed(&dir.0), Some(-7));
+        // Ondalığa çevrilse son haneleri bozulurdu.
+        let big = -4_172_144_997_902_289_642;
+        let own = dir.0.join("data/minecraft/world_gen_settings.dat");
+        write(&own, &compound(&[("data", 10, settings(big))]));
+        assert_eq!(seed(&dir.0), Some(big));
 
         // Bozuk dosya: yalan uzunluk, yarım veri, düz yazı.
         let lie = [&i32::MAX.to_be_bytes()[..], &[0; 8]].concat();

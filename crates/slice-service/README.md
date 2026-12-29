@@ -53,6 +53,13 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - `Ask::Map` gelince o dünyanın karoları arka planda, tek iş parçacığıyla ve yakından uzağa çizilir; uzak zoom istendiğinde altı hazır olur. Bakan kalmayınca durur.
 - Yakın karolar (zoom 0–2) aynı anda en çok üç, uzaklar tek tek çizilir. Uzak bir karo yakınları bekletmez.
 
+### 3B parçalar
+
+- `/v1/servers/{server}/worlds/{world}/solid/{x}/{z}.bin`: 32×32 blok, biçimi `slice_proto::solid`. `/v1/servers/{server}/atlas.png`: parçaların dokusu. İkisi de `Bearer` ister. Orada bitmiş chunk yoksa 404.
+- Parçayı `slice-mcmap` örer (sentetik dünyada ortalama 23 ms, 240 KB). Aynı anda en çok üç parça örülür; karolarla sırası ayrıdır.
+- Örülenler bellekte tutulur: en çok 128 MB, arayüz kapanınca boşalır. Dünyanın herhangi bir bölge dosyası yeniden yazılınca hepsi eskimiş sayılır, yani oyuncu varken önbellek az işe yarar.
+- Yalnızca kuşbakışı görünüşü değiştiren kayıtlar `Event::Tiles` ile duyurulur. Yer altındaki ya da çatı altındaki değişiklik, parça yeniden istenince görünür.
+
 ### Arazi üretimi
 
 `src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, hepsi bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
@@ -74,6 +81,12 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - kimse `save-off` yazmamış; yazdıysa büyük olasılıkla yedek alıyordur ve kopyalanan dünyaya yazmak yedeği bozar.
 
 `flush` kullanılmaz, çünkü sunucuyu bütün yazma bitene kadar durdurur. Gerçek sunucuda TPS etkisi ölçülmedi.
+
+### Tohum
+
+- `NewServer.seed` sunucu kurulurken `server.properties` içindeki `level-seed` satırına yazılır. Oyun bunu yalnızca dünyayı kurarken okur; metin de olabilir (en çok 100 karakter).
+- `Server.seed` dünyanın gerçek tohumudur. Sunucu açılınca konsola `seed` yazılarak öğrenilir, `slice.json` içinde saklanır. Sunucu kapalıyken dünya dosyasından okunur: 26.x'te `data/minecraft/world_gen_settings.dat`, daha eskilerde `level.dat`.
+- Dünya yokken `None`'dır; dünya silinip yeniden kurulursa yeniden öğrenilir.
 
 ## Sunucu türleri
 

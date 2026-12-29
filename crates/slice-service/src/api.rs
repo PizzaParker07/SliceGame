@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Router,
+    body::Bytes,
     extract::{
         Path, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -28,10 +29,24 @@ pub struct TileRequest {
     pub z: i32,
 }
 
-/// Harita karosu çizen parça.
+/// 32×32 blokluk 3B parça; `x` ve `z` blok konumunun 32'ye bölümü.
+pub struct PieceRequest {
+    pub server: ServerId,
+    pub folder: PathBuf,
+    pub world: World,
+    pub x: i32,
+    pub z: i32,
+}
+
+/// Harita karosu çizen ve 3B parça ören bölüm. Hepsi engelleyen işlere ayrılmış iş
+/// parçacığında çağrılır.
 pub trait TileSource: Send + Sync + 'static {
-    /// 512×512 PNG; karo yoksa `None`. Engelleyen işlere ayrılmış iş parçacığında çağrılır.
+    /// 512×512 PNG; karo yoksa `None`.
     fn tile(&self, request: &TileRequest) -> Option<Vec<u8>>;
+    /// `slice_proto::solid` biçiminde; orada tamamlanmış chunk yoksa `None`.
+    fn piece(&self, request: &PieceRequest) -> Option<Bytes>;
+    /// Parçaların dokusu, PNG. Dünya yokken de vardır.
+    fn atlas(&self, server: &ServerId, folder: &std::path::Path) -> Option<Vec<u8>>;
 }
 
 struct Api {
@@ -41,6 +56,7 @@ struct Api {
     /// Uzak zoom uzun sürebilir ve zaten tek tek çizilir; yakın karoların yerini tutmasın.
     near: Arc<Semaphore>,
     far: Arc<Semaphore>,
+    pieces: Arc<Semaphore>,
 }
 
 impl Api {
@@ -58,6 +74,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         tiles,
         near: Arc::new(Semaphore::new(3)),
         far: Arc::new(Semaphore::new(1)),
+        pieces: Arc::new(Semaphore::new(3)),
     });
     Router::new()
         .route("/v1", get(connect))
@@ -65,6 +82,11 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
             "/v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{file}",
             get(tile),
         )
+        .route(
+            "/v1/servers/{server}/worlds/{world}/solid/{x}/{file}",
+            get(piece),
+        )
+        .route("/v1/servers/{server}/atlas.png", get(atlas))
         .route("/v1/servers/{server}/backups/{file}", get(backup_picture))
         .route(
             "/v1/servers/{server}/harms/{harm}/{file}",
@@ -334,17 +356,75 @@ async fn tile(
         return StatusCode::NOT_FOUND.into_response();
     };
     let queue = if zoom <= 2 { &api.near } else { &api.far };
+    let tiles = api.tiles.clone();
+    in_turn(queue, "image/png", move || tiles.tile(&request)).await
+}
+
+async fn piece(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path((server, world, x, file)): Path<(String, String, i32, String)>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let request = || {
+        let server = ServerId::parse(&server)?;
+        Some(PieceRequest {
+            folder: api.service.map_folder(&server)?,
+            server,
+            world: serde_json::from_value(world.into()).ok()?,
+            x,
+            z: file.strip_suffix(".bin")?.parse().ok()?,
+        })
+    };
+    let Some(request) = request() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tiles = api.tiles.clone();
+    let kind = "application/octet-stream";
+    in_turn(&api.pieces, kind, move || tiles.piece(&request)).await
+}
+
+async fn atlas(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(server): Path<String>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let server = ServerId::parse(&server);
+    let place = server.and_then(|id| Some((api.service.map_folder(&id)?, id)));
+    let Some((folder, server)) = place else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tiles = api.tiles.clone();
+    let draw = move || tiles.atlas(&server, &folder);
+    in_turn(&api.pieces, "image/png", draw).await
+}
+
+/// Sırası gelince çizer. İstemci vazgeçse de çizim sürer; sırası ancak bitince boşalır.
+async fn in_turn<T: IntoResponse + Send + 'static>(
+    queue: &Arc<Semaphore>,
+    kind: &'static str,
+    draw: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Response {
     let Ok(turn) = queue.clone().acquire_owned().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let tiles = api.tiles.clone();
-    // İstemci vazgeçse de çizim sürer; sırası ancak bitince boşalır.
     let draw = move || {
         let _turn = turn;
-        tiles.tile(&request)
+        draw()
     };
     match tokio::task::spawn_blocking(draw).await {
-        Ok(Some(png)) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        // Tür en son yazılır: gövdenin kendi türünün yerine geçer.
+        Ok(Some(body)) => {
+            let mut response = body.into_response();
+            let kind = header::HeaderValue::from_static(kind);
+            response.headers_mut().insert(header::CONTENT_TYPE, kind);
+            response
+        }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }

@@ -981,6 +981,15 @@ async fn the_map_opens_when_the_world_appears() {
     assert_eq!(bare.status(), 401);
     assert_eq!(get(near, "yanlis-anahtar").await.status(), 401);
     assert_eq!(get(near, TOKEN).await.status(), 404);
+    let solid = "overworld/solid/-1/0.bin";
+    assert_eq!(get(solid, "yanlis-anahtar").await.status(), 401);
+    assert_eq!(get(solid, TOKEN).await.status(), 404);
+    // Doku, dünya yokken de vardır.
+    let atlas = "../atlas.png";
+    assert_eq!(get(atlas, "yanlis-anahtar").await.status(), 401);
+    let response = get(atlas, TOKEN).await;
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert!(response.bytes().await.unwrap().starts_with(b"\x89PNG"));
 
     let ask = Ask::Map {
         server: id.clone(),
@@ -1024,6 +1033,24 @@ async fn the_map_opens_when_the_world_appears() {
         404
     );
     assert_eq!(get("nether/tiles/0/0/0.png", TOKEN).await.status(), 404);
+
+    // 3B: dünya yeniden yazılınca parça da yenilenir.
+    let piece = async || {
+        let response = get(solid, TOKEN).await;
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/octet-stream"
+        );
+        slice_proto::solid::Piece::read(&response.bytes().await.unwrap()).unwrap()
+    };
+    let before = piece().await;
+    assert!(!before.solid.is_empty());
+    assert_eq!(piece().await, before);
+    assert_eq!(get("overworld/solid/99/0.bin", TOKEN).await.status(), 404);
+    assert_eq!(get("overworld/solid/0/0.png", TOKEN).await.status(), 404);
+    land.set(-10, 64, 10, "minecraft:stone");
+    land.write(&region, synth::Format::New);
+    assert_ne!(piece().await, before);
 
     // Hazırlık sürerken silmek klasörü geride bırakmamalı.
     let stop = Ask::Stop { server: id.clone() };
@@ -3089,4 +3116,43 @@ async fn exploring_needs_room_on_the_disk() {
             .unwrap_err()
             .contains("yeterli yer yok")
     );
+}
+
+#[tokio::test]
+async fn the_seed_is_asked_for_and_learned() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let bad = NewServer {
+        seed: Some("a\nb".into()),
+        ..new_server()
+    };
+    assert!(c.ask(Ask::Create { server: bad }).await.is_err());
+    let server = NewServer {
+        seed: Some(" köy evi ".into()),
+        ..new_server()
+    };
+    let Ok(Reply::Created { server }) = c.ask(Ask::Create { server }).await else {
+        panic!()
+    };
+    assert_eq!(server.seed, None, "dünya daha yok");
+    c.states(|s| *s == State::NeedsEula).await;
+    let id = server.id;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let properties = fs::read_to_string(folder.join("server.properties")).unwrap();
+    assert!(
+        properties.contains("level-seed=k\\u00f6y evi\n"),
+        "{properties}"
+    );
+    accept(c, &id).await;
+    let seed = "-4172144997902289642";
+    c.done(Ask::Start { server: id.clone() }).await;
+    c.event(|e| match e {
+        Event::Server { server } => (server.seed.as_deref() == Some(seed)).then_some(()),
+        _ => None,
+    })
+    .await;
+    c.stop(&id).await;
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    assert_eq!(again.servers()[0].seed.as_deref(), Some(seed));
 }

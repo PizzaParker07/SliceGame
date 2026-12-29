@@ -344,6 +344,7 @@ fn main() {
                 reply("Saving the game (this may take a moment!)");
                 reply("Saved the game");
             }
+            "seed" => reply("Seed: [-4172144997902289642]"),
             "forge tps" => {
                 reply("Dim minecraft:overworld: Mean tick time: 0.4 ms. Mean TPS: 20.000");
                 reply("Overall: Mean tick time: 0.4 ms. Mean TPS: 20.000");
