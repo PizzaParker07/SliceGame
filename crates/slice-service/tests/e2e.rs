@@ -174,6 +174,8 @@ struct Client {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     id: u64,
     events: Vec<Event>,
+    /// Zaman aşımında nedeni görmek için.
+    last: String,
 }
 
 impl Client {
@@ -183,6 +185,7 @@ impl Client {
             socket,
             id: 0,
             events: Vec::new(),
+            last: String::new(),
         }
     }
 
@@ -198,8 +201,14 @@ impl Client {
 
     async fn next(&mut self) -> Option<ToClient> {
         let wait = tokio::time::timeout(Duration::from_secs(20), self.socket.next());
-        match wait.await.expect("yanıt gelmedi") {
-            Some(Ok(Message::Text(text))) => Some(serde_json::from_str(&text).unwrap()),
+        let Ok(message) = wait.await else {
+            panic!("yanıt gelmedi, son gelen: {}", self.last);
+        };
+        match message {
+            Some(Ok(Message::Text(text))) => {
+                self.last = text.to_string();
+                Some(serde_json::from_str(&text).unwrap())
+            }
             _ => None,
         }
     }

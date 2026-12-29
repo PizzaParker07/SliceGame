@@ -41,16 +41,26 @@ fn folder(home: &Path, major: u32) -> PathBuf {
 }
 
 async fn major_of(java: &Path) -> Option<u32> {
-    let mut command = Command::new(java);
-    command
-        .args(["-XshowSettings:properties", "-version"])
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    crate::process::hide_window(&mut command);
-    let output = tokio::time::timeout(Duration::from_secs(20), command.output())
-        .await
-        .ok()?
-        .ok()?;
+    let mut tries = 0;
+    let output = loop {
+        let mut command = Command::new(java);
+        command
+            .args(["-XshowSettings:properties", "-version"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        crate::process::hide_window(&mut command);
+        let ran = tokio::time::timeout(Duration::from_secs(20), command.output());
+        match ran.await.ok()? {
+            Ok(output) => break output,
+            // Linux: dosya az önce yazıldı ve o sırada başlatılan başka bir süreç yazma
+            // tanıtıcısını bir an için miras aldı. Kendiliğinden geçer.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(_) => return None,
+        }
+    };
     let text = String::from_utf8_lossy(&output.stderr).into_owned()
         + &String::from_utf8_lossy(&output.stdout);
     parse_major(&text)
