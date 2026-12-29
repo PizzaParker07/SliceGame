@@ -30,7 +30,7 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GLOWS: u32 = 6;
 const SIDE: f64 = slice_proto::solid::SIDE as f64;
 /// Karanlık (mağara) yüzler bu uzaklıktan sonra çizilmez.
-const DARK_REACH: f64 = 110.0;
+const DARK_REACH: f64 = 160.0;
 /// Yeni parçanın sisten çıkma süresi, saniye.
 const APPEAR: f32 = 0.45;
 

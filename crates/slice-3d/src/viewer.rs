@@ -24,7 +24,7 @@ use crate::{
 
 /// Işınlar en çok bu kadar uzağa bakar, blok.
 const SIGHT: f64 = 1200.0;
-/// Bir karede parça yüklemeye ayrılan en az süre. Kare zaten yavaşsa dörtte biri kadarı.
+/// Bir karede parça yüklemeye ayrılan en az süre. Kare zaten yavaşsa yarısı kadarı.
 const UPLOAD: Duration = Duration::from_millis(4);
 /// Yalnızca su dalgalanırken saniyedeki kare.
 const CALM_STEP: Duration = Duration::from_millis(33);
@@ -86,7 +86,7 @@ pub struct Stats {
     pub backend: String,
     /// Şu an kullanılan basamak; `Auto` olmaz.
     pub quality: Quality,
-    /// Son karenin çizilip belleğe gelmesi, milisaniye.
+    /// Bir karenin çizilip belleğe gelmesi, milisaniye.
     pub frame_ms: f32,
     pub pieces: usize,
     pub quads: u32,
@@ -417,6 +417,7 @@ struct Studio {
     queue: VecDeque<(Place, Piece)>,
     tuner: Tuner,
     frame_ms: f32,
+    delivered: Instant,
 }
 
 struct Flying {
@@ -463,6 +464,7 @@ fn run(inbox: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, size: Size) {
         queue: VecDeque::new(),
         tuner: tuner.unwrap_or_else(|| Tuner::new(true)),
         frame_ms: 0.0,
+        delivered: Instant::now(),
     };
     studio.mover.jump(Pose::default());
     studio.retune();
@@ -504,7 +506,7 @@ impl Studio {
     /// Sıradaki parçaları süre yettiğince yükler; yüklendiyse `true`.
     fn upload(&mut self) -> bool {
         let start = Instant::now();
-        let limit = UPLOAD.max(Duration::from_secs_f32(self.frame_ms / 4000.0));
+        let limit = UPLOAD.max(Duration::from_secs_f32(self.frame_ms / 2000.0));
         let mut any = false;
         while let Some((place, piece)) = self.queue.pop_front() {
             let mut ready = Prepared::new(&piece);
@@ -709,7 +711,10 @@ impl Studio {
     }
 
     fn deliver(&mut self, done: Flying, image: RgbaImage) {
-        let ms = done.since.elapsed().as_secs_f32() * 1000.0;
+        // Önceki karenin arkasında beklenen süre bu karenin yükü değildir.
+        let now = Instant::now();
+        let ms = (now - done.since.max(self.delivered)).as_secs_f32() * 1000.0;
+        self.delivered = now;
         self.frame_ms = ms;
         {
             let mut shared = lock(&self.shared);
