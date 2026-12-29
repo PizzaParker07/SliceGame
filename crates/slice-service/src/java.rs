@@ -12,7 +12,7 @@ use tokio::process::Command;
 
 use crate::{
     Result, files,
-    install::{Download, Web},
+    install::{Download, Hash, Web},
 };
 
 const EXE: &str = if cfg!(windows) { "java.exe" } else { "java" };
@@ -127,8 +127,8 @@ async fn asset(web: &Web, major: u32) -> Result<Download> {
             return Ok(Download {
                 name: package.name,
                 url: package.link,
-                sha256: package.checksum,
-                size: package.size,
+                hash: Hash::Sha256(package.checksum),
+                size: Some(package.size),
             });
         }
     }

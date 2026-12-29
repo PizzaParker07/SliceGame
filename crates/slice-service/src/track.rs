@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slice_proto::{GameMode, Item, LineKind, Player, Position, World};
+use slice_proto::{GameMode, Item, LineKind, Player, Position, Software, World};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -73,6 +73,8 @@ pub struct Tracker {
     asked_tps: Option<Instant>,
     /// `None`: henüz bilinmiyor. Komut yoksa bir daha sorulmaz.
     has_tps: Option<bool>,
+    /// `None`: Paper'ın `tps` komutu.
+    tps_command: Option<&'static str>,
     error_tail: bool,
     asked_save: Option<Instant>,
     /// Dünyanın hemen yazılmasını bekleyenler.
@@ -86,6 +88,19 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    pub fn new(software: Software) -> Self {
+        Self {
+            tps_command: match software {
+                Software::Paper => None,
+                Software::Forge => Some("forge tps"),
+                Software::NeoForge => Some("neoforge tps"),
+                // 1.20.3'ten beri; eskilerde komut yoktur ve TPS bilinmez.
+                Software::Vanilla | Software::Fabric => Some("tick query"),
+            },
+            ..Self::default()
+        }
+    }
+
     pub fn uuid(&mut self, name: &str, uuid: &str) {
         // Giremeyen oyuncuların kayıtları birikmesin.
         if self.uuids.len() > 256 {
@@ -215,7 +230,7 @@ impl Tracker {
         }
         if watched && self.has_tps != Some(false) && due(self.asked_tps, TPS) {
             self.asked_tps = Some(now);
-            ask(What::Tps, "", "tps".into());
+            ask(What::Tps, "", self.tps_command.unwrap_or("tps").into());
         }
         // Oyuncu yokken dünya pek değişmez; oyunun kendi kaydı yeter.
         let healthy = self.tps.is_none_or(|tps| tps >= HEALTHY_TPS);
@@ -283,10 +298,13 @@ impl Tracker {
         let Some(at) = self.pending.iter().position(|p| p.what == What::Tps) else {
             return false;
         };
-        if text.starts_with("TPS from last ") {
-            self.pending.drain(..=at);
+        let (part, value) = tps_part(text);
+        if part != Part::Other {
             self.has_tps = Some(true);
-            self.tps = tps(text);
+            self.tps = value.or(self.tps);
+            if part == Part::Last {
+                self.pending.drain(..=at);
+            }
             return true;
         }
         if at == 0 && text.starts_with("Unknown ") && text.contains("command") {
@@ -346,6 +364,57 @@ impl Tracker {
         self.changed |= tracked.player != before;
         true
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Other,
+    /// Yanıtın devamı var.
+    More,
+    Last,
+}
+
+/// TPS yanıtının bir satırı ve içindeki değer. Forge boyutları tek tek yazar, toplam sondadır.
+fn tps_part(text: &str) -> (Part, Option<f32>) {
+    let number = |text: &str| {
+        let value: f32 = text.trim().replace(',', ".").parse().ok()?;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    };
+    if text.starts_with("TPS from last ") {
+        return (Part::Last, tps(text));
+    }
+    // Forge: `Overall: Mean tick time: 0.523 ms. Mean TPS: 20.000`
+    if let Some((_, value)) = text.split_once(" ms. Mean TPS: ") {
+        let last = text.starts_with("Overall: ");
+        return if last {
+            (Part::Last, number(value))
+        } else {
+            (Part::More, None)
+        };
+    }
+    // NeoForge: `Overall: 20.000 TPS (0.532 ms/tick)`
+    if text.ends_with(" ms/tick)")
+        && let Some((start, _)) = text.split_once(" TPS (")
+    {
+        return match start.strip_prefix("Overall: ") {
+            Some(value) => (Part::Last, number(value)),
+            None => (Part::More, None),
+        };
+    }
+    // `tick query`: ortalama tick süresinden hesaplanır.
+    if let Some(rest) = text.strip_prefix("Average time per tick: ") {
+        let time = rest.split_once("ms").and_then(|(time, _)| number(time));
+        let target = rest
+            .split_once("(Target: ")
+            .and_then(|(_, t)| number(t.split("ms").next()?));
+        let slowest = target.unwrap_or(50.0).max(1.0);
+        return (Part::More, time.map(|time| 1000.0 / time.max(slowest)));
+    }
+    if text.starts_with("Percentiles: P50: ") {
+        return (Part::Last, None);
+    }
+    let status = text.starts_with("The game is ") || text.starts_with("Target tick rate: ");
+    (if status { Part::More } else { Part::Other }, None)
 }
 
 /// `TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0` → son bir dakika
@@ -593,6 +662,54 @@ mod tests {
         assert!(!asks(&mut t, now + SAVE));
         t.tps = Some(20.0);
         assert!(asks(&mut t, now + SAVE));
+    }
+
+    #[test]
+    fn every_kind_reports_its_speed() {
+        for (software, command, lines, tps) in [
+            (
+                Software::Forge,
+                "forge tps",
+                &[
+                    "Dim minecraft:overworld (minecraft:overworld): Mean tick time: 0.4 ms. Mean TPS: 20.000",
+                    "Overall: Mean tick time: 55.523 ms. Mean TPS: 18.010",
+                ][..],
+                18.01,
+            ),
+            (
+                Software::NeoForge,
+                "neoforge tps",
+                &[
+                    "Overworld: 20.000 TPS (0.4 ms/tick)",
+                    "Overall: 19.500 TPS (0.532 ms/tick)",
+                ][..],
+                19.5,
+            ),
+            (
+                Software::Vanilla,
+                "tick query",
+                &[
+                    "The game is running normally",
+                    "Target tick rate: 20.0 per second.",
+                    "Average time per tick: 100.0ms (Target: 50.0ms)",
+                    "Percentiles: P50: 1.0ms P95: 2.0ms P99: 3.0ms. Sample: 100",
+                ][..],
+                10.0,
+            ),
+        ] {
+            let mut t = Tracker::new(software);
+            let now = Instant::now();
+            assert_eq!(t.questions(now, true, false), [command]);
+            for line in lines {
+                assert!(t.swallow(line, now), "{line}");
+            }
+            assert_eq!(t.tps, Some(tps));
+            assert!(t.pending.is_empty(), "{command}");
+        }
+        assert_eq!(
+            tps_part("Average time per tick: 3.2ms (Target: 50.0ms)").1,
+            Some(20.0)
+        );
     }
 
     #[test]

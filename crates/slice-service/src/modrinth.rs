@@ -14,13 +14,13 @@ use std::{
 use reqwest::{RequestBuilder, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha512};
-use slice_proto::{Channel, FoundPlugin, PluginOffer};
+use slice_proto::{Channel, FoundPlugin, PluginOffer, Software};
 use tokio::{io::AsyncWriteExt, sync::Semaphore};
 
 use crate::{Result, files, install::web_error, plugins::safe_name};
 
 /// Paper'ın yükleyebildiği türler.
-const LOADERS: [&str; 3] = ["paper", "spigot", "bukkit"];
+const PAPER: &[&str] = &["paper", "spigot", "bukkit"];
 pub const PAGE: u32 = 20;
 
 const MAX_REPLY: usize = 16 * 1024 * 1024;
@@ -34,6 +34,38 @@ const HOUR: Duration = Duration::from_secs(3600);
 const RECHECK: Duration = HOUR;
 const ICON_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 const ICON: u32 = 128;
+
+/// Aranan eklentinin ya da modun çalışacağı sunucu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub software: Software,
+    pub minecraft: String,
+}
+
+impl Target {
+    fn loaders(&self) -> &'static [&'static str] {
+        match self.software {
+            Software::Paper => PAPER,
+            Software::Vanilla => &[],
+            Software::Fabric => &["fabric"],
+            Software::Forge => &["forge"],
+            Software::NeoForge => &["neoforge"],
+        }
+    }
+
+    fn modded(&self) -> bool {
+        self.software != Software::Paper
+    }
+
+    /// Aynı dosyanın yeni sürümü hem oyuna hem yükleyiciye bağlıdır.
+    fn key(&self) -> String {
+        format!(
+            "{}/{}",
+            self.loaders().first().unwrap_or(&""),
+            self.minecraft
+        )
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Version {
@@ -49,6 +81,9 @@ pub struct Version {
     files: Vec<RemoteFile>,
     #[serde(default)]
     dependencies: Vec<Dependency>,
+    /// Bu sürümün nerede kurulu olması gerektiği.
+    #[serde(default)]
+    environment: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -83,9 +118,10 @@ impl Version {
         }
     }
 
-    fn fits(&self, minecraft: &str) -> bool {
-        self.game_versions.iter().any(|v| v == minecraft)
-            && self.loaders.iter().any(|l| LOADERS.contains(&l.as_str()))
+    fn fits(&self, target: &Target) -> bool {
+        let loaders = target.loaders();
+        self.game_versions.contains(&target.minecraft)
+            && self.loaders.iter().any(|l| loaders.contains(&l.as_str()))
     }
 
     fn file(&self) -> Option<&RemoteFile> {
@@ -100,8 +136,18 @@ impl Version {
     }
 }
 
+/// Oyuncunun bilgisayarında da kurulu olmak zorunda mı? Projenin eski `client_side` alanı
+/// kabadır; `environment` varsa o da sayılır.
+fn on_players_too(client_side: &str, environment: Option<&[String]>) -> bool {
+    client_side == "required"
+        || environment
+            .unwrap_or_default()
+            .iter()
+            .any(|e| e == "client_and_server")
+}
+
 /// Önce kararlı, yoksa beta, yoksa alpha; her birinin en yenisi.
-fn best(versions: Vec<Version>, minecraft: &str) -> Option<Version> {
+fn best(versions: Vec<Version>, target: &Target) -> Option<Version> {
     let rank = |v: &Version| match v.channel() {
         Channel::Release => 2,
         Channel::Beta => 1,
@@ -109,7 +155,7 @@ fn best(versions: Vec<Version>, minecraft: &str) -> Option<Version> {
     };
     versions
         .into_iter()
-        .filter(|v| v.fits(minecraft))
+        .filter(|v| v.fits(target))
         .max_by(|a, b| (rank(a), &a.date_published).cmp(&(rank(b), &b.date_published)))
 }
 
@@ -130,8 +176,10 @@ pub struct Pick {
 /// Kullanıcıya gösterilen önerinin tam karşılığı. İlki istenen, gerisi gerektirdikleri.
 #[derive(Clone, Debug)]
 pub struct Plan {
-    pub minecraft: String,
+    pub target: Target,
     pub picks: Vec<Pick>,
+    /// Oyuncuların bilgisayarında da kurulu olması gerekenlerin adları.
+    pub players_too: Vec<String>,
     /// Zorunlu olup zaten kurulu projeler.
     pub have: HashSet<String>,
 }
@@ -253,17 +301,27 @@ impl Modrinth {
 
     pub async fn search(
         &self,
-        minecraft: &str,
+        target: &Target,
         text: &str,
         skip: u32,
     ) -> Result<(Vec<FoundPlugin>, u32)> {
         let text: String = text.trim().chars().take(100).collect();
-        let loaders = LOADERS.map(|l| format!("categories:{l}"));
-        let facets = serde_json::json!([
-            ["project_type:plugin"],
+        let loaders = target.loaders().iter();
+        let loaders: Vec<_> = loaders.map(|l| format!("categories:{l}")).collect();
+        let minecraft = &target.minecraft;
+        let kind = if target.modded() { "mod" } else { "plugin" };
+        let mut facets = serde_json::json!([
+            [format!("project_type:{kind}")],
             loaders,
             [format!("versions:{minecraft}")]
         ]);
+        if let (true, Some(facets)) = (target.modded(), facets.as_array_mut()) {
+            // Yalnız oyuncunun bilgisayarında çalışan modlar gelmesin.
+            facets.push(serde_json::json!([
+                "server_side:required",
+                "server_side:optional"
+            ]));
+        }
         let order = if text.is_empty() {
             "downloads"
         } else {
@@ -287,16 +345,20 @@ impl Modrinth {
                 author: hit.author,
                 downloads: hit.downloads,
                 installed: false,
-                players_too: false,
+                players_too: target.modded()
+                    && on_players_too(&hit.client_side, hit.environment.as_deref()),
             }
         });
         Ok((found.collect(), page.total_hits))
     }
 
-    async fn versions(&self, project: &str, minecraft: &str) -> Result<Vec<Version>> {
+    async fn versions(&self, project: &str, target: &Target) -> Result<Vec<Version>> {
         let query = [
-            ("loaders", serde_json::json!(LOADERS).to_string()),
-            ("game_versions", serde_json::json!([minecraft]).to_string()),
+            ("loaders", serde_json::json!(target.loaders()).to_string()),
+            (
+                "game_versions",
+                serde_json::json!([target.minecraft]).to_string(),
+            ),
             ("include_changelog", "false".into()),
         ];
         let query = query.each_ref().map(|(k, v)| (*k, v.as_str()));
@@ -321,16 +383,26 @@ impl Modrinth {
     pub async fn offer(
         &self,
         project: &str,
-        minecraft: &str,
+        target: &Target,
         installed: &HashSet<String>,
         files: &HashSet<String>,
     ) -> Result<(PluginOffer, Plan)> {
         let about: Project = self.get(&["project", plain_id(project)?], &[]).await?;
-        let versions = self.versions(&about.id, minecraft).await?;
-        let version = best(versions, minecraft)
-            .ok_or_else(|| format!("{} için Minecraft {minecraft} sürümü yok.", about.title))?;
+        let versions = self.versions(&about.id, target).await?;
+        if target.modded() && about.server_side == "unsupported" {
+            return Err(format!(
+                "{} sunucuda çalışmaz, yalnızca oyuncular kurar.",
+                about.title
+            ));
+        }
+        let version = best(versions, target).ok_or_else(|| {
+            format!(
+                "{} için Minecraft {} sürümü yok.",
+                about.title, target.minecraft
+            )
+        })?;
         let plan = self
-            .plan(&about.title, &version, minecraft, installed, files)
+            .plan(&about.title, &version, target, installed, files)
             .await?;
         let author = self.author(&about.id).await;
         lock(&self.store)
@@ -338,7 +410,7 @@ impl Modrinth {
             .insert(about.id.clone(), about.icon_url);
         let root = &plan.picks[0];
         let offer = PluginOffer {
-            players_too: Vec::new(),
+            players_too: plan.players_too.clone(),
             project: about.id,
             name: about.title,
             author,
@@ -359,7 +431,7 @@ impl Modrinth {
         &self,
         title: &str,
         root: &Version,
-        minecraft: &str,
+        target: &Target,
         installed: &HashSet<String>,
         files: &HashSet<String>,
     ) -> Result<Plan> {
@@ -402,12 +474,12 @@ impl Modrinth {
                         "{title} çok fazla başka eklenti istiyor, kurulmadı."
                     ));
                 }
-                let version = match pinned.filter(|v| v.project_id == project && v.fits(minecraft))
-                {
+                let version = match pinned.filter(|v| v.project_id == project && v.fits(target)) {
                     Some(version) => version,
                     None => {
-                        let versions = self.versions(&project, minecraft).await?;
-                        best(versions, minecraft).ok_or_else(|| {
+                        let versions = self.versions(&project, target).await?;
+                        best(versions, target).ok_or_else(|| {
+                            let minecraft = &target.minecraft;
                             format!(
                                 "{title} için gereken bir eklentinin Minecraft {minecraft} sürümü yok."
                             )
@@ -419,25 +491,73 @@ impl Modrinth {
         }
         let others: Vec<String> = chosen[1..].iter().map(|v| v.project_id.clone()).collect();
         let mut titles = HashMap::from([(root.project_id.clone(), title.to_owned())]);
-        if !others.is_empty() {
-            let about = self.projects(&others).await?;
-            titles.extend(about.into_iter().map(|p| (p.id, p.title)));
+        let mut players_too = Vec::new();
+        // Paper eklentileri yalnızca sunucuda durur; modlarda kökün kendisi de sorulur.
+        let ask: Vec<String> = if target.modded() {
+            chosen.iter().map(|v| v.project_id.clone()).collect()
+        } else {
+            others
+        };
+        if !ask.is_empty() {
+            let about = self.projects(&ask).await?;
+            let both = about.iter().filter(|p| {
+                let version = chosen.iter().find(|v| v.project_id == p.id);
+                // En doğrusu kurulacak sürümün kendi bilgisidir.
+                let own = version.and_then(|v| v.environment.as_deref());
+                target.modded()
+                    && match own.filter(|e| *e != "unknown") {
+                        Some(own) => own == "client_and_server" || own.starts_with("client_only"),
+                        None => on_players_too(&p.client_side, p.environment.as_deref()),
+                    }
+            });
+            players_too = both.map(|p| p.title.clone()).collect();
+            for project in about {
+                titles.entry(project.id).or_insert(project.title);
+            }
         }
         let picks = chosen.iter().map(|v| {
             let title = titles.get(&v.project_id).unwrap_or(&v.project_id);
             self.pick(v, title)
         });
         Ok(Plan {
-            minecraft: minecraft.into(),
+            target: target.clone(),
+            players_too,
             picks: picks.collect::<Result<_>>()?,
             have,
         })
     }
 
+    /// Bu dosyaların, verilen sunucuya uyan sürümü olmayanları ve değişmesi gerekenleri.
+    /// Tanınmayan dosyalar ilkine girer.
+    pub async fn misfits(
+        &self,
+        hashes: &[String],
+        target: &Target,
+    ) -> Result<(HashSet<String>, HashSet<String>)> {
+        let request = serde_json::json!({
+            "hashes": hashes,
+            "algorithm": "sha512",
+            "loaders": target.loaders(),
+            "game_versions": [target.minecraft],
+        });
+        let url = self.url(&["version_files", "update"], &[]);
+        let found: HashMap<String, Version> =
+            self.json(self.client.post(url).json(&request)).await?;
+        let (mut lost, mut old) = (HashSet::new(), HashSet::new());
+        for hash in hashes {
+            match (found.get(hash), self.known(hash)) {
+                (None, _) => drop(lost.insert(hash.clone())),
+                (Some(version), Some(mine)) if version.id == mine.release => {}
+                (Some(_), _) => drop(old.insert(hash.clone())),
+            }
+        }
+        Ok((lost, old))
+    }
+
     /// Kurulu eklentinin güncellemesi.
-    pub async fn latest(&self, project: &str, minecraft: &str) -> Result<Version> {
-        let versions = self.versions(project, minecraft).await?;
-        best(versions, minecraft).ok_or_else(|| "Bu sunucuya uyan sürüm yok.".into())
+    pub async fn latest(&self, project: &str, target: &Target) -> Result<Version> {
+        let versions = self.versions(project, target).await?;
+        best(versions, target).ok_or_else(|| "Bu sunucuya uyan sürüm yok.".into())
     }
 
     fn pick(&self, version: &Version, title: &str) -> Result<Pick> {
@@ -504,8 +624,8 @@ impl Modrinth {
         lock(&self.store).known.get(sha512).cloned()
     }
 
-    pub fn newer(&self, sha512: &str, minecraft: &str) -> Option<String> {
-        let key = (sha512.to_owned(), minecraft.to_owned());
+    pub fn newer(&self, sha512: &str, target: &Target) -> Option<String> {
+        let key = (sha512.to_owned(), target.key());
         lock(&self.store).newer.get(&key)?.1.clone()
     }
 
@@ -532,7 +652,7 @@ impl Modrinth {
     }
 
     /// Tanınmayan dosyaları ve yeni sürümleri toplu sorar. Öğrenilen bir şey varsa `true`.
-    pub async fn look_up(&self, hashes: &[String], minecraft: Option<&str>) -> Result<bool> {
+    pub async fn look_up(&self, hashes: &[String], target: Option<&Target>) -> Result<bool> {
         let fresh = |at: &Instant| at.elapsed() < RECHECK;
         let ask: Vec<&String> = {
             let store = lock(&self.store);
@@ -565,13 +685,13 @@ impl Modrinth {
                 }));
             }
         }
-        let Some(minecraft) = minecraft else {
+        let Some(target) = target else {
             return Ok(learned);
         };
         let mut ask: Vec<(String, Known)> = {
             let store = lock(&self.store);
             let due = |h: &&String| {
-                let key = ((*h).clone(), minecraft.to_owned());
+                let key = ((*h).clone(), target.key());
                 !store.newer.get(&key).is_some_and(|(at, _)| fresh(at))
             };
             let due = hashes.iter().filter(due);
@@ -586,8 +706,8 @@ impl Modrinth {
             let request = serde_json::json!({
                 "hashes": ask.iter().map(|(h, _)| h).collect::<Vec<_>>(),
                 "algorithm": "sha512",
-                "loaders": LOADERS,
-                "game_versions": [minecraft],
+                "loaders": target.loaders(),
+                "game_versions": [target.minecraft],
                 "version_types": [kind],
             });
             let url = self.url(&["version_files", "update"], &[]);
@@ -603,7 +723,7 @@ impl Modrinth {
                 let newer = latest
                     .filter(|v| v.id != mine.release && v.date_published > mine.date)
                     .map(|v| v.version_number.clone());
-                let key = (hash.clone(), minecraft.to_owned());
+                let key = (hash.clone(), target.key());
                 let old = store.newer.insert(key, (Instant::now(), newer.clone()));
                 learned |= old.and_then(|(_, v)| v) != newer;
                 false
@@ -723,6 +843,10 @@ struct Hit {
     author: String,
     downloads: u64,
     icon_url: Option<String>,
+    #[serde(default)]
+    client_side: String,
+    #[serde(default)]
+    environment: Option<Vec<String>>,
 }
 
 impl Hit {
@@ -738,6 +862,12 @@ struct Project {
     title: String,
     downloads: u64,
     icon_url: Option<String>,
+    #[serde(default)]
+    client_side: String,
+    #[serde(default)]
+    environment: Option<Vec<String>>,
+    #[serde(default)]
+    server_side: String,
 }
 
 #[cfg(test)]

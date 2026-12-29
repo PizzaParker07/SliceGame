@@ -18,7 +18,8 @@ use crate::{
     backup::{self, Control, REMADE, Shelf},
     files::{self, now_ms},
     process::{Input, Running},
-    service::{Data, Instance, JAR, RECORD, Record, Service, check_port, must_be_closed},
+    service::{Data, Instance, RECORD, Record, Service, check_port, must_be_closed},
+    software::{self, Release},
 };
 
 /// Geri dönüşte yana açılan ve kenara çekilen klasörler: `servers/.donus-<id>` gibi.
@@ -436,27 +437,53 @@ impl Service {
 
     // ---- Güncelleme ----
 
-    pub(crate) fn update(&self, server: &ServerId) -> Result<Reply> {
+    pub(crate) fn update(&self, server: &ServerId, version: Option<String>) -> Result<Reply> {
         self.not_closing()?;
         let instance = self.instance(server)?;
         let mut data = instance.lock();
         must_be_closed(&data, "Güncellemek")?;
-        if data.record.installed.is_none() {
+        let Some(installed) = &data.record.installed else {
             // Henüz dünyası yok.
+            if version.is_some() {
+                data.record.wanted = version;
+                instance.save(&data.record)?;
+            }
             self.begin_install(&instance, &mut data, None);
             return Ok(Reply::Done);
+        };
+        if let Some(wanted) = &version {
+            let new = software::numbers(wanted).ok_or("Minecraft sürümü geçersiz.")?;
+            if Some(new) < software::numbers(&installed.version) {
+                return Err(format!(
+                    "Minecraft {wanted}, şimdiki {} sürümünden eski. Eski sürüm bu dünyayı \
+                     açamaz; dönmek için bir yedeğe dönün.",
+                    installed.version
+                ));
+            }
         }
         let job = Job::begin(&instance, &mut data, "Yeni sürüm aranıyor", Kind::Update)?;
         let (service, job) = (self.clone(), Arc::new(job));
-        tokio::spawn(async move { service.back_up_and_update(job).await });
+        tokio::spawn(async move { service.back_up_and_update(job, version).await });
         Ok(Reply::Done)
     }
 
-    async fn back_up_and_update(&self, job: Arc<Job>) {
+    /// Geçilecek yapı. En yeni kararlı sürüm şimdikinden eskiyse (deneme sürümü kurulmuşsa)
+    /// aynı Minecraft sürümünün en yeni yapısı.
+    async fn next_release(&self, record: &Record, version: Option<&str>) -> Result<Release> {
+        let release = self.web().release(record.software, version).await?;
+        let installed = record.installed.as_ref();
+        let current = installed.map(|i| i.version.as_str()).unwrap_or_default();
+        if software::numbers(&release.minecraft) < software::numbers(current) {
+            return self.web().release(record.software, Some(current)).await;
+        }
+        Ok(release)
+    }
+
+    async fn back_up_and_update(&self, job: Arc<Job>, version: Option<String>) {
         let instance = job.instance.clone();
-        let wanted = instance.lock().record.wanted.clone();
-        let paper = match self.web().paper(wanted.as_deref()).await {
-            Ok(paper) => paper,
+        let record = instance.lock().record.clone();
+        let release = match self.next_release(&record, version.as_deref()).await {
+            Ok(release) => release,
             Err(reason) => {
                 let mut data = instance.lock();
                 end_job(job, &mut data, None);
@@ -465,11 +492,8 @@ impl Service {
             }
         };
         // Zaten güncelse koca bir yedek boşuna yer tutmasın.
-        let current = {
-            let data = instance.lock();
-            let installed = data.record.installed.as_ref();
-            installed.is_some_and(|i| i.version == paper.version && i.build == paper.build)
-        };
+        let current = (record.installed.as_ref())
+            .is_some_and(|i| release.is(&i.version, i.build, i.loader.as_deref()));
         let result = if current {
             Ok(())
         } else {
@@ -480,7 +504,7 @@ impl Service {
         match result {
             Ok(()) => {
                 end_job(job, &mut data, None);
-                self.begin_install(&instance, &mut data, Some(paper));
+                self.begin_install(&instance, &mut data, Some(release));
             }
             Err(e) => end_job(job, &mut data, Some(format!("Güncellenmedi: {e}"))),
         }
@@ -548,20 +572,29 @@ impl Service {
             .installed
             .clone()
             .ok_or("Yedekte sürüm bilgisi yok.")?;
-        let same = (mine.installed.as_ref())
-            .is_some_and(|i| i.version == installed.version && i.build == installed.build);
-        if same && folder.join(JAR).is_file() {
-            copy(&folder.join(JAR), &staged.0.join(JAR)).await?;
+        let loader = installed.loader.as_deref();
+        let same = (mine.installed.as_ref()).is_some_and(|i| {
+            i.version == installed.version
+                && i.build == installed.build
+                && i.loader == installed.loader
+        });
+        if same && software::launch(&folder, record.software, loader).is_ok() {
+            // Kütüphaneler yer değiştirirken kendiliğinden taşınır.
+            let (from, to) = (folder.clone(), staged.0.clone());
+            blocking(job, move |_| software::copy_runtime(&from, &to)).await?;
         } else {
-            let paper = self
-                .web()
-                .paper_build(&installed.version, installed.build)
+            let web = self.web();
+            let release = web
+                .exact(record.software, &installed.version, installed.build, loader)
                 .await
                 .map_err(|e| format!("Yedeğin sürümü indirilemedi: {e}"))?;
-            let show = |part| job.report("Yedeğin sürümü indiriliyor", part);
-            let jar = staged.0.join(JAR);
+            let show = |_: &str, part| job.report("Yedeğin sürümü kuruluyor", part);
+            let prepare = async {
+                let java = self.ensure_java(installed.java, |_| {}).await?;
+                web.install(&release, &staged.0, &java, show).await
+            };
             tokio::select! {
-                result = self.web().download(&paper.jar, &jar, show) => result?,
+                result = prepare => result?,
                 () = until_cancelled(job) => return job.check(),
             }
         }

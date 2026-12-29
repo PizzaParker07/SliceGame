@@ -20,6 +20,7 @@ mod process;
 pub mod rules;
 mod service;
 pub mod snbt;
+pub mod software;
 pub mod track;
 mod work;
 

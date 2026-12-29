@@ -25,7 +25,7 @@ use crate::{
     console,
     files::{self, now_ms},
     harmwork::Harms,
-    install::{PaperBuild, Sources, Web},
+    install::{Sources, Web},
     items::Items,
     java,
     map::Maps,
@@ -33,10 +33,10 @@ use crate::{
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
+    software::{self, Release},
     work::{self, Busy, not_busy},
 };
 
-pub const JAR: &str = "server.jar";
 pub const RECORD: &str = "slice.json";
 /// Yedek için `save-off` yazıldı ve henüz geri alınmadı.
 const SAVING_OFF: &str = "slice-kayit-kapali";
@@ -75,6 +75,9 @@ impl Config {
 pub struct Record {
     pub name: String,
     game: Game,
+    /// Eski kayıtlarda yoktur; o zamanlar yalnızca Paper vardı.
+    #[serde(default = "paper")]
+    pub software: Software,
     /// Kullanıcının istediği sürüm; `None` en yeni kararlı.
     pub wanted: Option<String>,
     pub port: u16,
@@ -87,11 +90,18 @@ pub struct Record {
     pub played_ms: Option<u64>,
 }
 
+fn paper() -> Software {
+    Software::Paper
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installed {
     pub version: String,
     pub build: u32,
-    java: u32,
+    pub java: u32,
+    /// Fabric yükleyicisinin, Forge ya da NeoForge'un sürümü.
+    #[serde(default)]
+    pub loader: Option<String>,
 }
 
 pub struct Data {
@@ -221,9 +231,12 @@ impl Instance {
             id: self.id.clone(),
             name: record.name.clone(),
             game: record.game,
-            software: Software::Paper,
+            software: record.software,
             minecraft: version.cloned().unwrap_or_default(),
-            version: version.map_or("Paper".into(), |v| format!("Paper {v}")),
+            version: match version {
+                Some(version) => format!("{} {version}", software::label(record.software)),
+                None => software::label(record.software).into(),
+            },
             port: record.port,
             slots: record.slots,
             memory_mb: record.memory_mb,
@@ -313,7 +326,7 @@ impl Instance {
         })
     }
 
-    fn save(&self, record: &Record) -> Result<()> {
+    pub fn save(&self, record: &Record) -> Result<()> {
         let text = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
         files::write_atomic(&self.folder.join(RECORD), &text)
     }
@@ -552,11 +565,10 @@ impl Service {
             }),
             Ask::AcceptEula { server } => self.accept_eula(&server),
             Ask::Configure { server, change } => self.configure(&server, change),
-            Ask::Update { server, version } => match version {
-                None => self.update(&server),
-                Some(_) => Err("Sürüm seçimi henüz hazır değil.".into()),
-            },
-            Ask::Versions { .. } => Err("Sürüm listesi henüz hazır değil.".into()),
+            Ask::Update { server, version } => self.update(&server, version),
+            Ask::Versions { software } => Ok(Reply::Versions {
+                versions: self.web().versions(software).await?,
+            }),
             Ask::GameSettings { server } => self.game_settings(&server).await,
             Ask::SetGame { server, change } => self.set_game(&server, change).await,
             Ask::CancelInstall { server } => self.cancel_install(&server),
@@ -617,9 +629,6 @@ impl Service {
         if new.game != Game::Minecraft {
             return Err("Şimdilik yalnızca Minecraft kurulabiliyor.".into());
         }
-        if new.software != Software::Paper {
-            return Err("Şimdilik yalnızca Paper kurulabiliyor.".into());
-        }
         let name = checked_name(&new.name)?;
         check_limits(new.port, new.slots, new.memory_mb)?;
         let mut servers = self
@@ -640,6 +649,7 @@ impl Service {
         let record = Record {
             name,
             game: new.game,
+            software: new.software,
             wanted: new.version.filter(|v| !v.trim().is_empty()),
             port: new.port,
             slots: new.slots,
@@ -649,7 +659,11 @@ impl Service {
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
-            plugins: Plugins::new(folder.clone(), self.0.config.plugin_locked),
+            plugins: Plugins::new(
+                folder.clone(),
+                software::addons(new.software),
+                self.0.config.plugin_locked,
+            ),
             shown_plugins: Mutex::default(),
             offers: Mutex::default(),
             harms: Harms::default(),
@@ -779,27 +793,27 @@ impl Service {
         Ok(Reply::Done)
     }
 
-    /// `paper`: kurulacak yapı zaten seçildiyse.
+    /// `release`: kurulacak yapı zaten seçildiyse.
     pub(crate) fn begin_install(
         &self,
         instance: &Arc<Instance>,
         data: &mut Data,
-        paper: Option<PaperBuild>,
+        release: Option<Release>,
     ) {
         let (cancel, cancelled) = oneshot::channel();
         data.cancel = Some(cancel);
         instance.set(data, installing("Hazırlanıyor", 0.0));
-        tokio::spawn(self.clone().install(instance.clone(), paper, cancelled));
+        tokio::spawn(self.clone().install(instance.clone(), release, cancelled));
     }
 
     async fn install(
         self,
         instance: Arc<Instance>,
-        paper: Option<PaperBuild>,
+        release: Option<Release>,
         cancelled: oneshot::Receiver<()>,
     ) {
         let result = tokio::select! {
-            result = self.try_install(&instance, paper) => Some(result),
+            result = self.try_install(&instance, release) => Some(result),
             Ok(()) = cancelled => None,
         };
         let mut data = instance.lock();
@@ -816,7 +830,7 @@ impl Service {
         instance.set(&mut data, state);
     }
 
-    async fn try_install(&self, instance: &Instance, paper: Option<PaperBuild>) -> Result<()> {
+    async fn try_install(&self, instance: &Arc<Instance>, chosen: Option<Release>) -> Result<()> {
         let web = &self.0.web;
         let mut shown = (String::new(), 0.0);
         let mut report = |step: &str, done: f32| {
@@ -826,47 +840,77 @@ impl Service {
                 instance.set(&mut instance.lock(), installing(step, done));
             }
         };
-        report("Paper sürümü aranıyor", 0.0);
-        let wanted = instance.lock().record.wanted.clone();
-        let paper = match paper {
-            Some(paper) => paper,
-            None => web.paper(wanted.as_deref()).await?,
+        report("Sürüm aranıyor", 0.0);
+        let record = instance.lock().record.clone();
+        let before = record.installed.as_ref();
+        let release = match (chosen, before) {
+            (Some(release), _) => release,
+            // Dosyaları eksilmiş sunucu: sürümü sessizce değiştirmeden aynısı kurulur.
+            (None, Some(old)) => {
+                let loader = old.loader.as_deref();
+                web.exact(record.software, &old.version, old.build, loader)
+                    .await?
+            }
+            (None, None) => {
+                web.release(record.software, record.wanted.as_deref())
+                    .await?
+            }
         };
-        let major = web.java_for(&paper.version).await?;
-        if !paper.stable {
+        let minecraft = release.minecraft.clone();
+        let major = web.java_for(&minecraft).await?;
+        if !release.stable {
+            let label = software::label(release.software);
+            let build = match &release.loader {
+                Some(loader) => loader.clone(),
+                None => release.build.to_string(),
+            };
             instance.say(
                 LineKind::Warn,
                 format!(
-                    "Paper {} için kararlı yapı yok, deneme yapısı {} kuruluyor.",
-                    paper.version, paper.build
+                    "{label} {minecraft} için kararlı yapı yok, deneme yapısı {build} kuruluyor."
                 ),
             );
         }
-        // Jar en son değişir: güncelleme yarıda kalırsa eski sürüm çalışmayı sürdürür.
-        self.ensure_java(major, |part| report("Java indiriliyor", 0.05 + part * 0.45))
+        let java = self
+            .ensure_java(major, |part| report("Java indiriliyor", 0.05 + part * 0.35))
             .await?;
-        let jar = instance.folder.join(JAR);
-        let current = (instance.lock().record.installed.as_ref())
-            .is_some_and(|i| i.version == paper.version && i.build == paper.build);
-        if !current || !jar.is_file() {
-            web.download(&paper.jar, &jar, |part| {
-                report("Paper indiriliyor", 0.5 + part * 0.45);
+        let folder = &instance.folder;
+        let loader = release.loader.as_deref();
+        let ready = software::launch(folder, release.software, loader).is_ok();
+        let same = before.is_some_and(|i| release.is(&i.version, i.build, i.loader.as_deref()));
+        if !same || !ready {
+            // Dosyalar en son değişir: güncelleme yarıda kalırsa eski sürüm çalışır.
+            web.install(&release, folder, &java, |step, part| {
+                report(step, 0.4 + part * 0.57);
             })
             .await?;
         }
         report("Ayarlar yazılıyor", 0.98);
-        let mut data = instance.lock();
-        data.record.installed = Some(Installed {
-            version: paper.version,
-            build: paper.build,
-            java: major,
-        });
-        write_properties(&instance.folder, &data.record, true)?;
-        instance.read_invite_only(&mut data);
-        instance.save(&data.record)
+        let moved = before.is_some_and(|i| i.version != minecraft);
+        {
+            let mut data = instance.lock();
+            data.record.installed = Some(Installed {
+                version: minecraft,
+                build: release.build,
+                java: major,
+                loader: release.loader,
+            });
+            write_properties(folder, &data.record, true)?;
+            instance.read_invite_only(&mut data);
+            instance.save(&data.record)?;
+        }
+        if moved {
+            let (service, instance) = (self.clone(), instance.clone());
+            tokio::spawn(async move { service.report_misfits(&instance).await });
+        }
+        Ok(())
     }
 
-    async fn ensure_java(&self, major: u32, progress: impl FnMut(f32)) -> Result<PathBuf> {
+    pub(crate) async fn ensure_java(
+        &self,
+        major: u32,
+        progress: impl FnMut(f32),
+    ) -> Result<PathBuf> {
         let config = &self.0.config;
         let _one = self.0.java.lock().await;
         if let Some(java) = java::find(&config.home, major, config.system_java).await {
@@ -900,7 +944,11 @@ impl Service {
             State::Starting | State::Running { .. } => return Err("Sunucu zaten açık.".into()),
         }
         not_busy(&data)?;
-        if data.record.installed.is_none() || !instance.folder.join(JAR).is_file() {
+        let ready = data.record.installed.as_ref().is_some_and(|i| {
+            let software = data.record.software;
+            software::launch(&instance.folder, software, i.loader.as_deref()).is_ok()
+        });
+        if !ready {
             // Yarım kalan kurulum baştan yapılır.
             self.begin_install(instance, &mut data, None);
             return Ok(Reply::Done);
@@ -970,9 +1018,13 @@ impl Service {
             instance.say(LineKind::Warn, "Önceki süreç kapatılıyor.".into());
             orphan.close(self.0.config.stop_after).await;
         }
-        let major = record.installed.as_ref().map(|i| i.java);
-        let major = major.ok_or("Sunucu kurulu değil.")?;
-        let java = self.ensure_java(major, |_| {}).await?;
+        let installed = record.installed.as_ref().ok_or("Sunucu kurulu değil.")?;
+        let java = self.ensure_java(installed.java, |_| {}).await?;
+        let start = software::launch(
+            &instance.folder,
+            record.software,
+            installed.loader.as_deref(),
+        )?;
         TcpListener::bind((Ipv4Addr::UNSPECIFIED, record.port)).map_err(|_| {
             format!(
                 "{} portu başka bir program tarafından kullanılıyor.",
@@ -986,7 +1038,7 @@ impl Service {
             listed.plugins.loaded()
         });
         instance.lock().loaded = Some(loaded.await.unwrap_or_default());
-        process::spawn(&java, &instance.folder, record.memory_mb)
+        process::spawn(&java, &instance.folder, record.memory_mb, &start)
     }
 
     fn stop(&self, instance: &Arc<Instance>, restart: bool) -> Result<Reply> {
@@ -1139,7 +1191,11 @@ fn load(
         .filter(|running| running.alive());
     let instance = Instance {
         id,
-        plugins: Plugins::new(folder.clone(), config.plugin_locked),
+        plugins: Plugins::new(
+            folder.clone(),
+            software::addons(record.software),
+            config.plugin_locked,
+        ),
         shown_plugins: Mutex::default(),
         offers: Mutex::default(),
         harms: Harms::default(),
@@ -1153,6 +1209,8 @@ fn load(
     if orphan.is_none() {
         instance.mark_saving_off(false);
         settle_changes(&instance);
+        // Yarıda kesilmiş kurulum.
+        let _ = fs::remove_dir_all(instance.folder.join(software::BENCH));
     }
     let state = if saving_off {
         State::Crashed {

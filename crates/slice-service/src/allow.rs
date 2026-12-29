@@ -151,10 +151,18 @@ pub fn news(text: &str) -> Option<News> {
 
 /// Listede olmadığı için geri çevrilen oyuncu.
 pub fn knock(text: &str) -> Option<&str> {
-    let (name, rest) = text.strip_prefix("Disconnecting ")?.split_once(" (/")?;
-    let reason = rest.split_once("): ")?.1;
+    let line = text.strip_prefix("Disconnecting ").unwrap_or(text);
+    let (who, rest) = line.split_once(" (/")?;
+    let reason = rest.split_once(')')?.1;
+    let reason = reason.strip_prefix(" lost connection").unwrap_or(reason);
+    let reason = reason.strip_prefix(": ")?;
     let refused = reason.starts_with("You are not whitelisted on this server")
         || reason.starts_with("You are not white-listed on this server");
+    // Bazı sürümler adı `GameProfile[id=..., name=Baran, ...]` içinde yazar.
+    let name = match who.split_once("GameProfile") {
+        Some((_, profile)) => profile.split_once("name=")?.1.split([',', ']']).next()?,
+        None => who,
+    };
     (refused && console::valid_name(name)).then_some(name)
 }
 
@@ -363,6 +371,13 @@ mod tests {
         let real =
             "Disconnecting Baran (/127.0.0.1:41974): You are not whitelisted on this server!";
         assert_eq!(knock(real), Some("Baran"));
+        for other in [
+            "Disconnecting Baran (/127.0.0.1:1): You are not white-listed on this server!",
+            "Disconnecting com.mojang.authlib.GameProfile@5[id=1,name=Baran,properties={}] (/127.0.0.1:1): You are not white-listed on this server!",
+            "GameProfile[id=1, name=Baran, properties={}] (/127.0.0.1:1) lost connection: You are not white-listed on this server!",
+        ] {
+            assert_eq!(knock(other), Some("Baran"), "{other}");
+        }
         for other in [
             "Disconnecting Baran (/127.0.0.1:41974): You are banned from this server!",
             "Disconnecting com.a.B@1 (/127.0.0.1:1): You are not whitelisted on this server!",
