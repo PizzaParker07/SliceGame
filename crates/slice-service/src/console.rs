@@ -1,0 +1,295 @@
+//! Paper'ın konsol satırlarını okur.
+
+use slice_proto::LineKind;
+
+/// Mojang adları. Konsol komutuna giren her ad önce buradan geçer.
+pub fn valid_name(name: &str) -> bool {
+    (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Kullanıcının yazdığı komutu tek satıra indirger; yapamıyorsa nedenini söyler.
+pub fn command(line: &str) -> crate::Result<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('/').unwrap_or(line);
+    if line.is_empty() {
+        return Err("Komut boş.".into());
+    }
+    if line.len() > 4096 {
+        return Err("Komut çok uzun.".into());
+    }
+    if line.chars().any(char::is_control) {
+        return Err("Komut tek satır olmalı.".into());
+    }
+    Ok(line.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parsed {
+    pub kind: LineKind,
+    pub who: Option<String>,
+    pub text: String,
+    /// Satırın kendi `[saat DÜZEY]` başlığı vardı; yani sunucunun günlüğünden geldi.
+    pub logged: bool,
+}
+
+/// Başlıksız satırlar (yığın izi gibi) önceki uyarı ya da hatanın devamıdır.
+#[derive(Default)]
+pub struct Reader {
+    last: Option<LineKind>,
+}
+
+impl Reader {
+    /// Boş satır `None` olur.
+    pub fn read(&mut self, raw: &str, stderr: bool) -> Option<Parsed> {
+        let clean = clean(raw);
+        let line = clean.trim_end();
+        let line = line.strip_prefix("> ").unwrap_or(line);
+        if line.is_empty() {
+            return None;
+        }
+        let Some((kind, text)) = header(line) else {
+            let kind = match self.last {
+                Some(kind) => kind,
+                None if stderr => LineKind::Warn,
+                None => LineKind::Info,
+            };
+            return Some(Parsed {
+                kind,
+                who: None,
+                text: line.to_owned(),
+                logged: false,
+            });
+        };
+        self.last = (kind != LineKind::Info).then_some(kind);
+        let (kind, who, text) = match chat(text) {
+            Some((who, said)) if kind == LineKind::Info => {
+                (LineKind::Chat, Some(who.to_owned()), said)
+            }
+            _ => (kind, None, text),
+        };
+        Some(Parsed {
+            kind,
+            who,
+            text: text.to_owned(),
+            logged: true,
+        })
+    }
+}
+
+/// Renk kodlarını (ANSI ve `§x`) ve görünmez karakterleri atar.
+fn clean(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' if chars.peek() == Some(&'[') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            '§' => {
+                chars.next();
+            }
+            '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `[12:34:56 INFO]: metin` ya da `[12:34:56] [Server thread/INFO]: metin`
+fn header(line: &str) -> Option<(LineKind, &str)> {
+    let (inside, text) = line.strip_prefix('[')?.split_once("]: ").or_else(|| {
+        // Boş iletinin sondaki boşluğu kırpılmış olabilir.
+        Some((line.strip_prefix('[')?.strip_suffix("]:")?, ""))
+    })?;
+    let time = inside.as_bytes();
+    if time.len() < 9 || time[2] != b':' || time[5] != b':' || !time[0].is_ascii_digit() {
+        return None;
+    }
+    let level = inside.rsplit([' ', '/']).next()?;
+    let kind = match level {
+        "INFO" | "DEBUG" | "TRACE" => LineKind::Info,
+        "WARN" => LineKind::Warn,
+        "ERROR" | "FATAL" => LineKind::Error,
+        _ => return None,
+    };
+    Some((kind, text))
+}
+
+/// `<Ad> söz`, `[Not Secure] <Ad> söz` ve takım ön ekli `<[VIP] Ad> söz`
+fn chat(text: &str) -> Option<(&str, &str)> {
+    let text = text.strip_prefix("[Not Secure] ").unwrap_or(text);
+    let (name, said) = text.strip_prefix('<')?.split_once("> ")?;
+    let name = name.rsplit(' ').next()?;
+    valid_name(name).then_some((name, said))
+}
+
+/// Sunucunun kendi durumuyla ilgili haberler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News<'a> {
+    Ready,
+    EulaNeeded,
+    Uuid { name: &'a str, uuid: &'a str },
+    Joined(&'a str),
+    Left(&'a str),
+}
+
+/// Yalnızca sunucunun yazdığı `Info`/`Warn` satırları için; sohbet buraya gelmez.
+pub fn news(text: &str) -> Option<News<'_>> {
+    if text.starts_with("Done (") && text.contains(")! For help") {
+        return Some(News::Ready);
+    }
+    if text.starts_with("You need to agree to the EULA") {
+        return Some(News::EulaNeeded);
+    }
+    if let Some((name, uuid)) = text
+        .strip_prefix("UUID of player ")
+        .and_then(|t| t.split_once(" is "))
+    {
+        let ok = uuid.len() == 36 && uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+        return (valid_name(name) && ok).then_some(News::Uuid { name, uuid });
+    }
+    let end = text.find([' ', '['])?;
+    let (name, rest) = text.split_at(end);
+    if !valid_name(name) {
+        None
+    } else if rest.starts_with('[') && rest.contains("] logged in with entity id ") {
+        Some(News::Joined(name))
+    } else if rest == " left the game" || rest.starts_with(" lost connection: ") {
+        Some(News::Left(name))
+    } else {
+        None
+    }
+}
+
+/// Çökme nedenini hata satırlarından çıkarır. Tanınmazsa son hata satırı gösterilir.
+pub fn crash_hint(line: &str) -> Option<&'static str> {
+    const KNOWN: [(&str, &str); 6] = [
+        (
+            "FAILED TO BIND TO PORT",
+            "Port başka bir program tarafından kullanılıyor.",
+        ),
+        (
+            "Failed to bind to port",
+            "Port başka bir program tarafından kullanılıyor.",
+        ),
+        ("OutOfMemoryError", "Sunucuya ayrılan bellek yetmedi."),
+        (
+            "Could not reserve enough space",
+            "Bilgisayarda bu kadar boş bellek yok.",
+        ),
+        (
+            "UnsupportedClassVersionError",
+            "Java sürümü bu sunucu için uygun değil.",
+        ),
+        (
+            "session.lock",
+            "Dünya başka bir sunucu tarafından kullanılıyor.",
+        ),
+    ];
+    KNOWN
+        .iter()
+        .find(|(sign, _)| line.contains(sign))
+        .map(|(_, reason)| *reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(raw: &str) -> Parsed {
+        Reader::default().read(raw, false).unwrap()
+    }
+
+    #[test]
+    fn levels_and_chat() {
+        let info = read("[12:34:56 INFO]: Preparing level \"world\"\r");
+        assert_eq!(
+            (info.kind, info.text.as_str()),
+            (LineKind::Info, "Preparing level \"world\"")
+        );
+        assert_eq!(read("[12:34:56 WARN]: [Vault] x").kind, LineKind::Warn);
+        assert_eq!(
+            read("[12:34:56] [Server thread/ERROR]: x").kind,
+            LineKind::Error
+        );
+        assert_eq!(read("\u{1b}[31;1m[12:34:56 ERROR]: §cx\u{1b}[m").text, "x");
+
+        for raw in [
+            "[12:34:56 INFO]: <Ayse_1> selam <b> x",
+            "[12:34:56 INFO]: [Not Secure] <Ayse_1> selam <b> x",
+            "[12:34:56 INFO]: <[VIP] Ayse_1> selam <b> x",
+        ] {
+            let chat = read(raw);
+            assert_eq!(chat.kind, LineKind::Chat);
+            assert_eq!(chat.who.as_deref(), Some("Ayse_1"));
+            assert_eq!(chat.text, "selam <b> x");
+        }
+        assert_eq!(read("[12:34:56 INFO]: <--[HERE]").kind, LineKind::Info);
+    }
+
+    #[test]
+    fn stack_traces_continue_the_error() {
+        let mut reader = Reader::default();
+        assert_eq!(
+            reader.read("Applying patches", false).unwrap().kind,
+            LineKind::Info
+        );
+        reader.read("[12:34:56 ERROR]: Boom", false);
+        assert_eq!(
+            reader.read("\tat a.b.C(D.java:1)", false).unwrap().kind,
+            LineKind::Error
+        );
+        reader.read("[12:34:56 INFO]: ok", false);
+        assert_eq!(reader.read("Applying", false).unwrap().kind, LineKind::Info);
+        assert_eq!(reader.read("  \r", false), None);
+        assert_eq!(
+            reader.read("Picked up X", true).unwrap().kind,
+            LineKind::Warn
+        );
+    }
+
+    #[test]
+    fn news_is_recognised_and_not_spoofed() {
+        assert_eq!(
+            news("Done (3.21s)! For help, type \"help\""),
+            Some(News::Ready)
+        );
+        let uuid = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        assert_eq!(
+            news(&format!("UUID of player Notch is {uuid}")),
+            Some(News::Uuid {
+                name: "Notch",
+                uuid
+            })
+        );
+        assert_eq!(
+            news("Notch[/127.0.0.1:5000] logged in with entity id 7 at ([world]1.0, 2.0, 3.0)"),
+            Some(News::Joined("Notch"))
+        );
+        assert_eq!(
+            news("Notch lost connection: Disconnected"),
+            Some(News::Left("Notch"))
+        );
+        assert_eq!(news("Notch left the game"), Some(News::Left("Notch")));
+        assert_eq!(news("* Ali Notch left the game"), None);
+        assert_eq!(news("[Ali] Notch left the game"), None);
+        assert_eq!(news("Ali was slain by Notch left the game"), None);
+    }
+
+    #[test]
+    fn commands_stay_on_one_line() {
+        assert_eq!(command(" /say köy ").unwrap(), "say köy");
+        for bad in ["", "/", "say a\nstop", "say a\rstop", &"a".repeat(5000)] {
+            assert!(command(bad).is_err());
+        }
+        for bad in ["", "a b", "a\nb", "@a", "Çınar", "abcdefghijklmnopq"] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
+}

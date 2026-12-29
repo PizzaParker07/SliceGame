@@ -1,0 +1,18 @@
+//! SliceGame arka plan servisi: oyun sunucularını kurar, çalıştırır, izler ve
+//! arayüze `slice-proto` diliyle anlatır. Ayrıntılar: docs/mimari.md
+
+pub mod api;
+pub mod console;
+pub mod files;
+pub mod install;
+pub mod java;
+mod process;
+mod service;
+pub mod snbt;
+pub mod track;
+
+pub use api::{NoTiles, TileRequest, TileSource};
+pub use service::{Config, Service};
+
+/// Hata metinleri doğrudan kullanıcıya gösterilir, bu yüzden Türkçe cümledir.
+pub type Result<T, E = String> = std::result::Result<T, E>;

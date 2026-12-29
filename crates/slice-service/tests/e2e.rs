@@ -1,0 +1,629 @@
+//! Sahte indirme kaynakları ve sahte sunucuyla uçtan uca.
+
+use std::{
+    fs,
+    io::Write,
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{Router, body::Bytes, extract::Request, http::StatusCode, response::IntoResponse};
+use futures_util::{SinkExt, StreamExt};
+use sha2::{Digest, Sha256};
+use slice_proto::*;
+use slice_service::{Config, NoTiles, Service, api, files, install::Sources};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error, Message, client::IntoClientRequest},
+};
+
+const TOKEN: &str = "dogru-anahtar";
+const JAR: &[u8] = b"sahte paper jar";
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        let name = format!("slice-service-test-{}", files::random_hex(8).unwrap());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fake_java() -> PathBuf {
+    let name = format!("examples/fake_paper{}", std::env::consts::EXE_SUFFIX);
+    // `cargo test` örnekleri de derler ve derleme klasörünün altına koyar.
+    std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
+        .expect("önce: cargo build -p slice-service --examples")
+}
+
+/// Sahte `java` içeren, Adoptium'unki gibi bir arşiv.
+fn java_archive() -> (String, Vec<u8>) {
+    let java = fs::read(fake_java()).unwrap();
+    if cfg!(windows) {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("jdk-25-jre/bin/java.exe", options).unwrap();
+        zip.write_all(&java).unwrap();
+        ("jre.zip".into(), zip.finish().unwrap().into_inner())
+    } else {
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gzip);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(java.len() as u64);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, "jdk-25-jre/bin/java", java.as_slice())
+            .unwrap();
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        ("jre.tar.gz".into(), bytes)
+    }
+}
+
+fn sha(bytes: &[u8]) -> String {
+    files::hex(&Sha256::digest(bytes))
+}
+
+async fn serve(router: Router) -> SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    address
+}
+
+/// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz.
+async fn upstream(corrupt: Arc<AtomicBool>) -> Sources {
+    let (java_name, java) = java_archive();
+    let java = Bytes::from(java);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let base = root.clone();
+    let router = Router::new().fallback(move |request: Request| {
+        let build = |id: u32, channel: &str| {
+            serde_json::json!({"id": id, "channel": channel, "downloads": {"server:default": {
+                "name": "paper.jar", "url": format!("{base}/jar"), "size": JAR.len(),
+                "checksums": {"sha256": sha(JAR)}}}})
+        };
+        let json = match request.uri().path() {
+            "/projects/paper" => serde_json::json!({"versions": {
+                "1.21": ["1.21.11", "1.21"], "26.4": ["26.4.1", "26.4-rc-1"], "26.3": ["26.3"]}}),
+            "/projects/paper/versions/26.4.1/builds" => serde_json::json!([build(94, "BETA")]),
+            "/projects/paper/versions/26.3/builds" => {
+                serde_json::json!([build(9, "ALPHA"), build(7, "STABLE"), build(8, "STABLE")])
+            }
+            "/mc/game/version_manifest_v2.json" => serde_json::json!({"versions": [
+                {"id": "26.3", "url": format!("{base}/26.3.json")}]}),
+            "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25}}),
+            "/assets/latest/25/hotspot" => serde_json::json!([{"binary": {"package": {
+                "name": java_name, "link": format!("{base}/java"),
+                "checksum": sha(&java), "size": java.len()}}}]),
+            "/jar" => {
+                let jar = if corrupt.load(Ordering::SeqCst) {
+                    &b"bozuk paper jar"[..]
+                } else {
+                    JAR
+                };
+                let response = jar.into_response();
+                return std::future::ready(response);
+            }
+            "/java" => return std::future::ready(java.clone().into_response()),
+            _ => return std::future::ready(StatusCode::NOT_FOUND.into_response()),
+        };
+        std::future::ready(json.to_string().into_response())
+    });
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    Sources {
+        paper: root.clone(),
+        mojang: root.clone(),
+        adoptium: root,
+    }
+}
+
+fn config(home: &Path, sources: Sources) -> Config {
+    Config {
+        sources,
+        system_java: false,
+        stop_after: Duration::from_secs(2),
+        ..Config::new(home.to_owned())
+    }
+}
+
+struct Client {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    id: u64,
+    events: Vec<Event>,
+}
+
+impl Client {
+    async fn open(address: SocketAddr) -> Self {
+        let (socket, _) = connect_async(format!("ws://{address}/v1")).await.unwrap();
+        Self {
+            socket,
+            id: 0,
+            events: Vec::new(),
+        }
+    }
+
+    async fn hello(address: SocketAddr) -> Self {
+        let mut client = Self::open(address).await;
+        let hello = Ask::Hello {
+            protocol: PROTOCOL,
+            token: TOKEN.into(),
+        };
+        assert_eq!(client.ask(hello).await, Ok(Reply::Done));
+        client
+    }
+
+    async fn next(&mut self) -> Option<ToClient> {
+        let wait = tokio::time::timeout(Duration::from_secs(20), self.socket.next());
+        match wait.await.expect("yanıt gelmedi") {
+            Some(Ok(Message::Text(text))) => Some(serde_json::from_str(&text).unwrap()),
+            _ => None,
+        }
+    }
+
+    async fn ask(&mut self, ask: Ask) -> Result<Reply, String> {
+        self.id += 1;
+        let text = serde_json::to_string(&ToService { id: self.id, ask }).unwrap();
+        self.socket.send(Message::text(text)).await.unwrap();
+        loop {
+            match self.next().await.expect("bağlantı kapandı") {
+                ToClient::Reply { id, reply } if id == self.id => return Ok(reply),
+                ToClient::Failed { id, message } if id == self.id => return Err(message),
+                ToClient::Event { event } => self.events.push(event),
+                other => panic!("beklenmeyen: {other:?}"),
+            }
+        }
+    }
+
+    /// Daha önce gelenler dahil, koşula uyan ilk haber. Öncekiler atılır.
+    async fn event<T>(&mut self, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
+        loop {
+            while !self.events.is_empty() {
+                if let Some(found) = pick(&self.events.remove(0)) {
+                    return found;
+                }
+            }
+            match self.next().await.expect("bağlantı kapandı") {
+                ToClient::Event { event } => self.events.push(event),
+                other => panic!("beklenmeyen: {other:?}"),
+            }
+        }
+    }
+
+    /// İstenen duruma kadar geçilen durumlar.
+    async fn states(&mut self, until: impl Fn(&State) -> bool) -> Vec<State> {
+        let mut seen = Vec::new();
+        self.event(|event| {
+            let Event::Server { server } = event else {
+                return None;
+            };
+            seen.push(server.state.clone());
+            until(&server.state).then_some(())
+        })
+        .await;
+        seen
+    }
+
+    async fn console(&mut self, server: &ServerId, line: &str) {
+        let ask = Ask::Console {
+            server: server.clone(),
+            line: line.into(),
+        };
+        assert_eq!(self.ask(ask).await, Ok(Reply::Done));
+    }
+}
+
+struct World1 {
+    home: Home,
+    corrupt: Arc<AtomicBool>,
+    service: Service,
+    address: SocketAddr,
+    client: Client,
+}
+
+async fn world() -> World1 {
+    let home = Home::new();
+    let corrupt = Arc::new(AtomicBool::new(false));
+    let sources = upstream(corrupt.clone()).await;
+    let service = Service::open(config(&home.0, sources)).unwrap();
+    let address = serve(api::router(
+        service.clone(),
+        TOKEN.into(),
+        Arc::new(NoTiles),
+    ))
+    .await;
+    let client = Client::hello(address).await;
+    World1 {
+        home,
+        corrupt,
+        service,
+        address,
+        client,
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn new_server() -> NewServer {
+    NewServer {
+        name: "Köy SMP".into(),
+        game: Game::Minecraft,
+        version: None,
+        port: free_port(),
+        slots: 12,
+        memory_mb: 512,
+    }
+}
+
+/// Kurar ve sahte sunucu için EULA adımını geçer.
+async fn installed(client: &mut Client) -> ServerId {
+    let created = client
+        .ask(Ask::Create {
+            server: new_server(),
+        })
+        .await;
+    let Ok(Reply::Created { server }) = created else {
+        panic!("{created:?}")
+    };
+    client.states(|s| *s == State::NeedsEula).await;
+    let id = server.id;
+    let accept = Ask::AcceptEula { server: id.clone() };
+    assert_eq!(client.ask(accept).await, Ok(Reply::Done));
+    client.states(|s| *s == State::Stopped).await;
+    id
+}
+
+async fn start(client: &mut Client, id: &ServerId) {
+    let ask = Ask::Start { server: id.clone() };
+    assert_eq!(client.ask(ask).await, Ok(Reply::Done));
+    let seen = client.states(|s| matches!(s, State::Running { .. })).await;
+    assert_eq!(seen[0], State::Starting);
+}
+
+#[tokio::test]
+async fn install_start_play_and_stop() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let created = c
+        .ask(Ask::Create {
+            server: new_server(),
+        })
+        .await;
+    let Ok(Reply::Created { server }) = created else {
+        panic!("{created:?}")
+    };
+    let id = server.id;
+    assert_eq!(id.0, "koy-smp");
+    assert!(matches!(server.state, State::Installing { .. }));
+    let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
+    assert_eq!(seen.last(), Some(&State::NeedsEula));
+    assert!(seen.len() > 3, "{seen:?}");
+
+    let folder = w.home.0.join("servers/koy-smp");
+    assert!(
+        !folder.join("eula.txt").exists(),
+        "EULA kendiliğinden yazıldı"
+    );
+    let refused = c.ask(Ask::Start { server: id.clone() }).await;
+    assert!(refused.unwrap_err().contains("EULA"));
+    let accept = Ask::AcceptEula { server: id.clone() };
+    assert_eq!(c.ask(accept).await, Ok(Reply::Done));
+    assert_eq!(
+        fs::read_to_string(folder.join("eula.txt")).unwrap(),
+        "eula=true\n"
+    );
+
+    let Ok(Reply::Servers { servers }) = c.ask(Ask::Servers).await else {
+        panic!()
+    };
+    // 26.4.1 yalnızca BETA olduğundan kararlı 26.3 kurulmalı.
+    assert_eq!(servers[0].version, "Paper 26.3");
+    let properties = fs::read_to_string(folder.join("server.properties")).unwrap();
+    assert!(properties.contains("max-players=12\n"), "{properties}");
+    c.events.clear();
+
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    let chat = c
+        .event(|e| match e {
+            Event::Line { line, .. } if line.kind == LineKind::Chat => Some(line.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        (chat.who.as_deref(), chat.text.as_str()),
+        (Some("Ali"), "selam köy")
+    );
+
+    let ali = c
+        .event(|e| match e {
+            Event::Players { players, .. } => players.iter().find(|p| p.food.is_some()).cloned(),
+            _ => None,
+        })
+        .await;
+    assert_eq!(ali.uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+    assert_eq!(
+        (ali.health, ali.food, ali.level),
+        (Some(20.0), Some(18), Some(3))
+    );
+    assert_eq!(ali.mode, Some(GameMode::Survival));
+    assert_eq!(ali.position.unwrap().world, World::Overworld);
+
+    // Sık sorulan alanlar tam dökümü beklemeden yenilenir.
+    let moved = c
+        .event(|e| match e {
+            Event::Players { players, .. } => {
+                players.iter().find(|p| p.health == Some(12.0)).cloned()
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(moved.position.unwrap().x, 10.5);
+    let stats = c
+        .event(|e| match e {
+            Event::Stats { stats, .. } if stats.tps.is_some() => Some(*stats),
+            _ => None,
+        })
+        .await;
+    assert_eq!(stats.tps, Some(20.0));
+    assert!(stats.memory_mb < 512 && (0.0..=100.0).contains(&stats.cpu));
+
+    let inventory = |player: &str| Ask::Inventory {
+        server: id.clone(),
+        player: player.into(),
+    };
+    let Ok(Reply::Inventory { items }) = c.ask(inventory("Ali")).await else {
+        panic!()
+    };
+    assert_eq!(
+        (items[0].id.as_str(), items[0].count),
+        ("minecraft:bread", 5)
+    );
+    assert!(c.ask(inventory("Veli")).await.is_err());
+    assert!(
+        c.ask(inventory("Ali\nstop"))
+            .await
+            .unwrap_err()
+            .contains("geçersiz")
+    );
+
+    let history = Ask::History {
+        server: id.clone(),
+        limit: 1000,
+    };
+    let texts = |reply| match reply {
+        Ok(Reply::History { lines }) => lines.into_iter().map(|l| l.text).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let lines = texts(c.ask(history.clone()).await);
+    assert!(lines.iter().any(|l| l == "gir"));
+    let ours = |l: &String| l.contains("entity data") || l.starts_with("TPS from");
+    assert!(!lines.iter().any(ours), "{lines:?}");
+
+    // Kullanıcının kendi sorusu görünür.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.console(&id, "/data get entity Ali Pos").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let lines = texts(c.ask(history).await);
+    assert_eq!(lines.iter().filter(|l| ours(l)).count(), 1, "{lines:?}");
+
+    let bad = Ask::Console {
+        server: id.clone(),
+        line: "say a\nstop".into(),
+    };
+    assert!(c.ask(bad).await.is_err());
+
+    c.events.clear();
+    let restart = Ask::Restart { server: id.clone() };
+    assert_eq!(c.ask(restart).await, Ok(Reply::Done));
+    let seen = c.states(|s| matches!(s, State::Running { .. })).await;
+    assert_eq!(
+        seen[..3],
+        [State::Stopping, State::Stopped, State::Starting]
+    );
+
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop.clone()).await, Ok(Reply::Done));
+    let seen = c.states(|s| *s == State::Stopped).await;
+    assert_eq!(seen, [State::Stopping, State::Stopped]);
+    assert!(c.ask(stop).await.is_err());
+    assert_eq!(
+        c.ask(Ask::Players { server: id }).await,
+        Ok(Reply::Players { players: vec![] })
+    );
+}
+
+#[tokio::test]
+async fn crashes_hangs_and_plain_exits_are_told_apart() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+
+    start(c, &id).await;
+    c.console(&id, "cok").await;
+    let seen = c.states(|s| !matches!(s, State::Running { .. })).await;
+    let Some(State::Crashed { reason }) = seen.last() else {
+        panic!("{seen:?}")
+    };
+    assert!(
+        reason.contains("kod 1") && reason.contains("bozuldu"),
+        "{reason}"
+    );
+
+    // Konsoldan `stop` yazmak çökme değildir.
+    start(c, &id).await;
+    c.console(&id, "stop").await;
+    let seen = c.states(|s| !matches!(s, State::Running { .. })).await;
+    assert_eq!(seen, [State::Stopped]);
+
+    fs::write(folder.join("sahte.txt"), "port").unwrap();
+    let ask = Ask::Start { server: id.clone() };
+    assert_eq!(c.ask(ask).await, Ok(Reply::Done));
+    let seen = c.states(|s| *s != State::Starting).await;
+    assert!(
+        matches!(seen.last(), Some(State::Crashed { reason }) if reason.contains("Port")),
+        "{seen:?}"
+    );
+
+    fs::write(folder.join("sahte.txt"), "takil").unwrap();
+    start(c, &id).await;
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop).await, Ok(Reply::Done));
+    let warned = |e: &Event| match e {
+        Event::Line { line, .. } => line.text.contains("zorla").then_some(()),
+        _ => None,
+    };
+    c.event(warned).await;
+    assert_eq!(c.states(|s| *s == State::Stopped).await, [State::Stopped]);
+}
+
+#[tokio::test]
+async fn a_corrupt_download_is_deleted_and_can_be_retried() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    w.corrupt.store(true, Ordering::SeqCst);
+    let create = Ask::Create {
+        server: new_server(),
+    };
+    let Ok(Reply::Created { server }) = c.ask(create).await else {
+        panic!()
+    };
+    let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
+    assert!(
+        matches!(seen.last(), Some(State::Crashed { reason }) if reason.contains("bozuk indi")),
+        "{seen:?}"
+    );
+    let folder = w.home.0.join("servers").join(&server.id.0);
+    let left: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["slice.json"]);
+
+    w.corrupt.store(false, Ordering::SeqCst);
+    let again = Ask::Start { server: server.id };
+    assert_eq!(c.ask(again).await, Ok(Reply::Done));
+    c.states(|s| *s == State::NeedsEula).await;
+}
+
+#[tokio::test]
+async fn servers_survive_a_service_restart() {
+    let mut w = world().await;
+    let id = installed(&mut w.client).await;
+    start(&mut w.client, &id).await;
+
+    // İlk servis bırakmadan ikincisi açılırsa süreç "arkada açık" görünür.
+    let sources = upstream(w.corrupt.clone()).await;
+    let second = Service::open(config(&w.home.0, sources.clone())).unwrap();
+    let state = &second.servers()[0].state;
+    assert!(
+        matches!(state, State::Crashed { reason } if reason.contains("hâlâ açık")),
+        "{state:?}"
+    );
+
+    w.service.shutdown().await;
+    let third = Service::open(config(&w.home.0, sources)).unwrap();
+    let servers = third.servers();
+    assert_eq!((servers[0].name.as_str(), &servers[0].id), ("Köy SMP", &id));
+    assert_eq!(servers[0].version, "Paper 26.3");
+    assert_eq!(servers[0].state, State::Stopped);
+}
+
+#[tokio::test]
+async fn bad_requests_are_explained() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let changes: [fn(&mut NewServer); 6] = [
+        |s| s.game = Game::Rust,
+        |s| s.name = "a\nb".into(),
+        |s| s.port = 80,
+        |s| s.slots = 0,
+        |s| s.memory_mb = 1,
+        |s| s.memory_mb = u32::MAX,
+    ];
+    for change in changes {
+        let mut server = new_server();
+        change(&mut server);
+        assert!(c.ask(Ask::Create { server }).await.is_err());
+    }
+    let ghost = Ask::Start {
+        server: ServerId("../x".into()),
+    };
+    assert!(c.ask(ghost).await.is_err());
+    c.socket
+        .send(Message::text(r#"{"id":9,"ask":"yok"}"#))
+        .await
+        .unwrap();
+    assert!(matches!(
+        c.next().await,
+        Some(ToClient::Failed { id: 9, .. })
+    ));
+}
+
+#[tokio::test]
+async fn strangers_are_turned_away() {
+    let w = world().await;
+    for (protocol, token, reason) in [
+        (PROTOCOL, "yanlis-anahtar", "Anahtar"),
+        (PROTOCOL + 1, TOKEN, "sürümü"),
+    ] {
+        let mut c = Client::open(w.address).await;
+        let hello = Ask::Hello {
+            protocol,
+            token: token.into(),
+        };
+        assert!(c.ask(hello).await.unwrap_err().contains(reason));
+        assert_eq!(c.next().await, None, "bağlantı kapanmalı");
+    }
+    let mut c = Client::open(w.address).await;
+    assert!(c.ask(Ask::Servers).await.is_err());
+    assert_eq!(c.next().await, None);
+
+    for (name, value) in [
+        ("origin", "https://ornek.com"),
+        ("origin", "null"),
+        ("sec-fetch-site", "cross-site"),
+        ("host", "ornek.com:1"),
+    ] {
+        let mut request = format!("ws://{}/v1", w.address)
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(name, value.parse().unwrap());
+        match connect_async(request).await {
+            Err(Error::Http(response)) => assert_eq!(response.status(), 403),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn tiles_are_missing_for_now() {
+    let w = world().await;
+    let url = format!(
+        "http://{}/v1/servers/koy-smp/worlds/overworld/tiles/0/-1/2.png",
+        w.address
+    );
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    assert_eq!(client.get(url).send().await.unwrap().status(), 404);
+}

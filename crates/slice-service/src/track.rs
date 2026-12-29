@@ -1,0 +1,483 @@
+//! Oyuncu bilgisi ve TPS: sunucuya konsoldan sorar, yanıtları ayıklar.
+//!
+//! Sunucu komutları sırayla yürütür, yanıtlar da aynı sırayla gelir. Yine de her
+//! yanıtın kime ve neye ait olduğu içeriğinden doğrulanır; doğrulanamayan atılır.
+
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    time::{Duration, Instant},
+};
+
+use slice_proto::{GameMode, Item, Player, Position, World};
+use tokio::sync::oneshot;
+
+use crate::{
+    console::valid_name,
+    snbt::{self, Value},
+};
+
+/// Kullanıcı komut yazınca bu kadar süre soru sormayız; çıktısı bizimkiyle karışmasın.
+const QUIET: Duration = Duration::from_secs(1);
+const FAST: Duration = Duration::from_secs(2);
+/// Tam döküm birkaç KB'dir ve sunucunun günlük dosyasına da yazılır; seyrek sorulur.
+const FULL: Duration = Duration::from_secs(10);
+const TPS: Duration = Duration::from_secs(5);
+/// Bu kadar sürede gelmeyen yanıttan vazgeçilir.
+const GIVE_UP: Duration = Duration::from_secs(60);
+
+const MARK: &str = " has the following entity data: ";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    World,
+    Pos,
+    Health,
+    Full,
+    Tps,
+}
+
+struct Pending {
+    what: What,
+    name: String,
+    asked: Instant,
+}
+
+struct Tracked {
+    player: Player,
+    /// Son turda okunan dünya; konum yalnızca onunla birlikte anlamlıdır.
+    world: Option<World>,
+    fast: Option<Instant>,
+    full: Option<Instant>,
+}
+
+type Waiter = (String, oneshot::Sender<Option<Vec<Item>>>);
+
+#[derive(Default)]
+pub struct Tracker {
+    players: BTreeMap<String, Tracked>,
+    uuids: HashMap<String, String>,
+    pending: VecDeque<Pending>,
+    waiters: Vec<Waiter>,
+    quiet_until: Option<Instant>,
+    asked_tps: Option<Instant>,
+    /// `None`: henüz bilinmiyor. Komut yoksa bir daha sorulmaz.
+    has_tps: Option<bool>,
+    error_tail: bool,
+    pub tps: Option<f32>,
+    /// Oyuncu listesi son `take_changed` çağrısından beri değişti.
+    changed: bool,
+}
+
+impl Tracker {
+    pub fn uuid(&mut self, name: &str, uuid: &str) {
+        // Giremeyen oyuncuların kayıtları birikmesin.
+        if self.uuids.len() > 256 {
+            self.uuids.clear();
+        }
+        self.uuids.insert(name.into(), uuid.into());
+    }
+
+    pub fn joined(&mut self, name: &str, now_ms: u64) {
+        let player = Player {
+            uuid: self.uuids.remove(name).unwrap_or_default(),
+            name: name.into(),
+            position: None,
+            health: None,
+            food: None,
+            level: None,
+            progress: None,
+            mode: None,
+            joined_ms: now_ms,
+        };
+        let tracked = Tracked {
+            player,
+            world: None,
+            fast: None,
+            full: None,
+        };
+        self.players.insert(name.into(), tracked);
+        self.changed = true;
+    }
+
+    pub fn left(&mut self, name: &str) {
+        self.changed |= self.players.remove(name).is_some();
+        // Gönderen düşünce bekleyen `None` almış gibi olur.
+        self.waiters.retain(|(waiting, _)| waiting != name);
+    }
+
+    pub fn players(&self) -> Vec<Player> {
+        self.players.values().map(|t| t.player.clone()).collect()
+    }
+
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    pub fn user_typed(&mut self, now: Instant) {
+        self.quiet_until = Some(now + QUIET);
+    }
+
+    /// Envanteri taze okur. Oyuncu yoksa gönderen hemen düşer.
+    pub fn want_inventory(&mut self, name: String, reply: oneshot::Sender<Option<Vec<Item>>>) {
+        if let Some(tracked) = self.players.get_mut(&name) {
+            tracked.full = None;
+            self.waiters.push((name, reply));
+        }
+    }
+
+    /// Zamanı gelen soruların komutları. `watched`: açık bir arayüz var.
+    pub fn questions(&mut self, now: Instant, watched: bool) -> Vec<String> {
+        self.waiters.retain(|(_, reply)| !reply.is_closed());
+        if (self.pending.front()).is_some_and(|p| now.duration_since(p.asked) > GIVE_UP) {
+            self.pending.clear();
+        }
+        // Takılan sunucuya soru yığma, kullanıcının komutunun önüne de geçme.
+        if !self.pending.is_empty() || self.quiet_until.is_some_and(|until| now < until) {
+            return Vec::new();
+        }
+        let due =
+            |last: Option<Instant>, every| last.is_none_or(|t| now.duration_since(t) >= every);
+        let mut commands = Vec::new();
+        let mut ask = |what, name: &str, command: String| {
+            self.pending.push_back(Pending {
+                what,
+                name: name.into(),
+                asked: now,
+            });
+            commands.push(command);
+        };
+        for (name, tracked) in &mut self.players {
+            debug_assert!(valid_name(name));
+            let wanted = self.waiters.iter().any(|(waiting, _)| waiting == name);
+            if (watched || wanted) && due(tracked.full, FULL) {
+                tracked.full = Some(now);
+                tracked.fast = Some(now);
+                ask(What::Full, name, format!("data get entity {name}"));
+            } else if watched && due(tracked.fast, FAST) {
+                tracked.fast = Some(now);
+                tracked.world = None;
+                ask(
+                    What::World,
+                    name,
+                    format!("data get entity {name} Dimension"),
+                );
+                ask(What::Pos, name, format!("data get entity {name} Pos"));
+                ask(What::Health, name, format!("data get entity {name} Health"));
+            }
+        }
+        if watched && self.has_tps != Some(false) && due(self.asked_tps, TPS) {
+            self.asked_tps = Some(now);
+            ask(What::Tps, "", "tps".into());
+        }
+        commands
+    }
+
+    /// Satır bizim sorumuzun yanıtıysa `true`: kullanıcıya gösterilmez.
+    pub fn swallow(&mut self, text: &str, now: Instant) -> bool {
+        // Bilinmeyen komut iki satırdır: açıklama ve `tps<--[HERE]`.
+        if std::mem::take(&mut self.error_tail) && text.ends_with("<--[HERE]") {
+            return true;
+        }
+        if self.pending.is_empty() {
+            return false;
+        }
+        let user_may_expect = self.quiet_until.is_some_and(|until| now < until);
+        if let Some((who, data)) = text.split_once(MARK) {
+            let known = self.entity_reply(who, data);
+            return known || !user_may_expect;
+        }
+        if text == "No entity was found" || text.starts_with("Found no elements matching ") {
+            if let Some(at) = self.pending.iter().position(|p| p.what != What::Tps) {
+                let lost = self.pending.remove(at);
+                if let Some(Pending {
+                    what: What::Full,
+                    name,
+                    ..
+                }) = lost
+                {
+                    self.waiters.retain(|(waiting, _)| *waiting != name);
+                }
+                return true;
+            }
+            return false;
+        }
+        let Some(at) = self.pending.iter().position(|p| p.what == What::Tps) else {
+            return false;
+        };
+        if text.starts_with("TPS from last ") {
+            self.pending.drain(..=at);
+            self.has_tps = Some(true);
+            self.tps = tps(text);
+            return true;
+        }
+        if at == 0 && text.starts_with("Unknown ") && text.contains("command") {
+            self.pending.pop_front();
+            self.has_tps = Some(false);
+            self.error_tail = true;
+            return true;
+        }
+        false
+    }
+
+    fn entity_reply(&mut self, who: &str, data: &str) -> bool {
+        let Some(value) = snbt::parse(data) else {
+            return false;
+        };
+        let what = match &value {
+            Value::Map(_) => What::Full,
+            Value::List(_) => What::Pos,
+            Value::Text(_) => What::World,
+            Value::Number(_) => What::Health,
+        };
+        // Görünen ada takım eki gelebilir: "[VIP] Ali"
+        let is_named = |name: &str| {
+            who.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|word| word == name)
+        };
+        let Some(at) = (self.pending.iter()).position(|p| p.what == what && is_named(&p.name))
+        else {
+            return false;
+        };
+        // Sıra korunduğu için öncekilerin yanıtı artık gelmez.
+        let Some(Pending { name, .. }) = self.pending.drain(..=at).next_back() else {
+            return false;
+        };
+        let Some(tracked) = self.players.get_mut(&name) else {
+            return true; // Sorudan sonra çıkmış.
+        };
+        let before = tracked.player.clone();
+        match what {
+            What::World => tracked.world = world(&value),
+            What::Pos => tracked.player.position = position(tracked.world, &value),
+            What::Health => tracked.player.health = value.number().map(|n| n as f32),
+            What::Full => {
+                fill(&mut tracked.player, &value);
+                let items = inventory(&value);
+                let waiters = std::mem::take(&mut self.waiters);
+                for (waiting, reply) in waiters {
+                    if waiting == name {
+                        let _ = reply.send(items.clone());
+                    } else {
+                        self.waiters.push((waiting, reply));
+                    }
+                }
+            }
+            What::Tps => {}
+        }
+        self.changed |= tracked.player != before;
+        true
+    }
+}
+
+/// `TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0` → son bir dakika
+fn tps(text: &str) -> Option<f32> {
+    let first = text.split_once(": ")?.1.split(", ").next()?;
+    let value: f32 = first.trim().trim_start_matches('*').parse().ok()?;
+    value.is_finite().then_some(value)
+}
+
+/// Eklentilerin açtığı başka dünyalar sözleşmede yok; bilinmiyor sayılır.
+fn world(value: &Value) -> Option<World> {
+    match value.text()? {
+        "minecraft:overworld" => Some(World::Overworld),
+        "minecraft:the_nether" => Some(World::Nether),
+        "minecraft:the_end" => Some(World::End),
+        _ => None,
+    }
+}
+
+fn position(world: Option<World>, pos: &Value) -> Option<Position> {
+    let [x, y, z] = pos.list()? else { return None };
+    Some(Position {
+        world: world?,
+        x: x.number()?,
+        y: y.number()?,
+        z: z.number()?,
+    })
+}
+
+fn fill(player: &mut Player, data: &Value) {
+    let unsigned = |key| data.get(key)?.int()?.try_into().ok();
+    let float = |key| Some(data.get(key)?.number()? as f32);
+    player.position = data
+        .get("Pos")
+        .and_then(|pos| position(data.get("Dimension").and_then(world), pos));
+    player.health = float("Health");
+    player.food = unsigned("foodLevel");
+    player.level = unsigned("XpLevel");
+    player.progress = float("XpP");
+    player.mode = match data.get("playerGameType").and_then(Value::int) {
+        Some(0) => Some(GameMode::Survival),
+        Some(1) => Some(GameMode::Creative),
+        Some(2) => Some(GameMode::Adventure),
+        Some(3) => Some(GameMode::Spectator),
+        _ => None,
+    };
+    if player.uuid.is_empty()
+        && let Some(uuid) = data.get("UUID").and_then(uuid)
+    {
+        player.uuid = uuid;
+    }
+}
+
+fn uuid(value: &Value) -> Option<String> {
+    let [a, b, c, d] = value.list()? else {
+        return None;
+    };
+    let hex: String = [a, b, c, d]
+        .iter()
+        .map(|part| part.int().map(|n| format!("{n:08x}")))
+        .collect::<Option<_>>()?;
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+/// Yuva numaraları Minecraft'ın eski düzenindedir: 0..=35 çanta, 100..=103 zırh
+/// (ayak, bacak, gövde, baş), -106 ikinci el. 1.21.5'ten beri zırh `equipment` altındadır.
+fn inventory(data: &Value) -> Option<Vec<Item>> {
+    let item = |value: &Value, slot: i32| {
+        let count = value.get("count").or_else(|| value.get("Count"));
+        Some(Item {
+            id: value.get("id")?.text()?.to_owned(),
+            // Oyunun kendi kuralı: yazılmamış adet 1'dir.
+            count: count.map_or(Some(1), |c| c.int()?.try_into().ok())?,
+            slot,
+        })
+    };
+    let mut items: Vec<Item> = data
+        .get("Inventory")?
+        .list()?
+        .iter()
+        .filter_map(|value| item(value, value.get("Slot")?.int()?))
+        .collect();
+    if let Some(worn) = data.get("equipment") {
+        for (place, slot) in [
+            ("feet", 100),
+            ("legs", 101),
+            ("chest", 102),
+            ("head", 103),
+            ("offhand", -106),
+        ] {
+            items.extend(worn.get(place).and_then(|value| item(value, slot)));
+        }
+    }
+    Some(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_REPLY: &str = r#"[VIP] Ali has the following entity data: {UUID: [I; 110787060, 1156138790, -1514210135, 238594805], Pos: [1.5d, 64.0d, -3.25d], Dimension: "minecraft:the_nether", Health: 18.5f, foodLevel: 17, XpLevel: 5, XpP: 0.25f, playerGameType: 1, Inventory: [{Slot: 0b, id: "minecraft:diamond_sword", count: 1, components: {"minecraft:damage": 3}}, {Slot: 9b, id: "minecraft:dirt", Count: 64b}], equipment: {head: {id: "minecraft:iron_helmet", count: 1}, offhand: {id: "minecraft:shield"}}}"#;
+
+    fn with_ali() -> (Tracker, Instant) {
+        let mut t = Tracker::default();
+        t.joined("Ali", 5);
+        (t, Instant::now())
+    }
+
+    #[test]
+    fn full_reply_fills_everything() {
+        let (mut t, now) = with_ali();
+        let (send, mut receive) = oneshot::channel();
+        t.want_inventory("Ali".into(), send);
+        assert_eq!(t.questions(now, true), ["data get entity Ali", "tps"]);
+        assert!(t.swallow(FULL_REPLY, now));
+        let p = &t.players()[0];
+        assert_eq!(p.uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        let at = p.position.unwrap();
+        assert_eq!((at.world, at.x, at.z), (World::Nether, 1.5, -3.25));
+        assert_eq!((p.health, p.food, p.level), (Some(18.5), Some(17), Some(5)));
+        assert_eq!((p.progress, p.mode), (Some(0.25), Some(GameMode::Creative)));
+        let items = receive.try_recv().unwrap().unwrap();
+        let slots: Vec<_> = items.iter().map(|i| (i.slot, i.count)).collect();
+        assert_eq!(slots, [(0, 1), (9, 64), (103, 1), (-106, 1)]);
+
+        assert!(t.swallow("TPS from last 1m, 5m, 15m: *20.0, 19.5, 20.0", now));
+        assert_eq!(t.tps, Some(20.0));
+        assert!(
+            !t.swallow(FULL_REPLY, now),
+            "sormadığımız yanıt kullanıcınındır"
+        );
+    }
+
+    #[test]
+    fn missing_or_strange_values_stay_none() {
+        let (mut t, now) = with_ali();
+        t.questions(now, true);
+        let strange = r#"Ali has the following entity data: {Pos: [1.0d], Dimension: "minecraft:ozel", Health: NaNf, foodLevel: -1, playerGameType: 9}"#;
+        assert!(t.swallow(strange, now));
+        let p = &t.players()[0];
+        assert_eq!(
+            (p.position, p.health, p.food, p.mode),
+            (None, None, None, None)
+        );
+        assert_eq!(p.uuid, "");
+    }
+
+    #[test]
+    fn position_needs_the_world_of_the_same_round() {
+        let (mut t, now) = with_ali();
+        t.questions(now, true);
+        t.swallow(FULL_REPLY, now);
+        t.swallow("TPS from last 1m, 5m, 15m: 20.0, 20.0, 20.0", now);
+        let later = now + FAST;
+        assert_eq!(t.questions(later, true).len(), 3);
+        // Dünya yanıtı kayboldu: konum uydurulmaz.
+        assert!(t.swallow(
+            "Ali has the following entity data: [9.0d, 9.0d, 9.0d]",
+            later
+        ));
+        assert_eq!(t.players()[0].position, None);
+        assert!(t.swallow("Ali has the following entity data: 3.0f", later));
+        assert_eq!(t.players()[0].health, Some(3.0));
+    }
+
+    #[test]
+    fn the_users_own_question_stays_visible() {
+        let (mut t, now) = with_ali();
+        t.user_typed(now);
+        assert!(t.questions(now, true).is_empty());
+        assert!(!t.swallow(FULL_REPLY, now));
+        assert!(!t.swallow("No entity was found", now));
+        assert!(!t.questions(now + QUIET, true).is_empty());
+    }
+
+    #[test]
+    fn nobody_watching_means_no_questions() {
+        let (mut t, now) = with_ali();
+        assert!(t.questions(now, false).is_empty());
+    }
+
+    #[test]
+    fn unknown_tps_command_is_hidden_and_not_repeated() {
+        let mut t = Tracker::default();
+        let now = Instant::now();
+        assert_eq!(t.questions(now, true), ["tps"]);
+        assert!(t.swallow("Unknown or incomplete command, see below for error", now));
+        assert!(t.swallow("tps<--[HERE]", now));
+        assert!(t.questions(now + GIVE_UP, true).is_empty());
+        assert_eq!(t.tps, None);
+    }
+
+    #[test]
+    fn leaving_ends_the_wait() {
+        let (mut t, now) = with_ali();
+        let (send, mut receive) = oneshot::channel();
+        t.want_inventory("Ali".into(), send);
+        t.questions(now, false);
+        t.left("Ali");
+        assert!(matches!(
+            receive.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(t.swallow("No entity was found", now));
+        assert!(t.players().is_empty());
+    }
+}
