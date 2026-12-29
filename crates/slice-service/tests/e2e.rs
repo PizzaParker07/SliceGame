@@ -233,6 +233,23 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
             }
             "/minecraft/profile/lookup/name/notch" => serde_json::json!({
                 "id": "069a79f444e94726a5befca90e38aaf5", "name": "Notch"}),
+            path if path.starts_with("/session/minecraft/profile/") => {
+                assert!(
+                    path.ends_with("/069a79f444e94726a5befca90e38aaf5"),
+                    "{path}"
+                );
+                // {"textures":{"SKIN":{"url":"http://baska.yer/texture/0123456789abcdef0123"}}}
+                let value = "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly9iYXNrYS55ZXIv\
+                             dGV4dHVyZS8wMTIzNDU2Nzg5YWJjZGVmMDEyMyJ9fX0=";
+                serde_json::json!({"properties": [{"name": "textures", "value": value}]})
+            }
+            "/texture/0123456789abcdef0123" => {
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::RgbaImage::from_pixel(64, 64, image::Rgba([1, 2, 3, 255]))
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                return std::future::ready(png.into_inner().into_response());
+            }
             "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25},
                 "downloads": {"server": {"url": format!("{base}/jar"), "size": JAR.len(),
                     "sha1": files::hex(&sha1::Sha1::digest(JAR))},
@@ -284,6 +301,8 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         modrinth: "http://127.0.0.1:9".into(),
         modrinth_files: "http://127.0.0.1:9".into(),
         items: "http://127.0.0.1:9".into(),
+        sessions: root.clone(),
+        skins: root.clone(),
     }
 }
 
@@ -3767,4 +3786,43 @@ async fn chunks_are_forgotten_only_when_really_released() {
         assert_eq!(journal.exists(), refused);
         assert_eq!(forced(&folder).is_empty(), !refused);
     }
+}
+
+#[tokio::test]
+async fn players_have_their_real_faces() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/faces", w.address);
+    let get = async |file: &str| {
+        let ask = client.get(format!("{base}/{file}")).bearer_auth(TOKEN);
+        ask.send().await.unwrap()
+    };
+    let bare = client.get(format!("{base}/notch.png")).send().await;
+    assert_eq!(bare.unwrap().status(), 401);
+    let face = get("notch.png").await;
+    assert_eq!(face.status(), 200);
+    let face = image::load_from_memory(&face.bytes().await.unwrap()).unwrap();
+    assert_eq!((face.width(), face.height()), (8, 8));
+    let kept = w.home.0.join("yuzler/069a79f444e94726a5befca90e38aaf5.png");
+    assert!(kept.is_file());
+    for none in ["yok_boyle.png", "a-b.png", "Notch.jpg", "..%2Ftoken.png"] {
+        assert_eq!(get(none).await.status(), 404, "{none}");
+    }
+    // Çevrimdışı kipte ad bir hesap değildir.
+    let properties = folder.join("server.properties");
+    let text = fs::read_to_string(&properties).unwrap();
+    fs::write(&properties, format!("{text}\nonline-mode=false\n")).unwrap();
+    assert_eq!(get("notch.png").await.status(), 404);
+    // Oyundaki oyuncunun kimliği konsoldan bilinir, adı sorulmaz.
+    let c = &mut w.client;
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    c.event(|e| match e {
+        Event::Players { players, .. } => players.iter().any(|p| p.uuid.is_some()).then_some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(get("Ali.png").await.status(), 200);
 }

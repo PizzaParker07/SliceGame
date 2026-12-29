@@ -17,6 +17,10 @@ pub struct Sources {
     pub adoptium: String,
     /// Oyuncu adından kimlik.
     pub profiles: String,
+    /// Kimlikten görünümün adresi.
+    pub sessions: String,
+    /// Görünüm dosyaları.
+    pub skins: String,
     pub modrinth: String,
     /// Eklentiler ve simgeler yalnızca buradan iner.
     pub modrinth_files: String,
@@ -37,6 +41,8 @@ impl Default for Sources {
             mojang: "https://piston-meta.mojang.com".into(),
             adoptium: "https://api.adoptium.net/v3".into(),
             profiles: "https://api.minecraftservices.com".into(),
+            sessions: "https://sessionserver.mojang.com".into(),
+            skins: "https://textures.minecraft.net".into(),
             modrinth: "https://api.modrinth.com/v2".into(),
             modrinth_files: "https://cdn.modrinth.com".into(),
             fabric: "https://meta.fabricmc.net".into(),

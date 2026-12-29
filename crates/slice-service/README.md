@@ -27,6 +27,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
   dokular/<sürüm>/               kullanıcı isterse inen blok dokuları, silinebilir
+  yuzler/                        oyuncu yüzleri, silinebilir
   esyalar/                       eşya simgeleri, silinebilir
   modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
   servers/<id>/
@@ -179,6 +180,13 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 - **Durum:** Kayıtların %80'i geri alınmışsa zarar geri alınmış sayılır.
 - **Geri alma:** Komut yalnız olaydaki adları, zamanı (3 saniye payla) ve kutuyu kapsar. O kişilerin aynı anda aynı kutuya koydukları da geri alınır. Komut ve CoreProtect'in yanıtları konsolda görünür. Bitince kayıtlar en çok 20 saniye izlenir, değişmezse hata verilir.
 - **Resim:** Adımların hepsi ilk istekte birlikte çizilir; son iki olayınki bellekte tutulur. `now.png` önce dünyayı diske yazdırır, en çok 10 saniyede bir.
+
+## Oyuncu yüzleri
+
+`src/faces.rs`, `/v1/faces/{ad}.png` (`Bearer`). 8×8 PNG: yüz ve üstünde şapka; büyütmek arayüzün işidir.
+
+- Oyundaki oyuncunun kimliği konsoldan bilinir, değilse adıyla Mojang'a sorulur. Görünüm dosyasından yalnızca yüz `yuzler/<kimlik>.png` olarak saklanır, günde bir yenilenir. Mojang'a oyuncunun adı ya da kimliği gider; oyun da aynısını yapar.
+- 404: hesap yok, görünüm ayarlanmamış, oyuncu çevrimdışı kipteki sunucuda ya da Mojang'a ulaşılamıyor. Ulaşılamıyorsa varsa eski yüz verilir ve bir dakika yeniden sorulmaz.
 
 ## Eşya simgeleri
 
