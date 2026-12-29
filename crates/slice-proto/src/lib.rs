@@ -9,9 +9,11 @@
 //! `now`.
 //! Ayrıntılar: docs/mimari.md, docs/eklentiler.md, docs/zararlar.md
 
+pub mod solid;
+
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -137,6 +139,8 @@ pub struct Server {
     pub memory_mb: u32,
     /// Yalnızca izin verilenler girebilir. Minecraft 26.3'ten beri oyunun varsayılanı.
     pub invite_only: bool,
+    /// Dünyanın tohumu; dünya kurulmadan bilinmez. JavaScript sayıları yuvarladığı için yazıdır.
+    pub seed: Option<String>,
     #[serde(flatten)]
     pub state: State,
 }
@@ -152,6 +156,8 @@ pub struct NewServer {
     pub slots: u32,
     pub memory_mb: u32,
     pub invite_only: bool,
+    /// Boşsa rastgele. Yazı da olabilir, oyun onu kendi sayıya çevirir.
+    pub seed: Option<String>,
 }
 
 /// Çalışan sunucuda değişiklik bir sonraki açılışta geçerli olur. `None` olan alana dokunulmaz.
@@ -419,6 +425,42 @@ pub struct Tile {
     pub z: i32,
 }
 
+/// Oyunun dünyada kurduğu bir yapı; o chunk'a henüz kimse gitmemiş olabilir.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// Oyundaki kimliği, örneğin "minecraft:village_plains". Modlardan da gelebilir.
+    pub kind: String,
+    pub x: i32,
+    pub z: i32,
+}
+
+/// Süren arazi üretimi.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Explore {
+    pub world: World,
+    /// Blok.
+    pub center: [i32; 2],
+    pub radius: u32,
+    /// 0..=1
+    pub done: f32,
+}
+
+/// Sunucunun sürümüne ait özgün dokular. Mojang'ın kendi adresinden bu bilgisayara iner;
+/// SliceGame dokuları dağıtmaz.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "textures", rename_all = "snake_case")]
+pub enum Textures {
+    /// Kullanıcı henüz istemedi: harita kendi renkleriyle çizilir.
+    Missing,
+    Loading {
+        done: f32,
+    },
+    Ready,
+    Failed {
+        reason: String,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapInfo {
     pub max_zoom: u8,
@@ -601,6 +643,30 @@ pub enum Ask {
         server: ServerId,
         file: String,
     },
+    /// Çevrenin arazisini oyunun kendisine ürettirir; sunucu açık olmalı. Biri sürerken yenisi
+    /// onun yerine geçer.
+    Explore {
+        server: ServerId,
+        world: World,
+        center: [i32; 2],
+        /// Blok.
+        radius: u32,
+    },
+    StopExplore {
+        server: ServerId,
+    },
+    /// Dünya dosyalarında kayıtlı yapılar.
+    Places {
+        server: ServerId,
+        world: World,
+    },
+    Textures {
+        server: ServerId,
+    },
+    /// Dokuları indirir. Yalnızca kullanıcı açıkça isteyince gönderilir.
+    GetTextures {
+        server: ServerId,
+    },
     /// Haritanın sınırı ve en uzak zoom'u.
     Map {
         server: ServerId,
@@ -644,6 +710,12 @@ pub enum Reply {
     },
     Inventory {
         items: Vec<Item>,
+    },
+    Places {
+        places: Vec<Place>,
+    },
+    Textures {
+        textures: Textures,
     },
     Map {
         map: MapInfo,
@@ -759,6 +831,15 @@ pub enum Event {
         work: Option<Work>,
         error: Option<String>,
     },
+    /// `None`: bitti ya da durdu.
+    Explore {
+        server: ServerId,
+        work: Option<Explore>,
+    },
+    Textures {
+        server: ServerId,
+        textures: Textures,
+    },
     /// Bu karolar değişti, görünenler yeniden istenmeli. 404 dönen karo silinmiştir.
     Tiles {
         server: ServerId,
@@ -801,6 +882,7 @@ mod tests {
             slots: 40,
             memory_mb: 4096,
             invite_only: true,
+            seed: Some("-4172144997902289642".into()),
             state: State::Running { since_ms: 5 },
         };
         let event = ToClient::Event {

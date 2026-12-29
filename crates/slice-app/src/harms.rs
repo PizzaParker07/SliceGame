@@ -15,6 +15,7 @@ use crate::{
     icons::icon,
     map::Spot,
     shell::{Grab, Page, Shell},
+    sound::Taps,
     ui::{RED, bar, bold, c, head, ink, pill, slot, soft, white},
 };
 
@@ -336,6 +337,7 @@ impl Shell {
             .bg(gpui::white())
             .shadow_lg()
             .cursor_pointer()
+            .taps()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.grab = Some(Grab::Split)),
@@ -433,6 +435,7 @@ impl Shell {
                     .when(!on, |d| d.opacity(0.3))
                     .when(on, |d| {
                         d.cursor_pointer()
+                            .taps()
                             .hover(|s| s.bg(white(0.16)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(harms) = this.harms_mut() {
@@ -513,6 +516,7 @@ impl Shell {
                         .child(soft(14.5, deed(culprit)))
                         .child(
                             bar(
+                                ("harm-bar", 1_usize),
                                 (culprit.broken + total(&culprit.taken)) as f32 / most,
                                 6.,
                                 c(0xFF6B57),
@@ -561,7 +565,11 @@ impl Shell {
         if let Some(work) = work {
             return card
                 .child(words(work.step.clone()).px(px(8.)).pt(px(6.)))
-                .child(bar(work.done, 9., accent).relative().mb(px(6.)));
+                .child(
+                    bar(("harm-bar", 2_usize), work.done, 9., accent)
+                        .relative()
+                        .mb(px(6.)),
+                );
         }
         if !running {
             let open = pill("harm-start", "Sunucuyu aç", accent, c(0x10200A))
@@ -661,6 +669,7 @@ impl Shell {
                 .id(id)
                 .relative()
                 .cursor_pointer()
+                .taps()
                 .child(icon(id, 25., gpui::white()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.time = (this.time + by).clamp(0.0, 1.0);
@@ -708,6 +717,7 @@ impl Shell {
                             .rounded_full()
                             .bg(gpui::white())
                             .cursor_pointer()
+                            .taps()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.time >= 0.999 {
                                     this.time = 0.0;
@@ -737,6 +747,7 @@ impl Shell {
                     .rounded_full()
                     .bg(white(0.19))
                     .cursor_pointer()
+                    .taps()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {

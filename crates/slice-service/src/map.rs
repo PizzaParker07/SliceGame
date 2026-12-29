@@ -8,14 +8,15 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
-use slice_mcmap::{BlockChange, MAX_CHANGES, MAX_ZOOM, Map};
+use axum::body::Bytes;
+use slice_mcmap::{Atlas, BlockChange, MAX_CHANGES, MAX_ZOOM, Map};
 use slice_proto::{Event, MapInfo, Position, ServerId, Tile, World};
 use tokio::sync::broadcast;
 
-use crate::{Result, TileRequest, TileSource, harm};
+use crate::{PieceRequest, Result, TileRequest, TileSource, harm};
 
 const CACHE: &str = "slice-harita";
 const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
@@ -24,6 +25,8 @@ const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 const BLOCKS: i32 = 128;
 /// Karonun kenarı, piksel.
 const SIDE: i32 = 512;
+/// Bellekte tutulan 3B parçaların toplamı; yaklaşık 500 parça.
+const PIECES: usize = 128 << 20;
 
 #[derive(Default)]
 struct Slot {
@@ -39,9 +42,54 @@ struct Slot {
     preparing: [AtomicBool; 3],
 }
 
+/// Dünyanın son yazılışı: zaman ve toplam boyut.
+type Stamp = Option<(SystemTime, u64)>;
+type Spot = (ServerId, World, i32, i32);
+
+/// Örülmüş 3B parçalar. Dünya diske yeniden yazıldıysa parça eskimiştir: yer altındaki
+/// değişiklik 2B karoyu değiştirmediği için `Map::refresh`'e bakmak yetmez.
+#[derive(Default)]
+struct Pieces {
+    kept: HashMap<Spot, (Stamp, Bytes, u64)>,
+    size: usize,
+    clock: u64,
+}
+
+impl Pieces {
+    fn get(&mut self, spot: &Spot, stamp: Stamp) -> Option<Bytes> {
+        self.clock += 1;
+        let (written, bytes, used) = self.kept.get_mut(spot)?;
+        *used = self.clock;
+        (*written == stamp).then(|| bytes.clone())
+    }
+
+    fn put(&mut self, spot: Spot, stamp: Stamp, bytes: Bytes) {
+        self.clock += 1;
+        self.size += bytes.len();
+        if let Some((_, old, _)) = self.kept.insert(spot, (stamp, bytes, self.clock)) {
+            self.size -= old.len();
+        }
+        while self.size > PIECES {
+            let oldest = self.kept.iter().min_by_key(|(_, (.., used))| *used);
+            let Some(spot) = oldest.map(|(spot, _)| spot.clone()) else {
+                break;
+            };
+            if let Some((_, old, _)) = self.kept.remove(&spot) {
+                self.size -= old.len();
+            }
+        }
+    }
+
+    fn drop_server(&mut self, server: &ServerId) {
+        self.kept.retain(|(owner, ..), _| owner != server);
+        self.size = self.kept.values().map(|(_, bytes, _)| bytes.len()).sum();
+    }
+}
+
 /// Bütün sunucuların haritaları. Çağrılar beklemelidir.
 pub struct Maps {
     slots: Mutex<HashMap<ServerId, Arc<Slot>>>,
+    pieces: Mutex<Pieces>,
     events: broadcast::Sender<Event>,
 }
 
@@ -53,6 +101,7 @@ impl Maps {
     pub fn new(events: broadcast::Sender<Event>) -> Self {
         Self {
             slots: Mutex::default(),
+            pieces: Mutex::default(),
             events,
         }
     }
@@ -182,6 +231,7 @@ impl Maps {
                     *lock(&slot.before) = WORLDS.map(|world| every_tile(&map, world));
                     slot.missed.store(true, Ordering::SeqCst);
                 }
+                lock(&self.pieces).drop_server(server);
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -294,6 +344,11 @@ impl Maps {
         any.then(|| encode(&out, WIDE as u32, HIGH as u32))?
     }
 
+    /// Arayüz kalmadı: parçalar bellekte boşuna durmasın.
+    pub fn rest(&self) {
+        *lock(&self.pieces) = Pieces::default();
+    }
+
     /// Kapatılan kayıt atılır; sunucu duruyorsa harita sonraki istekte yeniden açılır.
     pub fn forget(&self, server: &ServerId) {
         lock(&self.slots).remove(server);
@@ -307,6 +362,31 @@ impl TileSource for Maps {
             let map = self.open(&request.server, &slot, &request.folder)?;
             map.tile(request.world, request.zoom, request.x, request.z)
         })?
+    }
+
+    fn piece(&self, request: &PieceRequest) -> Option<Bytes> {
+        let slot = self.slot(&request.server);
+        slot.work(|| {
+            let map = self.open(&request.server, &slot, &request.folder)?;
+            let spot = (request.server.clone(), request.world, request.x, request.z);
+            // Örmeden önce bakılır: bu sırada yazılırsa sonraki istek yeniden örer.
+            let stamp = slice_mcmap::last_write(&world_folder(&request.folder)?);
+            if let Some(piece) = lock(&self.pieces).get(&spot, stamp) {
+                return Some(piece);
+            }
+            let piece = map.solid(request.world, request.x, request.z)?;
+            let bytes = Bytes::from(piece.write());
+            lock(&self.pieces).put(spot, stamp, bytes.clone());
+            Some(bytes)
+        })?
+    }
+
+    fn atlas(&self, server: &ServerId, folder: &Path) -> Option<Vec<u8>> {
+        let slot = self.slot(server);
+        slot.work(|| match self.open(server, &slot, folder) {
+            Some(map) => map.atlas().png(),
+            None => Atlas::plain().png(),
+        })
     }
 }
 
@@ -362,7 +442,7 @@ fn encode(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 }
 
 /// `server.properties` içindeki `level-name`. Sunucu klasörünün dışını göstereni okumayız.
-fn world_folder(folder: &Path) -> Option<PathBuf> {
+pub fn world_folder(folder: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(folder.join("server.properties")).unwrap_or_default();
     let name = text
         .lines()
@@ -376,4 +456,30 @@ fn world_folder(folder: &Path) -> Option<PathBuf> {
     name.components()
         .all(|part| matches!(part, Component::Normal(_)))
         .then(|| folder.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_pieces_make_room() {
+        let spot = |x| (ServerId("a".into()), World::Overworld, x, 0);
+        let quarter = Bytes::from(vec![0; PIECES / 4]);
+        let stamp = Some((SystemTime::UNIX_EPOCH, 1));
+        let mut pieces = Pieces::default();
+        for x in 0..4 {
+            pieces.put(spot(x), stamp, quarter.clone());
+        }
+        // Aynı yer iki kez sayılmaz.
+        pieces.put(spot(3), stamp, quarter.clone());
+        assert!(pieces.get(&spot(0), stamp).is_some());
+        pieces.put(spot(4), stamp, quarter);
+        assert!(pieces.get(&spot(1), stamp).is_none(), "en eski kullanılan");
+        assert!(pieces.get(&spot(0), stamp).is_some());
+        assert!(pieces.get(&spot(0), None).is_none(), "dünya yazıldı");
+        assert_eq!(pieces.size, PIECES);
+        pieces.drop_server(&ServerId("a".into()));
+        assert_eq!((pieces.size, pieces.kept.len()), (0, 0));
+    }
 }

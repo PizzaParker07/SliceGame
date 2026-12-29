@@ -5,11 +5,15 @@ use gpui::{
     PinchEvent, ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
 };
 
+use slice_proto::Ask;
+
 use crate::{
     data::DIMS,
     icons::icon,
-    live::opening,
+    live::{WORLDS, opening},
+    motion::rise,
     shell::{Grab, LineKind, Page, Shell, sample_views},
+    sound::Taps,
     ui::{RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, tip, white},
 };
 
@@ -41,18 +45,13 @@ impl Shell {
             )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let amount = f32::from(e.delta.pixel_delta(px(40.)).y) * 0.004;
-                let (at, area) = (
-                    (f32::from(e.position.x), f32::from(e.position.y)),
-                    this.area,
-                );
-                this.views[this.dim].zoom(amount, at, area);
+                this.rush(amount, (f32::from(e.position.x), f32::from(e.position.y)));
                 cx.notify();
             }))
             // Dokunmatik yüzeyde iki parmakla açma.
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
                 let at = (f32::from(e.position.x), f32::from(e.position.y));
-                let area = this.area;
-                this.views[this.dim].zoom(e.delta, at, area);
+                this.rush(e.delta, at);
                 cx.notify();
             }))
             .child(self.trail())
@@ -65,6 +64,7 @@ impl Shell {
             )
             .children(self.numbers())
             .when(self.charted(), |d| d.child(self.zoom(cx)))
+            .children(self.explorer(cx))
             .children(self.card(cx))
             .children(self.state_card(cx))
             .into_any_element()
@@ -142,6 +142,7 @@ impl Shell {
                                     .bg(accent.opacity(0.34))
                             })
                             .cursor_pointer()
+                            .taps()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = Some(i);
                                 cx.notify();
@@ -200,6 +201,7 @@ impl Shell {
                 .flex_col()
                 .gap(px(4.))
                 .cursor_pointer()
+                .taps()
                 .hover(|s| s.opacity(0.8))
                 .tooltip(tip(self.people[i].name.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -208,7 +210,12 @@ impl Shell {
                 }))
                 .child(head(&self.art.faces[i], 42.))
                 .when_some(self.people[i].hearts, |d, hearts| {
-                    d.child(bar(hearts as f32 / 10.0, 4., c(0xFF5A4D)))
+                    d.child(bar(
+                        ("map-bar", 1_usize),
+                        hearts as f32 / 10.0,
+                        4.,
+                        c(0xFF5A4D),
+                    ))
                 })
         });
         Some(
@@ -258,6 +265,7 @@ impl Shell {
                 .items_center()
                 .gap(px(5.))
                 .cursor_pointer()
+                .taps()
                 .hover(|s| s.opacity(0.85))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.dim = i;
@@ -364,6 +372,7 @@ impl Shell {
                 .size(px(42.))
                 .rounded_full()
                 .cursor_pointer()
+                .taps()
                 .hover(|s| s.bg(white(0.16)))
                 .tooltip(tip(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -373,14 +382,21 @@ impl Shell {
                 .child(icon(id, 20., gpui::white()))
         };
         fn by(shell: &mut Shell, amount: f32) {
-            let area = shell.area;
-            shell.views[shell.dim].zoom(amount, (area.0 * 0.5, area.1 * 0.5), area);
+            shell.rush(amount, (shell.area.0 * 0.5, shell.area.1 * 0.5));
         }
         self.glass(26.)
             .absolute()
             .right(px(28.))
             .bottom(px(28.))
             .p(px(5.))
+            .when(self.running(), |d| {
+                d.child(press(
+                    "arrows-out",
+                    "Haritayı genişlet",
+                    |s| s.explorer ^= true,
+                    cx,
+                ))
+            })
             .child(press("plus", "Yakınlaş", |s| by(s, 0.35), cx))
             .child(press("minus", "Uzaklaş", |s| by(s, -0.35), cx))
             .child(press(
@@ -395,6 +411,84 @@ impl Shell {
                 },
                 cx,
             ))
+    }
+
+    /// Haritayı genişletme: ne kadar üretileceği ya da süren üretimin gidişi.
+    fn explorer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let live = self.live.as_ref().filter(|_| self.charted())?;
+        let panel = |width: f32| {
+            self.glass(26.)
+                .relative()
+                .w(px(width))
+                .p(px(18.))
+                .flex()
+                .flex_col()
+                .gap(px(11.))
+        };
+        let (key, card) = if let Some(work) = live.explore {
+            let stop = pill("stop-explore", "Durdur", white(0.14), gpui::white())
+                .relative()
+                .h(px(40.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.order(|server| Ask::StopExplore { server });
+                    cx.notify();
+                }));
+            let about = format!("Harita genişliyor, %{:.0}", work.done * 100.0);
+            let card = panel(270.)
+                .child(bold(16., about).relative())
+                .child(bar("explore", work.done, 9., self.accent()).relative())
+                .child(stop);
+            ("explore-work", card)
+        } else if self.explorer {
+            let sizes = [("Yakın çevre", 256u32), ("Geniş", 512), ("Çok geniş", 1024)];
+            let rows = sizes.map(|(label, radius)| {
+                div()
+                    .id(label)
+                    .relative()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .px(px(14.))
+                    .py(px(11.))
+                    .rounded(px(15.))
+                    .bg(white(0.1))
+                    .cursor_pointer()
+                    .taps()
+                    .hover(|s| s.bg(white(0.2)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let center = this.view().center;
+                        let world = WORLDS[this.dim];
+                        this.order(|server| Ask::Explore {
+                            server,
+                            world,
+                            center: [center.0 as i32, center.1 as i32],
+                            radius,
+                        });
+                        this.explorer = false;
+                        cx.notify();
+                    }))
+                    .child(bold(15.5, label))
+                    .child(soft(14., format!("{} blok", radius * 2)))
+            });
+            let card = panel(300.)
+                .child(bold(17., "Haritayı genişlet").relative())
+                .child(
+                    soft(14., "Baktığın yerin çevresini oyun üretir. Büyüdükçe uzun sürer ve diskte yer kaplar.")
+                        .relative(),
+                )
+                .children(rows);
+            ("explore-menu", card)
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .absolute()
+                .right(px(94.))
+                .bottom(px(130.))
+                .child(rise(card, key, 0))
+                .into_any_element(),
+        )
     }
 
     fn card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -490,7 +584,7 @@ impl Shell {
                             13.6,
                         )),
                 )
-                .child(bar(person.progress, 8., c(0xA6F25C)).relative())
+                .child(bar(("map-bar", 2_usize), person.progress, 8., c(0xA6F25C)).relative())
                 .child(
                     div()
                         .relative()

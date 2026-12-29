@@ -120,15 +120,31 @@ def stop_service(pid: int) -> None:
     wait_for("servisin kapanması", lambda: not alive(pid), 20)
 
 
-def type_on_mac(window: subprocess.Popen, target: Path) -> None:
-    """Ad alanına tıklar; harf, ölü tuş (ˆ + a = â), silme ve Cmd+V dener, Cmd+Q ile kapatır.
-    Yazılan, görüntüde okunur: "abâ-pano". Tıklama yeri 1024x768 ekrana göredir."""
+# Sağ üstteki düğme grubunun pencerenin sağ üst köşesine uzaklıkları (bkz. `Shell::corner`).
+# Düğmeler 42 genişliktedir; macOS'ta yalnız arama ve ses vardır.
+TOP, EDGE, STEP = 54, 28 + 6 + 21, 42
+
+
+def use_mac(window: subprocess.Popen, home: Path, target: Path) -> None:
+    """Sesi kapatıp açar (ses çalar), arama alanına harf, ölü tuş (ˆ + a = â) ve Cmd+V yazar,
+    Cmd+Q ile kapatır. Görüntüde "abâ-pano" okunmalıdır."""
     subprocess.run(["pbcopy"], input=b"-pano\n", check=True)
-    script = """
+    head = f"""
         tell application "System Events"
-            set frontmost of (first process whose unix id is %d) to true
+            set app_ to first process whose unix id is {window.pid}
+            set frontmost of app_ to true
             delay 1
-            click at {735, 317}
+            set {{x_, y_}} to position of window 1 of app_
+            set {{w_, h_}} to size of window 1 of app_
+            set right_ to x_ + w_ - {EDGE}
+            set top_ to y_ + {TOP}
+    """
+    script = head + f"""
+            click at {{right_, top_}}
+            delay 1
+            click at {{right_, top_}}
+            delay 1
+            click at {{right_ - {STEP}, top_}}
             delay 1
             keystroke "abc"
             key code 51
@@ -138,17 +154,84 @@ def type_on_mac(window: subprocess.Popen, target: Path) -> None:
             keystroke "v" using command down
             delay 1
         end tell
-    """ % window.pid
+    """
     done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+    shoot(target)
     if done.returncode:
-        print("yazı girişi DENENEMEDİ:", done.stderr.strip())
+        print("tuşlar DENENEMEDİ:", done.stderr.strip())
         window.terminate()
         return
-    shoot(target)
+    after_sound(window, home)
     quit_key = 'tell application "System Events" to keystroke "q" using command down'
     subprocess.run(["osascript", "-e", quit_key], check=True, timeout=60)
     wait_for("Cmd+Q ile kapanma", lambda: window.poll() is not None, 15)
     print("Cmd+Q çalışıyor, çıkış kodu", window.returncode)
+
+
+def after_sound(window: subprocess.Popen, home: Path) -> None:
+    assert window.poll() is None, f"ses ya da yazıdan sonra kapandı: {window.returncode}"
+    kept = home / "arayuz.json"
+    print("ses ayarı:", kept.read_text() if kept.is_file() else "YAZILMADI (tıklama tutmadı)")
+
+
+def use_windows(window: subprocess.Popen, home: Path, target: Path) -> None:
+    """Sesi kapatıp açar, arama alanına "ab-pano" yazar, kendi kapat düğmemizle kapatır."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.windll.user32
+    user.SetProcessDPIAware()
+    handles = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(handle, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(owner))
+        if owner.value == window.pid and user.IsWindowVisible(wintypes.HWND(handle)):
+            handles.append(handle)
+        return True
+
+    user.EnumWindows(look, 0)
+    assert handles, "görünen pencere yok"
+    handle = wintypes.HWND(handles[0])
+    user.SetForegroundWindow(handle)
+    area, corner = wintypes.RECT(), wintypes.POINT(0, 0)
+    user.GetClientRect(handle, ctypes.byref(area))
+    user.ClientToScreen(handle, ctypes.byref(corner))
+    scale = user.GetDpiForWindow(handle) / 96
+    print("pencere:", corner.x, corner.y, area.right, area.bottom, "ölçek", scale)
+
+    def click(back: int) -> None:
+        """`back`: grubun sağından kaçıncı düğme."""
+        x = corner.x + area.right - (EDGE + back * STEP) * scale
+        user.SetCursorPos(int(x), int(corner.y + TOP * scale))
+        time.sleep(0.3)
+        user.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(0.1)
+        user.mouse_event(4, 0, 0, 0, 0)
+        time.sleep(0.8)
+
+    def press(*keys: int) -> None:
+        for key in keys:
+            user.keybd_event(key, 0, 0, 0)
+        for key in reversed(keys):
+            user.keybd_event(key, 0, 2, 0)
+        time.sleep(0.2)
+
+    subprocess.run(["clip"], input=b"-pano", check=True)
+    click(3)
+    click(3)
+    click(4)
+    for key in b"ABC":
+        press(key)
+    press(0x08)
+    press(0x11, ord("V"))
+    time.sleep(0.5)
+    shoot(target)
+    after_sound(window, home)
+    click(0)
+    wait_for("kapat düğmesiyle kapanma", lambda: window.poll() is not None, 15)
+    print("kapat düğmesi çalışıyor, çıkış kodu", window.returncode)
 
 
 def main() -> None:
@@ -179,8 +262,11 @@ def main() -> None:
         assert window.poll() is None, f"pencere kapandı: {window.returncode}"
         print("pencere yaşıyor")
         shoot(picture)
+        typed = picture.with_name(picture.stem + "-yazi.png")
         if sys.platform == "darwin":
-            type_on_mac(window, picture.with_name(picture.stem + "-yazi.png"))
+            use_mac(window, home, typed)
+        elif WINDOWS:
+            use_windows(window, home, typed)
         else:
             window.terminate()
         window.wait(20)

@@ -14,19 +14,27 @@
 //!
 //! Dünya klasörü yalnızca okunur. Bütün işler çağıran iş parçacığında ve beklemeli yapılır.
 
+mod assets;
+mod atlas;
 mod biomes;
 mod blocks;
 mod draw;
+mod model;
 mod nbt;
+mod png_file;
 mod region;
+mod solid;
 mod surface;
 mod world;
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
 
+pub use atlas::Atlas;
 pub use slice_proto::World;
+pub use slice_proto::solid::Piece;
 
 use world::Dimension;
 
@@ -119,6 +127,7 @@ impl From<io::Error> for Error {
 /// Bir dünyanın haritası. Birden çok iş parçacığından aynı anda kullanılabilir.
 pub struct Map {
     dimensions: [Dimension; 3],
+    atlas: RwLock<Arc<Atlas>>,
 }
 
 impl Map {
@@ -140,6 +149,7 @@ impl Map {
         std::fs::create_dir_all(&cache)?;
         let map = Self {
             dimensions: WORLDS.map(|kind| Dimension::new(kind, &world, &cache)),
+            atlas: RwLock::new(Arc::new(Atlas::plain())),
         };
         map.refresh();
         Ok(map)
@@ -197,6 +207,26 @@ impl Map {
         frames: &[Vec<BlockChange>],
     ) -> Option<Vec<Vec<u8>>> {
         self.dimension(world).scenes(area, scale, frames)
+    }
+
+    /// 3B parçaların dokusu. Parçalardaki doku yerleri bu atlasa göredir.
+    pub fn atlas(&self) -> Arc<Atlas> {
+        let atlas = self.atlas.read().unwrap_or_else(PoisonError::into_inner);
+        atlas.clone()
+    }
+
+    /// Dokular indirilince. Önceki parçalar yeni atlasla kullanılamaz.
+    pub fn set_atlas(&self, atlas: Arc<Atlas>) {
+        *self.atlas.write().unwrap_or_else(PoisonError::into_inner) = atlas;
+    }
+
+    /// 32×32 blokluk 3B parça; `x` ve `z` blok konumunun 32'ye bölümüdür. Orada tamamlanmış chunk
+    /// yoksa `None`.
+    ///
+    /// Diski her çağrıda yeniden okur, sonucu saklamaz. Bir chunk değişince [`Map::refresh`]'in
+    /// verdiği zoom 0 karosunun içindeki 4×4 parça eskimiş olur.
+    pub fn solid(&self, world: World, x: i32, z: i32) -> Option<Piece> {
+        self.dimension(world).solid(&self.atlas(), x, z)
     }
 
     fn dimension(&self, world: World) -> &Dimension {

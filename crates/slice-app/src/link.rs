@@ -187,6 +187,24 @@ fn home() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("HOME")?).join(place))
 }
 
+/// Arayüzün küçük tercihleri.
+fn taste() -> Option<PathBuf> {
+    Some(home()?.join("arayuz.json"))
+}
+
+pub fn quiet() -> bool {
+    let text = taste().and_then(|p| fs::read(p).ok()).unwrap_or_default();
+    let taste = serde_json::from_slice::<serde_json::Value>(&text);
+    taste.is_ok_and(|t| t.get("sessiz").and_then(|q| q.as_bool()) == Some(true))
+}
+
+pub fn keep_quiet(quiet: bool) {
+    if let Some(path) = taste() {
+        // Yazılamazsa tercih yalnızca bu açılışta geçerli olur.
+        let _ = fs::write(path, serde_json::json!({ "sessiz": quiet }).to_string());
+    }
+}
+
 fn knock() -> Option<(TcpStream, Door)> {
     let home = home()?;
     let about = fs::read(home.join("service.json")).ok()?;

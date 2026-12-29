@@ -1,12 +1,15 @@
 //! Gerçek sunucu: servisten gelen haberleri ekranın durumuna çevirir.
 
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant, SystemTime},
+};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
-    Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
-    LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId, Software,
-    State, Stats, Tile, ToClient, World,
+    Ask, Cause, Change, Event, Explore, Game, GameMode, GameSettings, GameVersion, Harm, Item,
+    Line, LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId,
+    Software, State, Stats, Tile, ToClient, World,
 };
 
 use crate::{
@@ -19,6 +22,7 @@ use crate::{
     map::{Room, Spot, View, Walker},
     plugins::Plugins,
     shell::{Field, LineKind, Page, Shell},
+    sound::{self, Sound},
     tiles::Tiles,
 };
 
@@ -87,6 +91,9 @@ pub struct Live {
     pub game_restart: bool,
     /// Sürüklenen sürgü ve yeri.
     pub game_drag: Option<(usize, f32)>,
+    pub explore: Option<Explore>,
+    /// Dünyası ilk kez açılan sunucu: bu ana kadar ilk çevrenin üretilmesi beklenir.
+    pub newborn: Option<Instant>,
     /// Geçilmek istenen sürüm.
     pub upgrade: Option<String>,
     waits: HashMap<u64, Wait>,
@@ -159,6 +166,8 @@ impl Live {
             game: None,
             game_restart: false,
             game_drag: None,
+            explore: None,
+            newborn: None,
             upgrade: None,
             waits: HashMap::new(),
         }
@@ -282,6 +291,10 @@ impl Shell {
                     .for_each(|s| self.ask_versions(s));
             }
         }
+        if let Some(live) = &mut self.live {
+            let late = live.newborn.is_some_and(|end| end < Instant::now());
+            live.newborn.take_if(|_| late);
+        }
         let items = self.unseen_items();
         let text = self.text(Field::Plugin).to_owned();
         let Some(live) = &mut self.live else { return };
@@ -401,6 +414,7 @@ impl Shell {
                 self.answered(wait, reply);
             }
             News::Message(ToClient::Failed { id, message }) => {
+                sound::play(Sound::Fail);
                 let wait = live.waits.remove(&id);
                 live.creating &= !matches!(wait, Some(Wait::Create));
                 if matches!(wait, Some(Wait::Find(..))) {
@@ -536,10 +550,17 @@ impl Shell {
                 live.game = Some(settings);
                 live.game_restart = restart;
             }
+            Event::Explore { server, work } if mine(&server) => {
+                live.explore = work;
+                if work.is_none() {
+                    live.newborn = None;
+                }
+            }
             Event::Allowed { server, names } if mine(&server) => live.allowed = names,
             Event::Knock { server, name } if mine(&server) => {
                 if !live.knocks.contains(&name) {
                     live.knocks.push(name);
+                    sound::play(Sound::Knock);
                 }
             }
             Event::Harms {
@@ -610,7 +631,20 @@ impl Shell {
     fn put_server(&mut self, server: Server) {
         let Some(live) = &mut self.live else { return };
         match live.servers.iter_mut().find(|s| s.id == server.id) {
-            Some(old) => *old = server,
+            Some(old) => {
+                let on = |s: &Server| matches!(s.state, State::Running { .. });
+                let opened = !on(old) && on(&server) && live.current.as_ref() == Some(&server.id);
+                let id = server.id.clone();
+                *old = server;
+                // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
+                if opened {
+                    sound::play(Sound::Ready);
+                    // Üretim başlamazsa ya da takılırsa harita yine de açılır.
+                    let wait = Instant::now() + Duration::from_secs(90);
+                    live.newborn = live.area(0).is_none().then_some(wait);
+                    live.ask(Ask::GameSettings { server: id }, Wait::Game);
+                }
+            }
             None => live.servers.push(server),
         }
     }
@@ -639,6 +673,8 @@ impl Shell {
             live.game_restart = false;
             live.game_drag = None;
             live.upgrade = None;
+            live.explore = None;
+            live.newborn = None;
             live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
             live.tiles.discard(icons.into_values().flatten());
@@ -720,6 +756,7 @@ impl Shell {
             slots: live.draft.0,
             memory_mb: live.draft.1,
             invite_only: live.draft_door,
+            seed: None,
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }

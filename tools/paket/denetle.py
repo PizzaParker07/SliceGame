@@ -13,7 +13,11 @@ NAMES += [f"{kind}_sprite" for kind in ("monochrome", "subpixel", "polychrome")]
 sys.stdout.reconfigure(encoding="utf-8")
 folder = Path(sys.argv[1])
 program = (folder / "slicegame.exe").read_bytes()
-built = max(folder.glob("build/gpui_renderer_d3d11-*/out"), key=lambda p: p.stat().st_mtime)
+found = [file for file in folder.glob("build/**/quad_vs.cso") if file.name == "quad_vs.cso"]
+if not found:
+    sys.exit("HATA: derlenmiş çizim kodları bulunamadı")
+built = max(found, key=lambda file: file.stat().st_mtime).parent
+print("çizim kodları:", built)
 bad = 0
 for name in NAMES:
     for stage in ("vs", "ps"):

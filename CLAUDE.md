@@ -6,5 +6,5 @@ Açık kaynak oyun sunucusu yöneticisi. Önce Minecraft, sonra Rust. Tamamı Ru
 - Kod adları İngilizce; yorumlar, belgeler ve kullanıcıya görünen yazılar Türkçe.
 - Her değişiklikte: `cargo fmt --all`, `cargo clippy -p <crate> --all-targets` (uyarısız), `cargo test -p <crate>`.
 - Yeni bağımlılık eklemeden önce gerçekten gerekli mi bak. GPL/AGPL bağımlılık ekleme.
-- Oyunların dosyalarını (doku, model, ses) repoya koyma.
+- Oyunların dosyalarını (doku, model, ses) repoya ya da pakete koyma. Kullanıcı isterse uygulama onları çalışırken oyunun kendi adresinden indirir (bkz. `docs/kesif.md`).
 - Tasarım: `docs/taslaklar/A-minecraft` (ana hedef) ve `docs/taslaklar/A`.

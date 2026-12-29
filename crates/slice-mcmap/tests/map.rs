@@ -2,10 +2,12 @@ mod synth;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{BlockChange, Error, MAX_ZOOM, Map, World};
+use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, World};
+use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
 
 /// Test bitince silinen klasör. İçinde `dunya` ve `onbellek`.
@@ -426,7 +428,9 @@ fn damage(format: Format) {
         file[random(8)] ^= (random(8) == 0) as u8 * 3;
         std::fs::write(&path, file).unwrap();
         let _ = std::fs::remove_dir_all(folder.cache());
-        folder.open().tile(World::Overworld, 0, 0, 0);
+        let map = folder.open();
+        map.tile(World::Overworld, 0, 0, 0);
+        map.solid(World::Overworld, 0, 0);
     }
 }
 
@@ -954,4 +958,411 @@ fn scene_limits_and_missing_ground() {
     let frames = vec![Vec::new(); slice_mcmap::MAX_FRAMES + 1];
     assert!(map.scenes(World::Overworld, area, 4, &frames).is_none());
     assert_eq!(map.scenes(World::Overworld, area, 4, &[]), Some(Vec::new()));
+}
+
+// ---- 3B parça ----
+
+fn solid(w: &Synth, world: World, x: i32, z: i32) -> Option<Piece> {
+    let folder = Folder::new();
+    let dimension = match world {
+        World::Nether => "the_nether",
+        _ => "overworld",
+    };
+    w.write(&folder.region(dimension), Format::New);
+    folder.open().solid(world, x, z)
+}
+
+fn quads(list: &[Vertex]) -> impl Iterator<Item = &[Vertex; 4]> {
+    list.as_chunks::<4>().0.iter()
+}
+
+/// Bir dörtgenin kapladığı alan, blok.
+fn area(quad: &[Vertex; 4]) -> f32 {
+    let side = |a: usize, b: usize| {
+        let far = |k: usize| (quad[a].at[k] - quad[b].at[k]) as f32 / 16.0;
+        (far(0).powi(2) + far(1).powi(2) + far(2).powi(2)).sqrt()
+    };
+    side(0, 1) * side(1, 2)
+}
+
+/// Yöne göre toplam yüz alanı.
+fn faces(list: &[Vertex]) -> [f32; 7] {
+    let mut sum = [0.0; 7];
+    for quad in quads(list) {
+        sum[(quad[0].face & 7) as usize] += area(quad);
+    }
+    sum
+}
+
+#[test]
+fn flat_ground_merges_and_hides_its_inside() {
+    let piece = solid(&flat(-3..5, -3..5), World::Overworld, 0, 0).unwrap();
+    // Komşular var: yalnızca üst yüz, 4×4 bloklar hâlinde.
+    assert_eq!(faces(&piece.solid), [0.0, 0.0, 0.0, 1024.0, 0.0, 0.0, 0.0]);
+    assert_eq!(quads(&piece.solid).count(), 64);
+    assert!(piece.clear.is_empty());
+    let v = &piece.solid[0];
+    assert_eq!((v.at, v.face, v.light), ([0, 64 * 16, 0], 3 | 3 << 3, 0xf0));
+    assert_eq!(Piece::read(&piece.write()), Some(piece));
+}
+
+#[test]
+fn edges_without_neighbours_are_closed() {
+    // Dünya yalnızca bu parça kadar: dört yan, dört blok yüksekliğinde.
+    let w = flat(-2..0, -2..0);
+    let piece = solid(&w, World::Overworld, -1, -1).unwrap();
+    let [west, east, _, up, north, south, _] = faces(&piece.solid);
+    assert_eq!(
+        [west, east, up, north, south],
+        [128.0, 128.0, 1024.0, 128.0, 128.0]
+    );
+    assert!(solid(&w, World::Overworld, 0, 0).is_none());
+    assert!(solid(&w, World::Overworld, i32::MIN, i32::MAX).is_none());
+
+    // Yarısı olan parça çizilir; olmayan yarı boştur.
+    let piece = solid(&flat(1..2, 0..2), World::Overworld, 0, 0).unwrap();
+    assert_eq!(faces(&piece.solid)[3], 512.0);
+    assert!(piece.solid.iter().all(|v| v.at[0] >= 16 * 16));
+}
+
+/// Dolu bir taş kütlesi; `dig` içine boşluk açar.
+fn rock(dig: impl Fn(&mut Synth)) -> Piece {
+    let mut w = Synth::new();
+    for z in -48..80 {
+        for x in -48..80 {
+            w.column(x, z, 0, 64, "stone");
+        }
+    }
+    dig(&mut w);
+    solid(&w, World::Overworld, 0, 0).unwrap()
+}
+
+#[test]
+fn only_reachable_caves_are_built() {
+    let plain = rock(|_| {});
+    let sealed = rock(|w| {
+        for (x, z) in (5..25).flat_map(|x| (5..25).map(move |z| (x, z))) {
+            w.column(x, z, 20, 30, "air");
+        }
+    });
+    assert_eq!(plain, sealed, "kapalı mağara görünmez");
+
+    // Ağzı komşu parçada olan tünel: içi ağızdan 15 blok boyunca örülür, sonrası örülmez.
+    let tunnel = rock(|w| {
+        w.column(-1, 8, 40, 64, "air");
+        (0..32).for_each(|x| w.column(x, 8, 40, 42, "air"));
+    });
+    let floor: Vec<f32> = quads(&tunnel.solid)
+        .filter(|q| q[0].at[1] == 40 * 16 && q[0].face & 7 == 3)
+        .map(area)
+        .collect();
+    let floor = floor.iter().sum::<f32>();
+    assert!((12.0..=16.0).contains(&floor), "{floor}");
+}
+
+#[test]
+fn corners_are_darker_next_to_walls() {
+    let mut w = flat(-3..5, -3..5);
+    w.column(10, 10, 64, 66, "stone");
+    let piece = solid(&w, World::Overworld, 0, 0).unwrap();
+    let ground = |x: i16, z: i16| {
+        let mut found = quads(&piece.solid).filter(|q| {
+            let xs = q.iter().map(|v| v.at[0]);
+            let zs = q.iter().map(|v| v.at[2]);
+            q[0].face & 7 == 3
+                && q[0].at[1] == 64 * 16
+                && (xs.clone().min().unwrap(), xs.max().unwrap()) == (x * 16, x * 16 + 16)
+                && (zs.clone().min().unwrap(), zs.max().unwrap()) == (z * 16, z * 16 + 16)
+        });
+        let quad = found.next().expect("duvarın dibindeki yüz birleşmez");
+        let mut ao = quad.map(|v| (v.at[0] / 16 - x, v.at[2] / 16 - z, v.face >> 3 & 3));
+        ao.sort();
+        ao.map(|(_, _, ao)| ao)
+    };
+    // Direğin batısındaki blok: doğu köşeleri gölgede.
+    assert_eq!(ground(9, 10), [3, 3, 2, 2]);
+    assert_eq!(ground(9, 9), [3, 3, 3, 2]);
+}
+
+#[test]
+fn shapes_water_and_plants() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(4, 64, 4, "stone_slab[type=bottom]");
+    w.set(8, 64, 8, "poppy");
+    for (x, z) in (12..20).flat_map(|x| (12..20).map(move |z| (x, z))) {
+        w.column(x, z, 61, 64, "water[level=0]");
+    }
+    let piece = solid(&w, World::Overworld, 0, 0).unwrap();
+    // Göl: 8×8 yüzey dört dörtgen, blok yüzeyinden iki pay alçak; dibi ve kıyıları katı listede.
+    let water: Vec<_> = quads(&piece.clear).collect();
+    assert_eq!(water.len(), 4);
+    assert!(water.iter().all(|q| q[0].at[1] == 64 * 16 - 2));
+    // Göl dibi de yukarı bakar; basamak altındaki çimi örter, kendi üstünü ekler.
+    assert_eq!(faces(&piece.solid)[3], 1024.0);
+    let tall = piece.solid.iter().filter(|v| v.at[1] > 64 * 16);
+    let (cross, slab): (Vec<&Vertex>, Vec<&Vertex>) = tall.partition(|v| v.face & 7 == 6);
+    assert_eq!(cross.len(), 8, "iki levha, ikişer yüz, üstte ikişer köşe");
+    assert!(slab.iter().all(|v| v.at[1] == 64 * 16 + 8));
+}
+
+#[test]
+fn nether_pieces_have_no_roof() {
+    let mut w = Synth::new();
+    for z in -48..80 {
+        for x in -48..80 {
+            w.column(x, z, 0, 40, "netherrack");
+            w.column(x, z, 90, 128, "netherrack");
+        }
+    }
+    let piece = solid(&w, World::Nether, 0, 0).unwrap();
+    assert_eq!(faces(&piece.solid), [0.0, 0.0, 0.0, 1024.0, 0.0, 0.0, 0.0]);
+    assert!(piece.solid.iter().all(|v| v.at[1] == 40 * 16));
+}
+
+#[test]
+fn old_chunks_build_the_same_piece() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(3, 64, 3, "oak_stairs[facing=east,half=bottom]");
+    w.biome(20, 20, "swamp");
+    let pieces = [Format::New, Format::Old, Format::Level, Format::Spanning].map(|format| {
+        let folder = Folder::new();
+        w.write(&folder.region("overworld"), format);
+        folder.open().solid(World::Overworld, 0, 0).unwrap()
+    });
+    assert!(pieces.iter().all(|piece| *piece == pieces[0]));
+}
+
+// ---- Doku klasörü ----
+
+/// Oyununkine benzeyen ama bütünüyle uydurma bir `assets` klasörü.
+struct Look(PathBuf);
+
+impl Look {
+    fn new(folder: &Folder) -> Self {
+        Self(folder.0.join("dokular/assets/minecraft"))
+    }
+
+    fn file(&self, path: &str, bytes: &[u8]) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn texture(&self, name: &str, size: (u32, u32), pixel: impl Fn(u32, u32) -> [u8; 4]) {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, size.0, size.1);
+        encoder.set_color(png::ColorType::Rgba);
+        let cells = (0..size.1).flat_map(|v| (0..size.0).map(move |u| (u, v)));
+        let pixels: Vec<u8> = cells.flat_map(|(u, v)| pixel(u, v)).collect();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        self.file(&format!("textures/{name}.png"), &out);
+    }
+
+    fn flat(&self, name: &str, rgb: [u8; 3]) {
+        self.texture(&format!("block/{name}"), (16, 16), |_, _| {
+            [rgb[0], rgb[1], rgb[2], 255]
+        });
+    }
+
+    fn cube_models(&self) {
+        let faces = ["down", "up", "north", "south", "west", "east"]
+            .map(|dir| format!(r##""{dir}": {{"texture": "#{dir}", "cullface": "{dir}"}}"##));
+        let cube = format!(
+            r#"{{"elements": [{{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {{{}}}}}]}}"#,
+            faces.join(",")
+        );
+        self.file("models/block/cube.json", cube.as_bytes());
+        let names = ["down", "up", "north", "south", "west", "east"];
+        let all = names.map(|dir| format!(r##""{dir}": "#all""##)).join(",");
+        let all = format!(r#"{{"parent": "block/cube", "textures": {{{all}}}}}"#);
+        self.file("models/block/cube_all.json", all.as_bytes());
+    }
+
+    /// Tek dokulu küp blok.
+    fn block(&self, name: &str) {
+        let state =
+            format!(r#"{{"variants": {{"": [{{"model": "block/{name}"}}, {{"model": "x"}}]}}}}"#);
+        self.file(&format!("blockstates/{name}.json"), state.as_bytes());
+        let model = format!(
+            r#"{{"parent": "minecraft:block/cube_all", "textures": {{"all": "block/{name}"}}}}"#
+        );
+        self.file(&format!("models/block/{name}.json"), model.as_bytes());
+    }
+
+    fn atlas(&self) -> Arc<Atlas> {
+        Arc::new(Atlas::from_folder(
+            self.0.parent().unwrap().parent().unwrap(),
+        ))
+    }
+}
+
+/// `at` yüksekliğinde, `dir`'e bakan ilk yüzün ortasındaki doku rengi × tint.
+fn colour(piece: &Piece, atlas: &Atlas, dir: u8, inside: impl Fn(&[Vertex; 4]) -> bool) -> [u8; 4] {
+    let (width, _, pixels) = sized(&atlas.png());
+    let all = quads(&piece.solid).chain(quads(&piece.clear));
+    let quad = all
+        .filter(|q| q[0].face & 7 == dir)
+        .find(|q| inside(q))
+        .expect("yüz var");
+    let mean = |i: usize| quad.iter().map(|v| v.uv[i] as usize).sum::<usize>() / 4;
+    let at = (mean(1) * width as usize + mean(0)) * 4;
+    let tint = |c: usize| (pixels[at + c] as u32 * quad[0].tint[c] as u32 / 255) as u8;
+    [tint(0), tint(1), tint(2), pixels[at + 3]]
+}
+
+#[test]
+fn original_textures_and_models() {
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    look.cube_models();
+    look.flat("stone", [10, 20, 30]);
+    look.block("stone");
+    // Animasyonlu ve büyük doku: ilk kare, 16 piksele küçülür.
+    look.texture("block/gold_block", (32, 128), |_, v| {
+        [if v < 32 { 200 } else { 0 }, 100, 0, 255]
+    });
+    look.block("gold_block");
+    // Yatık kütük: x=90, y=90 ile uçları doğu-batıya bakar.
+    look.flat("oak_log", [90, 60, 30]);
+    look.flat("oak_log_top", [180, 150, 90]);
+    look.file(
+        "blockstates/oak_log.json",
+        br#"{"variants": {"axis=x": {"model": "block/oak_log", "x": 90, "y": 90},
+                          "axis=y": {"model": "block/oak_log"}}}"#,
+    );
+    look.file(
+        "models/block/oak_log.json",
+        br##"{"parent": "block/cube", "textures": {"side": "block/oak_log",
+             "up": "block/oak_log_top", "down": "#up", "north": "#side", "south": "#side",
+             "west": "#side", "east": {"sprite": "#side"}}}"##,
+    );
+    // Bozuk doku, eksik doku, sonsuz ebeveyn, klasör dışı.
+    look.file("textures/block/dirt.png", b"\x89PNG bozuk");
+    look.block("dirt");
+    look.block("sand");
+    look.file(
+        "blockstates/gravel.json",
+        br#"{"variants": {"": {"model": "block/loop"}}}"#,
+    );
+    look.file("models/block/loop.json", br#"{"parent": "block/loop"}"#);
+    look.file(
+        "blockstates/clay.json",
+        br#"{"variants": {"": {"model": "../../gizli"}}}"#,
+    );
+    look.file("blockstates/granite.json", b"{");
+
+    let mut w = flat(-3..5, -3..5);
+    let row = [
+        "stone",
+        "gold_block",
+        "oak_log[axis=x]",
+        "oak_log[axis=y]",
+        "dirt",
+        "sand",
+        "gravel",
+        "clay",
+        "granite",
+    ];
+    for (i, name) in row.iter().enumerate() {
+        w.set(i as i32 * 3 + 1, 64, 5, name);
+    }
+    w.write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let atlas = look.atlas();
+    assert!(atlas.is_original());
+    let plain = map.solid(World::Overworld, 0, 0).unwrap();
+    let own = map.atlas();
+    map.set_atlas(atlas.clone());
+    let piece = map.solid(World::Overworld, 0, 0).unwrap();
+    let top = |i: i16| {
+        move |q: &[Vertex; 4]| q[0].at[1] == 65 * 16 && q.iter().all(|v| v.at[0] / 48 == i)
+    };
+    let side =
+        |i: i16| move |q: &[Vertex; 4]| q.iter().all(|v| v.at[0] / 48 == i && v.at[1] >= 64 * 16);
+    assert_eq!(colour(&piece, &atlas, 3, top(0)), [10, 20, 30, 255]);
+    assert_eq!(colour(&piece, &atlas, 3, top(1)), [200, 100, 0, 255]);
+    let (bark, ring) = ([90, 60, 30, 255], [180, 150, 90, 255]);
+    assert_eq!(colour(&piece, &atlas, 3, top(2)), bark);
+    assert_eq!(colour(&piece, &atlas, 1, side(2)), ring);
+    assert_eq!(colour(&piece, &atlas, 3, top(3)), ring);
+    assert_eq!(colour(&piece, &atlas, 1, side(3)), bark);
+    // Dosyası olmayan her şey kendi rengimizde.
+    for i in 4..9 {
+        let ours = colour(&plain, &own, 3, top(i));
+        assert_eq!(
+            colour(&piece, &atlas, 3, top(i)),
+            ours,
+            "{}",
+            row[i as usize]
+        );
+    }
+    let missing = Atlas::from_folder(folder.0.join("yok"));
+    assert!(!missing.is_original());
+    assert_eq!(missing.png(), own.png());
+}
+
+#[test]
+fn grass_takes_the_colour_of_its_biome() {
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    look.cube_models();
+    look.flat("dirt", [100, 70, 50]);
+    look.flat("grass_block_top", [128, 128, 128]);
+    look.flat("grass_block_side", [100, 70, 50]);
+    // Örtü yalnızca üst yarıda.
+    look.texture("block/grass_block_side_overlay", (16, 16), |_, v| {
+        [200, 200, 200, if v < 8 { 255 } else { 0 }]
+    });
+    let grass = |u: u32, v: u32| [u as u8, 200, v as u8, 255];
+    look.texture("colormap/grass", (256, 256), grass);
+    look.texture("colormap/foliage", (256, 256), grass);
+    let side = |texture: &str, extra: &str| {
+        let faces = ["north", "south", "west", "east"].map(|dir| {
+            format!(r#""{dir}": {{"texture": "{texture}", "cullface": "{dir}"{extra}}}"#)
+        });
+        faces.join(",")
+    };
+    let model = format!(
+        r##"{{"textures": {{"top": "block/grass_block_top", "side": "block/grass_block_side",
+            "over": "block/grass_block_side_overlay", "bottom": "block/dirt"}},
+            "elements": [{{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {{{},
+              "up": {{"texture": "#top", "cullface": "up", "tintindex": 0}},
+              "down": {{"texture": "#bottom", "cullface": "down"}}}}}},
+            {{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {{{}}}}}]}}"##,
+        side("#side", ""),
+        side("#over", r#", "tintindex": 0"#)
+    );
+    look.file("models/block/grass_block.json", model.as_bytes());
+    look.file(
+        "blockstates/grass_block.json",
+        br#"{"variants": {"snowy=false": {"model": "block/grass_block"}}}"#,
+    );
+    let mut w = flat(0..2, 0..2);
+    for (x, z) in (16..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+        w.biome(x, z, "desert");
+    }
+    w.write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let atlas = look.atlas();
+    map.set_atlas(atlas.clone());
+    let piece = map.solid(World::Overworld, 0, 0).unwrap();
+    let low = |x: i16| move |q: &[Vertex; 4]| q.iter().all(|v| (x..=x + 80).contains(&v.at[0]));
+    // Çöl haritanın sol alt köşesidir (kırmızı 0, mavi 255); ova sıcaklık 0,8.
+    assert_eq!(colour(&piece, &atlas, 3, low(26 * 16)), [0, 100, 128, 255]);
+    let plains = colour(&piece, &atlas, 3, low(0));
+    assert!(plains[0] > 15 && plains[2] < 100, "{plains:?}");
+
+    // Yan yüz tek katmandır: üst yarısı biyom renginde, altı toprak.
+    let (width, _, pixels) = sized(&atlas.png());
+    let wall = quads(&piece.solid)
+        .find(|q| q[0].face & 7 == 1 && q[0].at[1] == 64 * 16)
+        .unwrap();
+    assert_eq!(wall[0].tint, [255; 3]);
+    let texel = |down: usize| {
+        let at = ((wall[0].uv[1] as usize + down) * width as usize + wall[0].uv[0] as usize) * 4;
+        [pixels[at], pixels[at + 1], pixels[at + 2]]
+    };
+    assert_eq!((texel(2), texel(12)), ([0, 156, 200], [100, 70, 50]));
 }

@@ -57,6 +57,106 @@ fn reply(text: &str) {
     info(&format!("{}{text}", if old { "" } else { "System chat: " }));
 }
 
+/// Zorla yüklenen chunk'lar. Üretimi biraz sürer; `forceload.txt` dünyaya kaydedilmiş gibidir.
+#[derive(Default)]
+struct Land {
+    asked: std::collections::HashMap<(i32, i32), std::time::Instant>,
+}
+
+impl Land {
+    fn execute(&mut self, command: &str) {
+        let words: Vec<_> = command.split(' ').collect();
+        let numbers = |from: usize| -> Vec<i32> {
+            let words = words[from..].iter();
+            words
+                .filter_map(|w| w.parse::<i32>().ok())
+                .map(|n| n.div_euclid(16))
+                .collect()
+        };
+        let world = words[2];
+        if world == "minecraft:the_end" {
+            reply("Unknown dimension 'minecraft:the_end'");
+            return reply(&format!("...{command}<--[HERE]"));
+        }
+        if words[3] == "if" {
+            let at = numbers(5);
+            let ready = self.asked.get(&(at[0], at[2]));
+            let ready = ready.is_some_and(|at| at.elapsed() > Duration::from_millis(150));
+            return reply(if ready {
+                "Test failed"
+            } else {
+                "That position is not loaded"
+            });
+        }
+        let saved = fs::read_to_string("forceload.txt").unwrap_or_default();
+        let mut forced: std::collections::BTreeSet<(i32, i32)> = saved
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(x, z)| (x.parse().unwrap(), z.parse().unwrap()))
+            .collect();
+        if words[5] == "query" {
+            let list: Vec<_> = forced.iter().map(|(x, z)| format!("[{x}, {z}]")).collect();
+            return reply(&match list.len() {
+                0 => format!("No force loaded chunks were found in {world}"),
+                1 => format!("A force loaded chunk was found in {world} at: {}", list[0]),
+                n => format!(
+                    "{n} force loaded chunks were found in {world} at: {}",
+                    list.join(", ")
+                ),
+            });
+        }
+        let area = numbers(6);
+        let mut count = 0;
+        for x in area[0]..=area[2] {
+            for z in area[1]..=area[3] {
+                count += 1;
+                if words[5] == "add" {
+                    forced.insert((x, z));
+                    self.asked
+                        .entry((x, z))
+                        .or_insert_with(std::time::Instant::now);
+                } else {
+                    forced.remove(&(x, z));
+                }
+            }
+        }
+        assert!(count <= 256 && forced.len() <= 300, "{command}");
+        let text: String = forced.iter().map(|(x, z)| format!("{x} {z}\n")).collect();
+        fs::write("forceload.txt", text).unwrap();
+        let word = if words[5] == "add" {
+            "Marked"
+        } else {
+            "Unmarked"
+        };
+        reply(&format!(
+            "{word} {count} chunks in {world} from [0, 0] to [1, 1] to be force loaded"
+        ));
+    }
+}
+
+/// Dünya ilk kayıtta diske iner: doğuş noktası (-160, 48).
+fn save_world() {
+    use flate2::{Compression, write::GzEncoder};
+    if fs::exists("world/level.dat").unwrap() {
+        return;
+    }
+    let mut nbt = vec![10, 0, 0, 10, 0, 4];
+    nbt.extend(b"Data");
+    for (name, value) in [("SpawnX", -160i32), ("SpawnZ", 48)] {
+        nbt.extend([3, 0, 6]);
+        nbt.extend(name.as_bytes());
+        nbt.extend(value.to_be_bytes());
+    }
+    nbt.extend([0, 0]);
+    fs::create_dir_all("world").unwrap();
+    let mut out = GzEncoder::new(
+        fs::File::create("world/level.dat").unwrap(),
+        Compression::fast(),
+    );
+    out.write_all(&nbt).unwrap();
+    out.finish().unwrap();
+}
+
 type Rules = std::collections::HashMap<String, String>;
 
 /// `eski.txt` varsa eski adlar; o sürümlerde PvP ve canavarlar gamerule değildir.
@@ -174,6 +274,7 @@ fn main() {
     info("Done (1.234s)! For help, type \"help\"");
     let mut saving = true;
     let mut rules = rules();
+    let mut land = Land::default();
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let mut log = fs::OpenOptions::new();
@@ -210,6 +311,7 @@ fn main() {
                 fs::write("whitelist.json", "[]").unwrap();
                 reply("Removed Ali from the whitelist");
             }
+            execute if execute.starts_with("execute in ") => land.execute(execute),
             rule if rule.starts_with("gamerule ") => game_rule(rule, &mut rules),
             "difficulty" => reply("The difficulty is Easy"),
             "difficulty hard" => reply("The difficulty has been set to Hard"),
@@ -238,9 +340,11 @@ fn main() {
                 reply("Automatic saving is now enabled");
             }
             "save-all" | "save-all flush" => {
+                save_world();
                 reply("Saving the game (this may take a moment!)");
                 reply("Saved the game");
             }
+            "seed" => reply("Seed: [-4172144997902289642]"),
             "forge tps" => {
                 reply("Dim minecraft:overworld: Mean tick time: 0.4 ms. Mean TPS: 20.000");
                 reply("Overall: Mean tick time: 0.4 ms. Mean TPS: 20.000");

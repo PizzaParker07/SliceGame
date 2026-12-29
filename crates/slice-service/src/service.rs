@@ -23,12 +23,13 @@ use crate::{
     Result, allow,
     backup::Shelf,
     console,
+    explore::Explorer,
     files::{self, now_ms},
     harmwork::Harms,
     install::{Sources, Web},
     items::Items,
-    java,
-    map::Maps,
+    java, level,
+    map::{self, Maps},
     modrinth::{self, Modrinth},
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
@@ -88,6 +89,9 @@ pub struct Record {
     /// Birinin oyunda olduğu bilinen son an; otomatik yedek buna bakar.
     #[serde(default)]
     pub played_ms: Option<u64>,
+    /// Dünyanın tohumu; dünya kurulunca öğrenilir.
+    #[serde(default)]
+    seed: Option<String>,
 }
 
 fn paper() -> Software {
@@ -119,6 +123,8 @@ pub struct Data {
     pub backup_tried: Option<Instant>,
     /// Süreç varken dolu: başlarken yüklediği eklentiler.
     pub loaded: Option<Loaded>,
+    /// Son okunan TPS; süreç yokken `None`.
+    pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
     invite_only: bool,
     restart: bool,
@@ -140,6 +146,7 @@ pub struct Instance {
     offers: Mutex<Vec<modrinth::Plan>>,
     pub harms: Harms,
     pub rules: Rules,
+    pub explorer: Explorer,
 }
 
 impl Instance {
@@ -147,6 +154,26 @@ impl Instance {
     pub fn read_invite_only(&self, data: &mut Data) {
         let version = data.record.installed.as_ref().map(|i| i.version.as_str());
         data.invite_only = allow::invite_only(&self.folder, version);
+    }
+
+    pub fn set_seed(&self, seed: Option<String>) {
+        let mut data = self.lock();
+        if data.record.seed != seed {
+            data.record.seed = seed;
+            if let Err(e) = self.save(&data.record) {
+                eprintln!("{e}");
+            }
+            let state = data.state.clone();
+            self.set(&mut data, state);
+        }
+    }
+
+    /// Tohumu dünya dosyasından okur; sunucu kapalıyken de bilinsin.
+    pub fn read_seed(&self, data: &mut Data) {
+        let world = map::world_folder(&self.folder);
+        if let Some(seed) = world.and_then(|world| level::seed(&world)) {
+            data.record.seed = Some(seed.to_string());
+        }
     }
 
     /// Oyun ayarın değiştiğini söyledi.
@@ -241,6 +268,7 @@ impl Instance {
             slots: record.slots,
             memory_mb: record.memory_mb,
             invite_only: data.invite_only,
+            seed: record.seed.clone(),
             state: data.state.clone(),
         }
     }
@@ -452,6 +480,10 @@ impl Service {
                 .into_iter()
                 .chain(work)
                 .chain(plugins)
+                .chain(instance.explorer.work().map(|work| Event::Explore {
+                    server: instance.id.clone(),
+                    work: Some(work),
+                }))
                 .collect::<Vec<_>>()
             })
             .collect()
@@ -524,6 +556,7 @@ impl Service {
         loop {
             tick.tick().await;
             if self.0.events.receiver_count() == 0 {
+                self.0.maps.rest();
                 continue;
             }
             for instance in self.all() {
@@ -625,6 +658,16 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
+            Ask::Explore {
+                server,
+                world,
+                center,
+                radius,
+            } => self.explore(&server, world, center, radius).await,
+            Ask::StopExplore { server } => self.stop_explore(&server).await,
+            Ask::Places { .. } | Ask::Textures { .. } | Ask::GetTextures { .. } => {
+                Err("Bu özellik henüz hazır değil.".into())
+            }
             Ask::Start { server } => self.start(&self.instance(&server)?),
             Ask::Stop { server } => self.stop(&self.instance(&server)?, false),
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
@@ -651,6 +694,10 @@ impl Service {
             return Err("Şimdilik yalnızca Minecraft kurulabiliyor.".into());
         }
         let name = checked_name(&new.name)?;
+        let seed = new.seed.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if seed.is_some_and(|s| s.chars().count() > 100 || s.chars().any(char::is_control)) {
+            return Err("Tohum en çok 100 karakterlik tek satır olabilir.".into());
+        }
         check_limits(new.port, new.slots, new.memory_mb)?;
         let mut servers = self
             .0
@@ -677,6 +724,7 @@ impl Service {
             memory_mb: new.memory_mb,
             installed: None,
             played_ms: None,
+            seed: None,
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -689,6 +737,7 @@ impl Service {
             offers: Mutex::default(),
             harms: Harms::default(),
             rules: Rules::default(),
+            explorer: Explorer::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
@@ -698,6 +747,13 @@ impl Service {
         // Baştan yazılır: yazılmazsa oyunun varsayılanı sürümden sürüme değişir.
         write_properties(&instance.folder, &record, true)?;
         allow::set_invite_only(&instance.folder, new.invite_only)?;
+        if let Some(seed) = seed {
+            // Oyun bunu yalnızca dünyayı kurarken okur.
+            let path = instance.folder.join("server.properties");
+            let text = files::read_or_empty(&path)?;
+            let text = files::set_properties(&text, &[("level-seed", seed.to_owned())]);
+            files::write_atomic(&path, text.as_bytes())?;
+        }
         instance.lock().invite_only = new.invite_only;
         servers.insert(id, instance.clone());
         drop(servers);
@@ -1001,6 +1057,13 @@ impl Service {
             Ok(child) => {
                 let (service, started) = (self.clone(), instance.clone());
                 tokio::spawn(async move { service.publish_plugins(&started).await });
+                let (service, started) = (self.clone(), instance.clone());
+                let settled = tokio::spawn(async move {
+                    while !matches!(started.lock().state, State::Running { .. }) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    service.settle_world(started).await;
+                });
                 let marker = instance.folder.join(RUNNING);
                 if let Some(running) = child.id().and_then(Running::of)
                     && let Ok(text) = serde_json::to_vec(&running)
@@ -1010,6 +1073,7 @@ impl Service {
                 }
                 let stop_after = self.0.config.stop_after;
                 let state = process::supervise(&instance, child, &mut input, stop_after).await;
+                settled.abort();
                 let _ = fs::remove_file(marker);
                 state
             }
@@ -1022,6 +1086,7 @@ impl Service {
             let mut data = instance.lock();
             data.input = None;
             data.loaded = None;
+            data.tps = None;
             instance.read_invite_only(&mut data);
             instance.set(&mut data, state);
             std::mem::take(&mut data.restart)
@@ -1067,6 +1132,9 @@ impl Service {
             listed.plugins.loaded()
         });
         instance.lock().loaded = Some(loaded.await.unwrap_or_default());
+        if instance.explorer.before_start(&instance.folder) {
+            instance.set_seed(None);
+        }
         process::spawn(&java, &instance.folder, record.memory_mb, &start)
     }
 
@@ -1200,6 +1268,7 @@ impl Data {
             backup_tried: None,
             loaded: None,
             invite_only: false,
+            tps: None,
             restart: false,
             cancel: None,
         }
@@ -1229,6 +1298,7 @@ fn load(
         offers: Mutex::default(),
         harms: Harms::default(),
         rules: Rules::default(),
+        explorer: Explorer::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,
@@ -1265,6 +1335,7 @@ fn load(
         data.state = state;
         data.orphan = orphan;
         instance.read_invite_only(&mut data);
+        instance.read_seed(&mut data);
     }
     instance
 }

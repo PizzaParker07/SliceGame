@@ -1,9 +1,9 @@
 //! Ekranların paylaştığı parçalar.
 
 use gpui::{
-    AnyView, App, Bounds, Context, Corners, Div, ElementId, FontWeight, Hsla, IntoElement,
-    ObjectFit, Pixels, Render, SharedString, Stateful, Window, bounds, canvas, div, fill, img,
-    point, prelude::*, px, rgb, rgba, size,
+    AnimationExt, AnyView, App, Bounds, Context, Corners, Div, ElementId, FontWeight, Hsla,
+    IntoElement, ObjectFit, Pixels, Render, SharedString, SpringAnimation, Stateful, Window,
+    bounds, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
 };
 
 use crate::{
@@ -11,6 +11,8 @@ use crate::{
     data::Stack,
     icons::icon,
     map::Spot,
+    motion::{CALM, LIVELY, filled, shown},
+    sound::Taps,
 };
 
 pub fn c(hex: u32) -> Hsla {
@@ -83,6 +85,7 @@ pub fn pill(
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
         .cursor_pointer()
+        .taps()
         .hover(|s| s.opacity(0.86))
         .active(|s| s.opacity(0.7))
         .child(label.into())
@@ -103,13 +106,16 @@ pub fn round(
         .rounded(px(17.))
         .bg(color)
         .cursor_pointer()
+        .taps()
         .hover(|s| s.opacity(0.86))
         .tooltip(tip(label))
         .child(icon(glyph, 20., gpui::white()))
 }
 pub fn switch(id: impl Into<ElementId>, on: bool, accent: Hsla) -> Stateful<Div> {
+    let knob = SpringAnimation::new(LIVELY).to(if on { 1.0 } else { 0.0 });
     div()
         .id(id)
+        .relative()
         .flex()
         .flex_none()
         .items_center()
@@ -118,23 +124,35 @@ pub fn switch(id: impl Into<ElementId>, on: bool, accent: Hsla) -> Stateful<Div>
         .p(px(3.))
         .rounded_full()
         .cursor_pointer()
-        .bg(if on { accent } else { white(0.2) })
-        .when(on, |d| d.justify_end())
-        .child(div().size(px(28.)).rounded_full().bg(gpui::white()))
+        .taps()
+        .bg(white(0.2))
+        .child(shown(
+            div().absolute().inset_0().rounded_full().bg(accent),
+            "on",
+            on,
+        ))
+        .child(
+            div()
+                .relative()
+                .size(px(28.))
+                .rounded_full()
+                .bg(gpui::white())
+                .with_spring("knob", knob, |d, at| d.left(px(24.0 * at))),
+        )
 }
-pub fn bar(part: f32, height: f32, color: Hsla) -> Div {
+/// `id` aynı ekrandaki öteki çubuklardan ayırır.
+pub fn bar(id: impl Into<ElementId>, part: f32, height: f32, color: Hsla) -> Div {
     div()
         .h(px(height))
         .w_full()
         .rounded_full()
         .bg(white(0.18))
-        .child(
-            div()
-                .h_full()
-                .rounded_full()
-                .bg(color)
-                .w(gpui::relative(part.clamp(0.0, 1.0))),
-        )
+        .child(filled(
+            div().h_full().rounded_full().bg(color),
+            id,
+            part,
+            CALM,
+        ))
 }
 
 pub fn head(face: &Picture, side: f32) -> gpui::Img {
