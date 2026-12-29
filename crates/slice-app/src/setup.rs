@@ -127,7 +127,9 @@ impl Shell {
                     )),
                 )
                 .child(sample);
-            return middle(rise(card, "old", 0));
+            let place = div().absolute().inset_0().pr(px(76.));
+            let place = place.flex().items_center().justify_end();
+            return place.child(rise(card, "old", 0)).into_any_element();
         }
         if !live.known {
             let trouble = match &live.status {

@@ -1127,7 +1127,7 @@ impl Shell {
                     .child(icon(glyph, side, gpui::white()))
             };
         let found = self.found(self.text(Field::Search));
-        let list = self.searching && !self.text(Field::Search).is_empty();
+        let list = self.searching && !self.text(Field::Search).is_empty() && !found.is_empty();
         div()
             .absolute()
             .right(px(28.))
