@@ -57,6 +57,7 @@ icons!(
     "shield",
     "shield-warning",
     "sign-out",
+    "speaker-high",
     "speaker-slash",
     "square",
     "sun",

@@ -7,10 +7,13 @@ use gpui::{
 use slice_proto::{Ask, Game, State};
 
 use crate::{
+    game::SOFTWARE,
     game::{install_step, newer, suggested},
     icons::icon,
     live::{MEMORY, Status},
+    motion::{TIGHT, filled, rise},
     shell::{Field, Grab, Page, Shell},
+    sound::Taps,
     ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, white},
 };
 
@@ -75,6 +78,11 @@ fn middle(card: impl IntoElement) -> AnyElement {
 }
 
 impl Shell {
+    /// Bu sunucunun süren arazi üretimi, 0..=1.
+    pub fn exploring(&self) -> Option<f32> {
+        Some(self.live.as_ref()?.explore?.done)
+    }
+
     /// Dock ve harita gösterilebilir mi?
     pub fn ready(&self) -> bool {
         self.live.is_none() || self.real()
@@ -126,26 +134,21 @@ impl Shell {
         let software = live.draft_software;
         let versions = live.versions.get(&software).map(Vec::as_slice);
         let picked = live.draft_version.as_deref();
+        let about = SOFTWARE
+            .iter()
+            .find(|s| s.0 == software)
+            .map_or(("", ""), |s| (s.1, s.2));
         let games = [
             ("Minecraft", 0x4FAE4A, true),
-            ("Rust, yakında", 0xCE422B, false),
+            ("Rust, yakında", 0x000000, false),
         ]
         .map(|(name, color, on)| {
             div()
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(12.))
-                .rounded(px(17.))
-                .bg(c(color))
-                .border_3()
-                .border_color(if on {
-                    gpui::white()
-                } else {
-                    gpui::transparent_black()
-                })
-                .when(!on, |d| d.opacity(0.4))
-                .child(bold(17., name))
+                .px(px(18.))
+                .py(px(9.))
+                .rounded(px(15.))
+                .bg(c(color).opacity(if on { 1.0 } else { 0.35 }))
+                .child(bold(15.5, name))
         });
         let name = div()
             .relative()
@@ -190,69 +193,97 @@ impl Shell {
         } else {
             sample
         };
-        let label = |text: &'static str| bold(16., text).relative().mb(px(-8.));
-        let left = div()
+        let row = |order: usize, part: Div| {
+            rise(part.relative().flex_none(), ("setup", order), order + 1)
+        };
+        let card = self
+            .glass(34.)
+            .id("setup")
             .relative()
-            .w(px(420.))
-            .flex_none()
+            .w(px(520.))
+            .max_h(px(self.area.1 - 112.0))
+            .overflow_y_scroll()
+            .px(px(28.))
+            .py(px(24.))
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .child(div().flex().gap(px(9.)).children(games))
-            .child(self.software_picker(software, cx));
-        let right = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(label("Sürüm"))
-            .child(pick)
-            .child(name)
-            .child(self.drafts(cx))
-            .child(self.door(
-                door,
-                |this, value| {
-                    if let Some(live) = &mut this.live {
-                        live.draft_door = value
-                    }
-                },
-                cx,
+            .gap(px(15.))
+            .child(row(
+                0,
+                title(
+                    32.,
+                    if some {
+                        "Yeni sunucu"
+                    } else {
+                        "İlk sunucunu kur"
+                    },
+                ),
             ))
-            .child(
+            .child(row(1, self.software_picker(software, cx)))
+            .child(row(
+                2,
+                div().child(bold(16., "Sürüm").mb(px(9.))).child(pick),
+            ))
+            .child(row(3, name))
+            .child(row(4, self.drafts(cx)))
+            .child(row(
+                5,
+                self.door(
+                    door,
+                    |this, value| {
+                        if let Some(live) = &mut this.live {
+                            live.draft_door = value
+                        }
+                    },
+                    cx,
+                ),
+            ))
+            .child(row(
+                6,
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
                     .child(create)
                     .child(other.h(px(58.))),
-            );
-        let card = self
-            .glass(34.)
+            ));
+        let words = div()
             .relative()
-            .w(px(980.))
-            .p(px(32.))
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .child(title(
-                34.,
-                if some {
-                    "Yeni sunucu"
-                } else {
-                    "İlk sunucunu kur"
-                },
-            ))
             .child(
                 div()
                     .relative()
+                    .text_size(px(62.))
+                    .line_height(px(68.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(about.0),
+            )
+            .child(bold(18., about.1).opacity(0.92));
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(56.))
+                    .bottom(px(48.))
+                    .w(px(560.))
                     .flex()
-                    .gap(px(28.))
-                    .child(left)
-                    .child(right),
-            );
-        middle(card)
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(div().flex().gap(px(8.)).children(games))
+                    .child(rise(words, about.0, 0)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(88.))
+                    .bottom(px(20.))
+                    .right(px(56.))
+                    .flex()
+                    .items_center()
+                    .child(rise(card, "setup-card", 0)),
+            )
+            .into_any_element()
     }
 
     /// Kişi sayısı ve bellek sürgüleri.
@@ -297,6 +328,7 @@ impl Shell {
                                     .rounded(px(12.))
                                     .bg(white(0.13))
                                     .cursor_pointer()
+                                    .taps()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -305,14 +337,12 @@ impl Shell {
                                         }),
                                     )
                                     .child(self.track(i))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .min_w(px(24.))
-                                            .rounded(px(12.))
-                                            .bg(c(color))
-                                            .w(gpui::relative(part.clamp(0.0, 1.0))),
-                                    ),
+                                    .child(filled(
+                                        div().h_full().min_w(px(24.)).rounded(px(12.)).bg(c(color)),
+                                        "fill",
+                                        part,
+                                        TIGHT,
+                                    )),
                             )
                     }),
             )
@@ -352,11 +382,16 @@ impl Shell {
             )
         };
         let card = match &server.state {
+            // Dünya henüz üretilmedi: harita gelene kadar ada durur.
+            State::Running { .. } if !self.charted() => card
+                .child(title(30., "Dünya hazırlanıyor"))
+                .child(note("Başlangıç noktasının çevresi üretiliyor. Harita birazdan burada görünecek."))
+                .children(self.exploring().map(|done| bar("explore-bar", done, 12., accent).relative())),
             State::Running { .. } => return None,
             State::Installing { step, done } => card
                 .child(title(30., format!("{} kuruluyor", server.name)))
                 .child(note(install_step(step).to_string()))
-                .child(bar(*done, 12., accent).relative())
+                .child(bar(("install-bar", 1_usize), *done, 12., accent).relative())
                 .child(self.act(calm("cancel", "Vazgeç"), |server| Ask::CancelInstall { server }, cx)),
             State::NeedsEula => card
                 .child(title(30., "Bir onay gerekiyor"))
@@ -388,7 +423,22 @@ impl Shell {
                     cx.notify();
                 }))),
         };
-        Some(middle(card))
+        let key = SharedString::from(format!("{}-{}", server.id.0, state_word(&server.state)));
+        let card = rise(card, key, 0);
+        // Ada soldayken kart kurulum panelinin yerinde durur.
+        Some(if self.scenic() {
+            div()
+                .absolute()
+                .top(px(70.))
+                .bottom(px(130.))
+                .right(px(84.))
+                .flex()
+                .items_center()
+                .child(card)
+                .into_any_element()
+        } else {
+            middle(card)
+        })
     }
 
     /// Başlığa basınca açılan sunucu listesi.
@@ -404,6 +454,7 @@ impl Shell {
                 .py(px(12.))
                 .rounded(px(18.))
                 .cursor_pointer()
+                .taps()
                 .hover(|s| s.bg(white(0.14)))
         };
         let group = |name| {
@@ -448,9 +499,7 @@ impl Shell {
             });
         let panel = self
             .glass(26.)
-            .absolute()
-            .left(px(28.))
-            .top(px(100.))
+            .relative()
             .w(px(330.))
             .p(px(10.))
             .child(group("Minecraft"))
@@ -499,7 +548,13 @@ impl Shell {
                 this.picker = false;
                 cx.notify();
             }))
-            .child(panel)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(28.))
+                    .top(px(100.))
+                    .child(rise(panel, "menu", 0)),
+            )
             .into_any_element()
     }
 

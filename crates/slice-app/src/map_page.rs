@@ -10,6 +10,7 @@ use crate::{
     icons::icon,
     live::opening,
     shell::{Grab, LineKind, Page, Shell, sample_views},
+    sound::Taps,
     ui::{RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, tip, white},
 };
 
@@ -135,6 +136,7 @@ impl Shell {
                                     .bg(accent.opacity(0.34))
                             })
                             .cursor_pointer()
+                            .taps()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = Some(i);
                                 cx.notify();
@@ -193,6 +195,7 @@ impl Shell {
                 .flex_col()
                 .gap(px(4.))
                 .cursor_pointer()
+                .taps()
                 .hover(|s| s.opacity(0.8))
                 .tooltip(tip(self.people[i].name.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -201,7 +204,12 @@ impl Shell {
                 }))
                 .child(head(&self.art.faces[i], 42.))
                 .when_some(self.people[i].hearts, |d, hearts| {
-                    d.child(bar(hearts as f32 / 10.0, 4., c(0xFF5A4D)))
+                    d.child(bar(
+                        ("map-bar", 1_usize),
+                        hearts as f32 / 10.0,
+                        4.,
+                        c(0xFF5A4D),
+                    ))
                 })
         });
         Some(
@@ -251,6 +259,7 @@ impl Shell {
                 .items_center()
                 .gap(px(5.))
                 .cursor_pointer()
+                .taps()
                 .hover(|s| s.opacity(0.85))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.dim = i;
@@ -357,6 +366,7 @@ impl Shell {
                 .size(px(42.))
                 .rounded_full()
                 .cursor_pointer()
+                .taps()
                 .hover(|s| s.bg(white(0.16)))
                 .tooltip(tip(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -483,7 +493,7 @@ impl Shell {
                             13.6,
                         )),
                 )
-                .child(bar(person.progress, 8., c(0xA6F25C)).relative())
+                .child(bar(("map-bar", 2_usize), person.progress, 8., c(0xA6F25C)).relative())
                 .child(
                     div()
                         .relative()

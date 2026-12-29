@@ -4,9 +4,9 @@ use std::{collections::HashMap, time::SystemTime};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
-    Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
-    LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId, Software,
-    State, Stats, Tile, ToClient, World,
+    Ask, Cause, Change, Event, Explore, Game, GameMode, GameSettings, GameVersion, Harm, Item,
+    Line, LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId,
+    Software, State, Stats, Tile, ToClient, World,
 };
 
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
     map::{Room, Spot, View, Walker},
     plugins::Plugins,
     shell::{Field, LineKind, Page, Shell},
+    sound::{self, Sound},
     tiles::Tiles,
 };
 
@@ -87,6 +88,7 @@ pub struct Live {
     pub game_restart: bool,
     /// Sürüklenen sürgü ve yeri.
     pub game_drag: Option<(usize, f32)>,
+    pub explore: Option<Explore>,
     /// Geçilmek istenen sürüm.
     pub upgrade: Option<String>,
     waits: HashMap<u64, Wait>,
@@ -159,6 +161,7 @@ impl Live {
             game: None,
             game_restart: false,
             game_drag: None,
+            explore: None,
             upgrade: None,
             waits: HashMap::new(),
         }
@@ -401,6 +404,7 @@ impl Shell {
                 self.answered(wait, reply);
             }
             News::Message(ToClient::Failed { id, message }) => {
+                sound::play(Sound::Fail);
                 let wait = live.waits.remove(&id);
                 live.creating &= !matches!(wait, Some(Wait::Create));
                 if matches!(wait, Some(Wait::Find(..))) {
@@ -536,10 +540,12 @@ impl Shell {
                 live.game = Some(settings);
                 live.game_restart = restart;
             }
+            Event::Explore { server, work } if mine(&server) => live.explore = work,
             Event::Allowed { server, names } if mine(&server) => live.allowed = names,
             Event::Knock { server, name } if mine(&server) => {
                 if !live.knocks.contains(&name) {
                     live.knocks.push(name);
+                    sound::play(Sound::Knock);
                 }
             }
             Event::Harms {
@@ -617,6 +623,7 @@ impl Shell {
                 *old = server;
                 // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
                 if opened {
+                    sound::play(Sound::Ready);
                     live.ask(Ask::GameSettings { server: id }, Wait::Game);
                 }
             }
@@ -648,6 +655,7 @@ impl Shell {
             live.game_restart = false;
             live.game_drag = None;
             live.upgrade = None;
+            live.explore = None;
             live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
             live.tiles.discard(icons.into_values().flatten());
