@@ -287,6 +287,7 @@ impl Modrinth {
                 author: hit.author,
                 downloads: hit.downloads,
                 installed: false,
+                players_too: false,
             }
         });
         Ok((found.collect(), page.total_hits))
@@ -337,6 +338,7 @@ impl Modrinth {
             .insert(about.id.clone(), about.icon_url);
         let root = &plan.picks[0];
         let offer = PluginOffer {
+            players_too: Vec::new(),
             project: about.id,
             name: about.title,
             author,

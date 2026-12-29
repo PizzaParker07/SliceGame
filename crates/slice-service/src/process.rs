@@ -24,6 +24,7 @@ use crate::{
     files,
     harmwork::Wait,
     hold::{self, Hold},
+    rules::{self, Dialog},
     service::Instance,
     track::Tracker,
 };
@@ -35,6 +36,13 @@ pub enum Input {
         name: Option<String>,
         on: bool,
         reply: oneshot::Sender<Result<()>>,
+    },
+    /// Oyun ayarını sorar ya da değiştirir.
+    Rule {
+        command: String,
+        expect: rules::Expect,
+        shown: bool,
+        reply: oneshot::Sender<rules::Answer>,
     },
     /// Dünyayı diske yazdırır; yazılınca (ya da yazılamayınca) haber verir.
     Save(oneshot::Sender<()>),
@@ -190,6 +198,7 @@ pub async fn supervise(
         hold: None,
         door: Door::default(),
         undo: None,
+        dialog: Dialog::default(),
         knocks: HashMap::new(),
         commands: stdin.clone(),
     };
@@ -227,6 +236,15 @@ pub async fn supervise(
                 Input::Allow { name, on, reply } => {
                     let command = watch.door.ask(name, on, reply, Instant::now());
                     watch.send_some(command.as_deref());
+                }
+                Input::Rule { command, expect, shown, reply } => {
+                    // Yazılamazsa soran, gönderici düşünce öğrenir.
+                    if stdin.try_send(command.clone()).is_ok() {
+                        watch.dialog.ask(expect, shown, reply, Instant::now());
+                        if shown {
+                            instance.say(LineKind::Command, command);
+                        }
+                    }
                 }
                 Input::Save(reply) => {
                     watch.tracker.want_save(reply, Instant::now());
@@ -267,6 +285,7 @@ pub async fn supervise(
                 watch.after_hold(command);
             },
             _ = tick.tick() => {
+                watch.dialog.tick(Instant::now());
                 watch.undo = watch.undo.take().and_then(|wait| wait.tick(Instant::now()));
                 let command = watch.door.tick(Instant::now());
                 watch.send_some(command.as_deref());
@@ -365,6 +384,7 @@ struct Watch<'a> {
     hold: Option<Hold>,
     door: Door,
     undo: Option<Wait>,
+    dialog: Dialog,
     /// Kapıdan dönenler ve en son ne zaman duyuruldukları.
     knocks: HashMap<String, Instant>,
     commands: mpsc::Sender<String>,
@@ -402,6 +422,16 @@ impl Watch<'_> {
                 None => {}
             }
             self.undo = (self.undo.take()).and_then(|wait| wait.line(&line.text, Instant::now()));
+            if self
+                .instance
+                .rules
+                .heard(self.instance.folder(), &line.text)
+            {
+                self.instance.publish_rules();
+            }
+            if self.dialog.line(&line.text) {
+                return;
+            }
             let (ours, next) = self.door.line(&line.text, Instant::now());
             self.send_some(next.as_deref());
             if ours {
