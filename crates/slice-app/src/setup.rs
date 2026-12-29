@@ -381,7 +381,9 @@ impl Shell {
         // Haritası olan kapalı sunucu gezilebilir: kart yerine altta ince bir şerit durur.
         if self.charted() && matches!(server.state, State::Stopped) {
             let open = self.act(
-                go("start", "Sunucuyu aç", c(LIME)).h(px(46.)).text_size(px(16.)),
+                go("start", "Sunucuyu aç", c(LIME))
+                    .h(px(46.))
+                    .text_size(px(16.)),
                 |server| Ask::Start { server },
                 cx,
             );
