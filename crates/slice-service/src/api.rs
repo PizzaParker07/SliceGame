@@ -30,10 +30,12 @@ pub struct TileRequest {
 }
 
 /// 32×32 blokluk 3B parça ya da yakın karo; `x` ve `z` blok konumunun 32'ye bölümü.
+/// `far`: 128×128 blokluk kaba ufuk parçası, 128'e bölümü.
 pub struct PieceRequest {
     pub server: ServerId,
     pub folder: PathBuf,
     pub world: World,
+    pub far: bool,
     pub x: i32,
     pub z: i32,
 }
@@ -88,6 +90,10 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         .route(
             "/v1/servers/{server}/worlds/{world}/solid/{x}/{file}",
             get(piece),
+        )
+        .route(
+            "/v1/servers/{server}/worlds/{world}/far/{x}/{file}",
+            get(far),
         )
         .route(
             "/v1/servers/{server}/worlds/{world}/close/{x}/{file}",
@@ -394,18 +400,28 @@ fn piece_request(api: &Api, spot: Spot, ending: &str) -> Option<PieceRequest> {
         folder: api.service.map_folder(&server)?,
         server,
         world: serde_json::from_value(world.into()).ok()?,
+        far: false,
         x,
         z: file.strip_suffix(ending)?.parse().ok()?,
     })
 }
 
-async fn piece(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> Response {
+async fn piece(state: State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> Response {
+    solid(state, headers, spot, false).await
+}
+
+async fn far(state: State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> Response {
+    solid(state, headers, spot, true).await
+}
+
+async fn solid(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot, far: bool) -> Response {
     if !api.trusts(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(request) = piece_request(&api, spot, ".bin") else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let request = PieceRequest { far, ..request };
     let tiles = api.tiles.clone();
     let kind = "application/octet-stream";
     in_turn(&api.pieces, kind, move || tiles.piece(&request)).await
