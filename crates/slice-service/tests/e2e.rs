@@ -303,9 +303,18 @@ async fn world_with(change: impl FnOnce(&mut Config)) -> World1 {
     }
 }
 
+/// İşletim sisteminin giden bağlantılara verdiği aralığın (32768+) altından: yoksa sunucu
+/// açılana kadar başka bir testin bağlantısı aynı portu alabiliyor.
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    // Aynı anda koşan başka test süreçleri başka yerden başlasın.
+    let start = (std::process::id() % 200) as u16 * 50;
+    loop {
+        let port = 20_000 + (start + NEXT.fetch_add(1, Ordering::SeqCst)) % 10_000;
+        if std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn new_server() -> NewServer {

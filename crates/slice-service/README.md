@@ -128,7 +128,7 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 
 ## Bilinen eksikler
 
-- Zararlar, geri alma ve izin listesi gerçek Paper'da denenmedi. CoreProtect'in kayıt düzeni ve iletileri 25.0 jar'ından okundu, testler yapay veritabanı kullanır.
+- İzin listesi gerçek Paper 26.3'te denendi. Zararlar ve geri alma denenmedi. CoreProtect'in kayıt düzeni ve iletileri 25.0 jar'ından okundu, testler yapay veritabanı kullanır.
 - Nether ve End'de geri alma komutuna `r:#<dünya>` eklenir; gerçek sunucuda doğrulanmadı.
 - **Gerçek Paper'da denenen:** 26.3 ile kurulum, başlatma, konsol, TPS ve durdurma; 26.1.2 ile bot oyuncuların girişi, konumu, canı, kipi, envanteri ve sohbeti. Gerçek oyun istemcisiyle ve 26.3'te oyuncuyla denenmedi. `gercek_paper` testinin kendisi henüz koşturulmadı.
 - **Windows'ta çalıştırılmadı,** yalnızca derlemesi ve clippy'si denetlendi. Windows'ta arkada açık kalan süreç dünya kaydedilmeden kapatılır.
