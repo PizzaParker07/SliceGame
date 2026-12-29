@@ -54,7 +54,7 @@ Tabloda olmayan blok adına bakılarak tahmin edilir, o da olmazsa nötr gri çi
 
 ## Bilinen eksikler
 
-- **Gerçek bir sunucu dünyasında denenmedi.** Bütün denemeler `tests/synth` ile üretilen dünyalarda.
+- **Gerçek dünyada denenen:** Paper 26.3, üç boyut, boyut başına 512×512 blok. Çalışan sunucuda, 26.4 dünyasında ve çok büyük dünyada denenmedi.
   26.4'ün blok başına biyomlarında sıranın bloklarla aynı (Y, Z, X) olduğu varsayıldı.
 - LZ4 yalnızca elle yazılmış küçük bir örnekle denendi.
 - Üst zoom'un ilk isteği altındaki bütün karoları çizer. Zoom 5 bin karo demektir; büyük dünyada
