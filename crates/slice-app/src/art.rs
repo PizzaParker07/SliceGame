@@ -17,7 +17,7 @@ pub fn picture(mut pixels: RgbaImage) -> Picture {
 }
 
 /// Piksel resmi bulanıklaşmadan büyütür.
-fn crisp(small: &RgbaImage, times: u32) -> Picture {
+pub fn crisp(small: &RgbaImage, times: u32) -> Picture {
     let (w, h) = small.dimensions();
     picture(imageops::resize(
         small,
