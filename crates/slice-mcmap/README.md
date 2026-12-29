@@ -63,7 +63,10 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 - Bütünüyle ışıksız yüz yoktur (en az 1 gök ışığı): çizen taraf öylelerini uzaktan atlayabilir.
 - Yapraklar bir bütün sayılır: iç yüzleri örülmez, blok başına tek ışık ve gölge tonu vardır, beş
   yanı dolu iğne delikleri kapanır. Loş mağara duvarlarında da köşe ayrıntısı yoktur.
-- Çapraz bitki tek yüzdür; çizen taraf iki yandan da göstermelidir.
+- Alçak bloklar (kar, halı, patika, alt basamak) da birleşir, aralarındaki yanlar atılır. Üst üste aynı
+  sarmaşık ve benzeri levhalar dörderli tek dörtgendir. Mangrov kökünün boşlukları yaprak gibi dolar.
+- Neyin yer tuttuğunu `parca ... --dokum` yazar.
+- Çapraz bitki ve duvardaki levhalar (`face` 6) tek yüzdür; çizen taraf iki yandan da göstermelidir.
 - Komşu chunk yoksa kenar, kesilmiş pasta gibi yan yüzlerle kapanır. Dünyanın altı kapanmaz.
 - Işık chunk'tan okunur. Gök ışığı kaydı yoksa (Nether, End) açık yer 15, içerisi uzaklığa göre
   azalır; Nether'ın karanlığını çizen taraf ayarlar.
@@ -123,7 +126,7 @@ cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # b
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
-cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3] [--denetle]  # 3B parçaların basit görüntüsü
+cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3] [--denetle] [--dokum]  # 3B parçaların basit görüntüsü
 ```
 
 ## Okunan biçimler

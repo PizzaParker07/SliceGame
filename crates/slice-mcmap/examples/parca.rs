@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[path = "../tests/synth/rays.rs"]
@@ -15,7 +16,8 @@ const USAGE: &str = "Kullanım: parca <dünya klasörü> <çıktı.png> [--dunya
              [--merkez X Z] [--yaricap PARÇA] [--uzaklik BLOK] [--don DERECE] [--egim DERECE]
              [--dokular KLASÖR] [--uzak KARO]
 --uzak: çevreyi 128×128 blokluk kaba parçalarla doldurur.
---denetle: yukarıdan ve dört yandan 45° ışınlarla zeminde delik arar (yarıçap en az 3).";
+--denetle: yukarıdan ve dört yandan 45° ışınlarla zeminde delik arar (yarıçap en az 3).
+--dokum: hangi doku kaç dörtgen tutuyor.";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -29,7 +31,8 @@ struct View {
 fn main() -> Result<(), Failure> {
     let mut args = std::env::args().skip(1);
     let (world, target) = (args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?);
-    let (mut kind, mut check) = (World::Overworld, false);
+    let mut kind = World::Overworld;
+    let (mut check, mut count) = (false, false);
     let (mut textures, mut far) = (None, 0);
     let (mut centre, mut radius) = ([0i32, 0], 3);
     let (mut distance, mut turn, mut tilt) = (110.0f32, 35.0f32, 38.0f32);
@@ -48,6 +51,7 @@ fn main() -> Result<(), Failure> {
             "--yaricap" => radius = value()?.parse::<i32>()?.clamp(0, 16),
             "--uzaklik" => distance = value()?.parse()?,
             "--don" => turn = value()?.parse()?,
+            "--dokum" => count = true,
             "--denetle" => check = true,
             "--uzak" => far = value()?.parse::<i32>()?.clamp(0, 32),
             "--dokular" => textures = Some(value()?),
@@ -90,6 +94,29 @@ fn main() -> Result<(), Failure> {
         times[times.len() - 1],
         sizes.iter().max().unwrap_or(&0) / 1024
     );
+
+    if count {
+        let atlas = map.atlas();
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        let mut all = 0;
+        for quad in pieces.iter().flat_map(|(_, p)| {
+            let (solid, clear) = (p.solid.as_chunks::<4>().0, p.clear.as_chunks::<4>().0);
+            solid.iter().chain(clear)
+        }) {
+            let low = |i: usize| quad.iter().map(|v| v.uv[i]).min().unwrap_or(0);
+            *names.entry(atlas.texture_at(low(0), low(1))).or_default() += 1;
+            all += 1;
+        }
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        for (name, count) in names.into_iter().take(30) {
+            let share = count as f32 * 100.0 / all as f32;
+            println!(
+                "{:>7} dörtgen/parça  %{share:>4.1}  {name}",
+                count / pieces.len()
+            );
+        }
+    }
 
     if check {
         let (width, rgba) = {

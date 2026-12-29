@@ -98,14 +98,14 @@ impl Assets {
         let mut textures = HashMap::new();
         for (name, path) in found {
             if let Some(tile) = read(&path, MAX_PNG).and_then(|png| first_frame(&png)) {
-                let tile = if name.ends_with("_leaves") {
+                let tile = if name.ends_with("_leaves") || name.contains("/mangrove_roots_") {
                     filled(tile)
                 } else {
                     tile
                 };
                 let alpha = || tile.iter().map(|p| p[3]);
                 let picture = Picture {
-                    slot: sheet.add(&tile),
+                    slot: sheet.add(&name, &tile),
                     opaque: alpha().all(|a| a == 255),
                     clear: alpha().any(|a| (26..230).contains(&a)),
                 };
@@ -180,7 +180,7 @@ impl Assets {
                 }
                 pixel
             });
-            let slot = sheet.add(&tile);
+            let slot = sheet.add("grass_block_side + örtü", &tile);
             if i == 0 {
                 self.grass_side = Some(slot);
             }
@@ -731,7 +731,9 @@ impl<'a> Builder<'a> {
         }
         let sides: [Option<Side>; 6] = std::array::from_fn(|dir| self.side(dir));
         let bare = self.whole.iter().map(Vec::len).sum::<usize>() == self.model.quads.len();
-        if bare && sides.iter().all(Option::is_some) {
+        // Kökün içindeki çapraz levhalar ve arka yüzler: boşlukları doldurulduğu için görünmez.
+        let roots = self.state.name.ends_with(":mangrove_roots");
+        if (bare || roots) && sides.iter().all(Option::is_some) {
             self.model.cube = Some(sides.map(|side| side.expect("az önce bakıldı")));
             self.model.quads.clear();
         } else {
@@ -755,9 +757,8 @@ impl<'a> Builder<'a> {
         let (picture, at) = faces.first()?;
         let quad = &self.model.quads[*at];
         let [u, v] = self.sheet.spot(picture.slot);
-        if quad.uv != [[u, v], [u, v + 16], [u + 16, v + 16], [u + 16, v]] {
-            return None;
-        }
+        let straight = [[u, v], [u, v + 16], [u + 16, v + 16], [u + 16, v]];
+        let turn = (0..4).find(|t| (0..4).all(|i| quad.uv[i] == straight[(i + t) % 4]))?;
         let covered = faces.len() > 1 && self.model.quads[faces[1].1].paint == Paint::Grass;
         let paint = match self.assets.grass_side {
             Some(first) if covered => Paint::Baked(first as u16),
@@ -766,6 +767,7 @@ impl<'a> Builder<'a> {
         Some(Side {
             spot: [u, v],
             paint,
+            turn: turn as u8,
         })
     }
 
@@ -788,6 +790,7 @@ impl<'a> Builder<'a> {
         let side = Side {
             spot: self.sheet.spot(picture.slot),
             paint: Paint::Fixed([255; 3]),
+            turn: 0,
         };
         match model::shape(self.state) {
             model::Shape::Boxes(boxes) => {

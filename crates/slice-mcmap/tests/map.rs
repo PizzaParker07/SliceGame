@@ -1309,6 +1309,18 @@ fn original_textures_and_models() {
     assert_eq!(colour(&piece, &atlas, 1, side(2)), ring);
     assert_eq!(colour(&piece, &atlas, 3, top(3)), ring);
     assert_eq!(colour(&piece, &atlas, 1, side(3)), bark);
+    // Yatık kütük de küp sayılır: yan yana gelince birleşir.
+    let mut four = flat(-3..5, -3..5);
+    (4..8).for_each(|x| four.set(x, 64, 4, "oak_log[axis=x]"));
+    let other = Folder::new();
+    four.write(&other.region("overworld"), Format::New);
+    let logs = other.open();
+    logs.set_atlas(atlas.clone());
+    let logs = logs.solid(World::Overworld, 0, 0).unwrap();
+    let lying: Vec<_> = quads(&logs.solid)
+        .filter(|q| q.iter().all(|v| v.at[1] == 65 * 16))
+        .collect();
+    assert_eq!(lying.len(), 1);
     // Dosyası olmayan her şey kendi rengimizde.
     for i in 4..9 {
         let ours = colour(&plain, &own, 3, top(i));
@@ -1753,4 +1765,42 @@ fn no_look_goes_through_the_ground() {
         }
     }
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn low_and_hanging_blocks_merge() {
+    let mut w = flat(-3..5, -3..5);
+    // Her yer kar: yalnızca üst yüzler, 4×4 bloklar hâlinde.
+    for (x, z) in (-48..80).flat_map(|x| (-48..80).map(move |z| (x, z))) {
+        w.set(x, 64, z, "snow[layers=2]");
+    }
+    let snow = solid(&w, World::Overworld, 0, 0).unwrap();
+    assert_eq!(faces(&snow.solid), [0.0, 0.0, 0.0, 1024.0, 0.0, 0.0, 0.0]);
+    assert_eq!(quads(&snow.solid).count(), 64);
+    assert!(snow.solid.iter().all(|v| v.at[1] == 64 * 16 + 4));
+
+    // Alçak yama: üstü, dört yanı; yanların dokusu da kısa.
+    let mut w = flat(-3..5, -3..5);
+    for (x, z) in (8..12).flat_map(|x| (8..12).map(move |z| (x, z))) {
+        w.set(x, 64, z, "stone_slab[type=bottom]");
+    }
+    let slab = solid(&w, World::Overworld, 0, 0).unwrap();
+    let sides = quads(&slab.solid).filter(|q| q[0].face & 7 != 3);
+    let sides: Vec<_> = sides.collect();
+    assert_eq!(sides.iter().map(|q| area(q)).sum::<f32>(), 4.0 * 4.0 * 0.5);
+    for quad in &sides {
+        let tall = quad.iter().map(|v| v.uv[1]).max().unwrap()
+            - quad.iter().map(|v| v.uv[1]).min().unwrap();
+        assert_eq!(tall, 8);
+    }
+
+    // Duvardan sarkan on blokluk sarmaşık: dörderli katlar, tek yüz.
+    let mut w = flat(-3..5, -3..5);
+    w.column(10, 9, 64, 74, "stone");
+    let vine = "vine[east=false,north=true,south=false,up=false,west=false]";
+    w.column(10, 10, 64, 74, vine);
+    let piece = solid(&w, World::Overworld, 0, 0).unwrap();
+    let hanging: Vec<_> = quads(&piece.solid).filter(|q| q[0].face & 7 == 6).collect();
+    assert_eq!(hanging.len(), 3);
+    assert_eq!(hanging.iter().map(|q| area(q)).sum::<f32>(), 10.0);
 }

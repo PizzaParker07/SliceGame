@@ -64,6 +64,8 @@ pub type Spot = [u16; 2];
 pub struct Side {
     pub spot: Spot,
     pub paint: Paint,
+    /// Dokunun çeyrek dönüş sayısı (yatık kütük).
+    pub turn: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +91,10 @@ pub enum Fluid {
 pub struct Model {
     /// Tam küpse altı yüzü; birleştirilerek örülür.
     pub cube: Option<[Side; 6]>,
+    /// `cube` bu kadar alçaktır (1/16 blok): kar, halı, patika, alt basamak.
+    pub drop: i16,
+    /// Dörtgenlerin hepsi tam boy dikey levha: üst üste aynı bloklar tek dörtgende birleşir.
+    pub stack: bool,
     pub quads: Vec<Quad>,
     /// Komşunun yüzünü bütünüyle kapatan yanlar.
     pub covers: [bool; 6],
@@ -112,6 +118,8 @@ impl Model {
     pub fn empty() -> Self {
         Self {
             cube: None,
+            drop: 0,
+            stack: false,
             quads: Vec::new(),
             covers: [false; 6],
             airy: false,
@@ -132,10 +140,98 @@ impl Model {
         }
     }
 
+    /// Görünüşü bozmadan dörtgen sayısını düşürür.
+    pub fn tidy(&mut self) {
+        self.drop_backs();
+        // Taç yaprağı sapı gibi iğne kadar parçalar: yalnızca çok parçalı modellerde atılır.
+        if self.quads.len() > 12 && self.cube.is_none() {
+            self.quads.retain(|quad| size(quad) >= 10.0);
+        }
+        self.find_low_box();
+        self.stack = !self.quads.is_empty() && self.quads.iter().all(full_height);
+    }
+
+    /// Aynı yerdeki ön ve arka yüzden birini atar. Yatayda üstteki kalır; dikeyde kalan yüz çapraz
+    /// bitki gibi işaretlenir, çizen taraf onu iki yandan da gösterir.
+    fn drop_backs(&mut self) {
+        let mut kept: Vec<Quad> = Vec::with_capacity(self.quads.len());
+        for quad in self.quads.drain(..) {
+            let same = |old: &&mut Quad| {
+                old.at.iter().all(|p| quad.at.contains(p))
+                    && quad.at.iter().all(|p| old.at.contains(p))
+            };
+            match kept.iter_mut().find(same) {
+                None => kept.push(quad),
+                Some(old) if quad.dir as usize == UP => *old = quad,
+                Some(old) if old.dir as usize == UP || old.dir == quad.dir => {}
+                Some(old) => old.dir = CROSS,
+            }
+        }
+        self.quads = kept;
+    }
+
+    /// Tabanı tam, boyu kısa tek kutuyu `cube` + `drop` yapar.
+    fn find_low_box(&mut self) {
+        if self.cube.is_some() || self.quads.len() != 6 || !self.covers[DOWN] {
+            return;
+        }
+        let height = self.quads.iter().flat_map(|q| q.at).map(|p| p[1]).max();
+        let Some(height @ 1..16) = height else {
+            return;
+        };
+        let bounds = [0, 0, 0, UNIT, height, UNIT];
+        let short = (UNIT - height) as u16;
+        let sides: [Option<Side>; 6] = std::array::from_fn(|dir| {
+            let quad = self.quads.iter().find(|q| q.dir as usize == dir)?;
+            let top = if matches!(dir, UP | DOWN) { 0 } else { short };
+            let [u, v] = [quad.uv[0][0], quad.uv[0][1].checked_sub(top)?];
+            let straight = [
+                [u, v + top],
+                [u, v + 16],
+                [u + 16, v + 16],
+                [u + 16, v + top],
+            ];
+            let whole = quad.at == corners(bounds, dir) && quad.uv == straight;
+            // Doku yuvasının başından başlamalı ki yinelenebilsin.
+            (whole && u % 64 == 0 && v % 64 == 0).then_some(Side {
+                spot: [u, v],
+                paint: quad.paint,
+                turn: 0,
+            })
+        });
+        if sides.iter().all(Option::is_some) {
+            self.cube = Some(sides.map(|side| side.expect("az önce bakıldı")));
+            self.drop = UNIT - height;
+            self.quads.clear();
+        }
+    }
+
     /// Işığı ve bakışı kesen tam blok mu?
     pub fn blocks_view(&self) -> bool {
         self.covers == [true; 6] && !self.airy
     }
+}
+
+/// Dörtgenin alanı, 1/16 blok kare.
+fn size(quad: &Quad) -> f32 {
+    let far = |a: usize, b: usize| {
+        let step = |k: usize| (quad.at[a][k] - quad.at[b][k]) as f32;
+        (step(0).powi(2) + step(1).powi(2) + step(2).powi(2)).sqrt()
+    };
+    far(0, 1) * far(1, 2)
+}
+
+/// Bloğun altından üstüne uzanan, dokusu düz duran dikey levha mı?
+fn full_height(quad: &Quad) -> bool {
+    let top = quad.uv.iter().map(|uv| uv[1]).min().unwrap_or(0);
+    top.is_multiple_of(64)
+        && quad.cull.is_none()
+        && !matches!(quad.dir as usize, UP | DOWN)
+        && quad
+            .at
+            .iter()
+            .zip(&quad.uv)
+            .all(|(p, uv)| (p[1] == UNIT && uv[1] == top) || (p[1] == 0 && uv[1] == top + 16))
 }
 
 /// `[x0, y0, z0, x1, y1, z1]`, 1/16 blok.
@@ -550,6 +646,7 @@ mod tests {
         let side = Side {
             spot: [0, 0],
             paint: Paint::Grass,
+            turn: 0,
         };
         let mut model = Model::empty();
         for bounds in boxes("stone_slab", &[("type", "bottom")]) {
@@ -557,6 +654,37 @@ mod tests {
         }
         assert_eq!(model.covers, [false, false, true, false, false, false]);
         assert_eq!(model.quads.iter().filter(|q| q.cull.is_none()).count(), 1);
+    }
+
+    #[test]
+    fn tidying_keeps_what_is_seen() {
+        let side = Side {
+            spot: [64, 128],
+            paint: Paint::Grass,
+            turn: 0,
+        };
+        // Alt basamak: alçak küp.
+        let mut slab = Model::empty();
+        add_box(&mut slab, [0, 0, 0, 16, 8, 16], [side; 6]);
+        slab.tidy();
+        assert!(slab.cube.is_some() && slab.quads.is_empty());
+        assert_eq!(slab.drop, 8);
+        // Kenardan içeride duran kutu olduğu gibi kalır.
+        let mut chest = Model::empty();
+        add_box(&mut chest, [1, 0, 1, 15, 14, 15], [side; 6]);
+        chest.tidy();
+        assert_eq!((chest.cube, chest.quads.len()), (None, 6));
+        // Sarmaşık: iki yüz tek olur, üst üste birleşir.
+        let mut vine = Model::empty();
+        add_sheet(
+            &mut vine,
+            corners([0, 0, 1, 16, 16, 15], NORTH),
+            side,
+            NORTH as u8,
+        );
+        vine.tidy();
+        assert_eq!((vine.quads.len(), vine.quads[0].dir), (1, CROSS));
+        assert!(vine.stack && !chest.stack);
     }
 
     #[test]
