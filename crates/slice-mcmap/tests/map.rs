@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{BlockChange, Error, MAX_ZOOM, Map, World};
+use slice_mcmap::{BlockChange, Error, MAX_ZOOM, Map, Piece, World};
+use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
 
 /// Test bitince silinen klasör. İçinde `dunya` ve `onbellek`.
@@ -426,7 +427,9 @@ fn damage(format: Format) {
         file[random(8)] ^= (random(8) == 0) as u8 * 3;
         std::fs::write(&path, file).unwrap();
         let _ = std::fs::remove_dir_all(folder.cache());
-        folder.open().tile(World::Overworld, 0, 0, 0);
+        let map = folder.open();
+        map.tile(World::Overworld, 0, 0, 0);
+        map.solid(World::Overworld, 0, 0);
     }
 }
 
@@ -954,4 +957,176 @@ fn scene_limits_and_missing_ground() {
     let frames = vec![Vec::new(); slice_mcmap::MAX_FRAMES + 1];
     assert!(map.scenes(World::Overworld, area, 4, &frames).is_none());
     assert_eq!(map.scenes(World::Overworld, area, 4, &[]), Some(Vec::new()));
+}
+
+// ---- 3B parça ----
+
+fn solid(w: &Synth, world: World, x: i32, z: i32) -> Option<Piece> {
+    let folder = Folder::new();
+    let dimension = match world {
+        World::Nether => "the_nether",
+        _ => "overworld",
+    };
+    w.write(&folder.region(dimension), Format::New);
+    folder.open().solid(world, x, z)
+}
+
+fn quads(list: &[Vertex]) -> impl Iterator<Item = &[Vertex; 4]> {
+    list.as_chunks::<4>().0.iter()
+}
+
+/// Bir dörtgenin kapladığı alan, blok.
+fn area(quad: &[Vertex; 4]) -> f32 {
+    let side = |a: usize, b: usize| {
+        let far = |k: usize| (quad[a].at[k] - quad[b].at[k]) as f32 / 16.0;
+        (far(0).powi(2) + far(1).powi(2) + far(2).powi(2)).sqrt()
+    };
+    side(0, 1) * side(1, 2)
+}
+
+/// Yöne göre toplam yüz alanı.
+fn faces(list: &[Vertex]) -> [f32; 7] {
+    let mut sum = [0.0; 7];
+    for quad in quads(list) {
+        sum[(quad[0].face & 7) as usize] += area(quad);
+    }
+    sum
+}
+
+#[test]
+fn flat_ground_merges_and_hides_its_inside() {
+    let piece = solid(&flat(-3..5, -3..5), World::Overworld, 0, 0).unwrap();
+    // Komşular var: yalnızca üst yüz, 4×4 bloklar hâlinde.
+    assert_eq!(faces(&piece.solid), [0.0, 0.0, 0.0, 1024.0, 0.0, 0.0, 0.0]);
+    assert_eq!(quads(&piece.solid).count(), 64);
+    assert!(piece.clear.is_empty());
+    let v = &piece.solid[0];
+    assert_eq!((v.at, v.face, v.light), ([0, 64 * 16, 0], 3 | 3 << 3, 0xf0));
+    assert_eq!(Piece::read(&piece.write()), Some(piece));
+}
+
+#[test]
+fn edges_without_neighbours_are_closed() {
+    // Dünya yalnızca bu parça kadar: dört yan, dört blok yüksekliğinde.
+    let w = flat(-2..0, -2..0);
+    let piece = solid(&w, World::Overworld, -1, -1).unwrap();
+    let [west, east, _, up, north, south, _] = faces(&piece.solid);
+    assert_eq!(
+        [west, east, up, north, south],
+        [128.0, 128.0, 1024.0, 128.0, 128.0]
+    );
+    assert!(solid(&w, World::Overworld, 0, 0).is_none());
+    assert!(solid(&w, World::Overworld, i32::MIN, i32::MAX).is_none());
+
+    // Yarısı olan parça çizilir; olmayan yarı boştur.
+    let piece = solid(&flat(1..2, 0..2), World::Overworld, 0, 0).unwrap();
+    assert_eq!(faces(&piece.solid)[3], 512.0);
+    assert!(piece.solid.iter().all(|v| v.at[0] >= 16 * 16));
+}
+
+/// Dolu bir taş kütlesi; `dig` içine boşluk açar.
+fn rock(dig: impl Fn(&mut Synth)) -> Piece {
+    let mut w = Synth::new();
+    for z in -48..80 {
+        for x in -48..80 {
+            w.column(x, z, 0, 64, "stone");
+        }
+    }
+    dig(&mut w);
+    solid(&w, World::Overworld, 0, 0).unwrap()
+}
+
+#[test]
+fn only_reachable_caves_are_built() {
+    let plain = rock(|_| {});
+    let sealed = rock(|w| {
+        for (x, z) in (5..25).flat_map(|x| (5..25).map(move |z| (x, z))) {
+            w.column(x, z, 20, 30, "air");
+        }
+    });
+    assert_eq!(plain, sealed, "kapalı mağara görünmez");
+
+    // Ağzı komşu parçada olan tünel: içi ağızdan 15 blok boyunca örülür, sonrası örülmez.
+    let tunnel = rock(|w| {
+        w.column(-1, 8, 40, 64, "air");
+        (0..32).for_each(|x| w.column(x, 8, 40, 42, "air"));
+    });
+    let floor: Vec<f32> = quads(&tunnel.solid)
+        .filter(|q| q[0].at[1] == 40 * 16 && q[0].face & 7 == 3)
+        .map(area)
+        .collect();
+    let floor = floor.iter().sum::<f32>();
+    assert!((12.0..=16.0).contains(&floor), "{floor}");
+}
+
+#[test]
+fn corners_are_darker_next_to_walls() {
+    let mut w = flat(-3..5, -3..5);
+    w.column(10, 10, 64, 66, "stone");
+    let piece = solid(&w, World::Overworld, 0, 0).unwrap();
+    let ground = |x: i16, z: i16| {
+        let mut found = quads(&piece.solid).filter(|q| {
+            let xs = q.iter().map(|v| v.at[0]);
+            let zs = q.iter().map(|v| v.at[2]);
+            q[0].face & 7 == 3
+                && q[0].at[1] == 64 * 16
+                && (xs.clone().min().unwrap(), xs.max().unwrap()) == (x * 16, x * 16 + 16)
+                && (zs.clone().min().unwrap(), zs.max().unwrap()) == (z * 16, z * 16 + 16)
+        });
+        let quad = found.next().expect("duvarın dibindeki yüz birleşmez");
+        let mut ao = quad.map(|v| (v.at[0] / 16 - x, v.at[2] / 16 - z, v.face >> 3 & 3));
+        ao.sort();
+        ao.map(|(_, _, ao)| ao)
+    };
+    // Direğin batısındaki blok: doğu köşeleri gölgede.
+    assert_eq!(ground(9, 10), [3, 3, 2, 2]);
+    assert_eq!(ground(9, 9), [3, 3, 3, 2]);
+}
+
+#[test]
+fn shapes_water_and_plants() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(4, 64, 4, "stone_slab[type=bottom]");
+    w.set(8, 64, 8, "poppy");
+    for (x, z) in (12..20).flat_map(|x| (12..20).map(move |z| (x, z))) {
+        w.column(x, z, 61, 64, "water[level=0]");
+    }
+    let piece = solid(&w, World::Overworld, 0, 0).unwrap();
+    // Göl: 8×8 yüzey dört dörtgen, blok yüzeyinden iki pay alçak; dibi ve kıyıları katı listede.
+    let water: Vec<_> = quads(&piece.clear).collect();
+    assert_eq!(water.len(), 4);
+    assert!(water.iter().all(|q| q[0].at[1] == 64 * 16 - 2));
+    // Göl dibi de yukarı bakar; basamak altındaki çimi örter, kendi üstünü ekler.
+    assert_eq!(faces(&piece.solid)[3], 1024.0);
+    let tall = piece.solid.iter().filter(|v| v.at[1] > 64 * 16);
+    let (cross, slab): (Vec<&Vertex>, Vec<&Vertex>) = tall.partition(|v| v.face & 7 == 6);
+    assert_eq!(cross.len(), 8, "iki levha, ikişer yüz, üstte ikişer köşe");
+    assert!(slab.iter().all(|v| v.at[1] == 64 * 16 + 8));
+}
+
+#[test]
+fn nether_pieces_have_no_roof() {
+    let mut w = Synth::new();
+    for z in -48..80 {
+        for x in -48..80 {
+            w.column(x, z, 0, 40, "netherrack");
+            w.column(x, z, 90, 128, "netherrack");
+        }
+    }
+    let piece = solid(&w, World::Nether, 0, 0).unwrap();
+    assert_eq!(faces(&piece.solid), [0.0, 0.0, 0.0, 1024.0, 0.0, 0.0, 0.0]);
+    assert!(piece.solid.iter().all(|v| v.at[1] == 40 * 16));
+}
+
+#[test]
+fn old_chunks_build_the_same_piece() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(3, 64, 3, "oak_stairs[facing=east,half=bottom]");
+    w.biome(20, 20, "swamp");
+    let pieces = [Format::New, Format::Old, Format::Level, Format::Spanning].map(|format| {
+        let folder = Folder::new();
+        w.write(&folder.region("overworld"), format);
+        folder.open().solid(World::Overworld, 0, 0).unwrap()
+    });
+    assert!(pieces.iter().all(|piece| *piece == pieces[0]));
 }
