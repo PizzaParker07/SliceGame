@@ -120,6 +120,37 @@ def stop_service(pid: int) -> None:
     wait_for("servisin kapanması", lambda: not alive(pid), 20)
 
 
+def type_on_mac(window: subprocess.Popen, target: Path) -> None:
+    """Ad alanına tıklar; harf, ölü tuş (ˆ + a = â), silme ve Cmd+V dener, Cmd+Q ile kapatır.
+    Yazılan, görüntüde okunur: "abâ-pano". Tıklama yeri 1024x768 ekrana göredir."""
+    subprocess.run(["pbcopy"], input=b"-pano\n", check=True)
+    script = """
+        tell application "System Events"
+            set frontmost of (first process whose unix id is %d) to true
+            delay 1
+            click at {735, 317}
+            delay 1
+            keystroke "abc"
+            key code 51
+            key code 34 using option down
+            keystroke "a"
+            delay 0.5
+            keystroke "v" using command down
+            delay 1
+        end tell
+    """ % window.pid
+    done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        print("yazı girişi DENENEMEDİ:", done.stderr.strip())
+        window.terminate()
+        return
+    shoot(target)
+    quit_key = 'tell application "System Events" to keystroke "q" using command down'
+    subprocess.run(["osascript", "-e", quit_key], check=True, timeout=60)
+    wait_for("Cmd+Q ile kapanma", lambda: window.poll() is not None, 15)
+    print("Cmd+Q çalışıyor, çıkış kodu", window.returncode)
+
+
 def main() -> None:
     app, picture = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     picture.parent.mkdir(parents=True, exist_ok=True)
@@ -148,7 +179,10 @@ def main() -> None:
         assert window.poll() is None, f"pencere kapandı: {window.returncode}"
         print("pencere yaşıyor")
         shoot(picture)
-        window.terminate()
+        if sys.platform == "darwin":
+            type_on_mac(window, picture.with_name(picture.stem + "-yazi.png"))
+        else:
+            window.terminate()
         window.wait(20)
 
         # Örnek gezinti haritayı ve bütün çizim türlerini kullanır.
