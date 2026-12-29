@@ -49,7 +49,8 @@ fn scenes() -> Vec<Scene> {
             world: World::Nether,
             hour: 0.5,
             pose: pose(0.0, 40.0, 0.0, 0.6, 0.12, 60.0),
-            ceiling: None,
+            // Tavan kapalı: kamera yer altında sayılıp yukarı alınmasın.
+            ceiling: Some(127.0),
         },
         Scene {
             name: "nether-kesit",

@@ -32,7 +32,7 @@ const SIDE: f64 = slice_proto::solid::SIDE as f64;
 /// Karanlık (mağara) yüzler bu uzaklıktan sonra çizilmez.
 const DARK_REACH: f64 = 160.0;
 /// Yeni parçanın sisten çıkma süresi, saniye.
-const APPEAR: f32 = 0.45;
+const APPEAR: f32 = 0.8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1164,8 +1164,9 @@ impl Renderer {
             .iter()
             .map(|(place, mesh)| {
                 let left = (1.0 - mesh.age).powi(3);
-                let at = (corner_of(*place) - anchor).as_vec3() - Vec3::Y * left * 14.0;
-                at.extend(1.0 - (1.0 - mesh.age).powi(2))
+                let shown = mesh.age * mesh.age * (3.0 - 2.0 * mesh.age);
+                let at = (corner_of(*place) - anchor).as_vec3() - Vec3::Y * left * 12.0;
+                at.extend(shown)
             })
             .collect();
         let bytes: &[u8] = cast_slice(&rows);

@@ -64,6 +64,23 @@ fn film(c: vec3<f32>) -> vec3<f32> {
     return clamp(back * (a / b), vec3(0.0), vec3(1.0));
 }
 
+// Khronos'un "PBR Neutral" eğrisi: olağan ışıkta dokunun kendi rengini verir, yalnızca
+// parlak yerleri sıkıştırıp beyaza açar.
+fn neutral(c_in: vec3<f32>) -> vec3<f32> {
+    let low = min(c_in.r, min(c_in.g, c_in.b));
+    let toe = select(0.04, low - 6.25 * low * low, low < 0.08);
+    let c = c_in - toe;
+    let peak = max(c.r, max(c.g, c.b));
+    let start = 0.76;
+    if peak < start {
+        return c;
+    }
+    let d = 1.0 - start;
+    let squeezed = 1.0 - d * d / (peak + d - start);
+    let pale = 1.0 - 1.0 / (0.15 * (peak - squeezed) + 1.0);
+    return mix(c * squeezed / peak, vec3(squeezed), pale);
+}
+
 fn encode(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(max(c, vec3(1.0e-5)), vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
 }
@@ -78,8 +95,10 @@ fn fs_tone(v: FullOut) -> @location(0) vec4<f32> {
     let l = luma(color);
     let dim = g.ambient.w * (1.0 - smoothstep(0.04, 0.40, l)) * 0.72;
     color = mix(color, l * vec3(0.62, 0.90, 1.75), dim);
-    color = film(color * 0.95);
-    color = max(mix(vec3(luma(color)), color, 1.04), vec3(0.0));
+    // Lav ve güneş gibi gerçekten parlak yerlerde film eğrisi: turuncu pembeye değil sarıya açılır.
+    let bright = max(color.r, max(color.g, color.b)) * 0.45;
+    color = mix(neutral(color * 0.45), film(color * 0.85), mix(0.15, 0.9, smoothstep(0.9, 2.6, bright)));
+    color = max(mix(vec3(luma(color)), color, 0.97), vec3(0.0));
     let grain = (hash2(v.clip.xy) - 0.5) / 255.0;
     let out = encode(color) + grain;
     // Saydamlık kanalı kenar yumuşatma için parlaklığı taşır.

@@ -24,6 +24,7 @@
 mod atlas;
 mod camera;
 mod detail;
+mod guard;
 mod render;
 mod scene;
 mod shadow;
