@@ -230,7 +230,8 @@ impl Live {
     /// Boyutun bakılacak yeri: ilk oyuncu, yoksa dünyanın başlangıcı.
     pub fn focus(&self, dim: usize) -> Option<Spot> {
         let [x0, z0, x1, z1] = self.area(dim)?;
-        let start = || (0f32.clamp(x0, x1), 0f32.clamp(z0, z1));
+        let [x, z] = self.maps[dim]?.spawn.unwrap_or_default().map(|v| v as f32);
+        let start = || (x.clamp(x0, x1), z.clamp(z0, z1));
         Some(self.focus[dim].unwrap_or_else(start))
     }
 
@@ -405,8 +406,11 @@ impl Shell {
                 }
             }
             News::Atlas(server, atlas) => {
-                if let (Some(deep), Some(atlas)) = (&mut live.deep, atlas) {
-                    deep.atlas(&server, atlas);
+                if let Some(deep) = &mut live.deep {
+                    match atlas {
+                        Some(atlas) => deep.atlas(&server, atlas),
+                        None => deep.retry = self.turn + 60,
+                    }
                 }
             }
             News::Item(name, picture) => {
@@ -582,8 +586,12 @@ impl Shell {
             Event::Textures { server, textures } if mine(&server) => {
                 let ready = textures == Textures::Ready;
                 live.textures = Some(textures);
-                if ready && live.deep.is_some() {
-                    live.link.atlas(server);
+                if ready {
+                    if let Some(deep) = &mut live.deep {
+                        deep.new_textures();
+                        live.link.atlas(server);
+                    }
+                    (0..3).for_each(|dim| live.ask_map(dim));
                 }
             }
             Event::Allowed { server, names } if mine(&server) => live.allowed = names,
@@ -780,6 +788,7 @@ impl Shell {
 
     pub fn create_server(&mut self) {
         let name = self.take_text(Field::Name);
+        let seed = self.take_text(Field::Seed).trim().to_owned();
         let Some(live) = &mut self.live else { return };
         if live.creating {
             return;
@@ -799,7 +808,7 @@ impl Shell {
             slots: live.draft.0,
             memory_mb: live.draft.1,
             invite_only: live.draft_door,
-            seed: None,
+            seed: Some(seed).filter(|s| !s.is_empty()),
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }

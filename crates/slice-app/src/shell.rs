@@ -79,6 +79,8 @@ pub enum Field {
     Plugin,
     /// İzin listesine eklenecek ad.
     Guest,
+    /// Yeni dünyanın tohumu.
+    Seed,
 }
 
 /// Fareyle sürüklenen şey.
@@ -180,8 +182,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    texts: [String; 7],
-    focus: [FocusHandle; 7],
+    texts: [String; 8],
+    focus: [FocusHandle; 8],
     pub clock: u32,
     pub searching: bool,
 }
@@ -531,8 +533,8 @@ impl Shell {
                     Field::Say if text.trim().is_empty() => {}
                     Field::Say if self.live.is_some() => self.run(&format!("say {text}")),
                     Field::Say => self.speak(None, text),
-                    Field::Name => {
-                        self.texts[Field::Name as usize] = text;
+                    Field::Name | Field::Seed => {
+                        self.texts[field as usize] = text;
                         self.create_server();
                     }
                     Field::Guest => {

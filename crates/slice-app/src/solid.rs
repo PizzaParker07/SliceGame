@@ -49,6 +49,12 @@ pub struct Deep {
     held: HashSet<String>,
     drag: Option<(gpui::Point<gpui::Pixels>, bool)>,
     size: Size,
+    /// İniş: yakın parçalar gelene kadar altta 2B harita durur. Bakılacak yer, ölçek ve son an.
+    landing: Option<([f64; 3], f64, u32)>,
+    /// Yeni dokular yolda; eski atlasa göre örülmüş parça istenmez.
+    waiting: bool,
+    /// Atlas alınamadıysa yeniden isteneceği tur.
+    pub retry: u32,
 }
 
 fn sky(world: World) -> Sky {
@@ -97,7 +103,10 @@ impl Deep {
         if (server, world) != (&self.server, self.world) {
             return;
         }
-        self.road.remove(&at);
+        // Dokular değişmeden önce istenmiş parça artık yanlıştır.
+        if !self.road.remove(&at) {
+            return;
+        }
         match got {
             // Dünyada olmayan yer boş sayılır; üretilince karo haberiyle yeniden istenir.
             Ok(piece) => self.viewer.put(at.0, at.1, piece.unwrap_or_default()),
@@ -109,6 +118,7 @@ impl Deep {
 
     pub fn atlas(&mut self, server: &ServerId, atlas: image::RgbaImage) {
         if *server == self.server {
+            self.waiting = false;
             // Eski parçalar eski atlasa göre örülmüştü.
             self.viewer.clear();
             self.road.clear();
@@ -116,11 +126,19 @@ impl Deep {
         }
     }
 
+    pub fn new_textures(&mut self) {
+        self.waiting = true;
+        self.road.clear();
+    }
+
     pub fn forget_asks(&mut self) {
         self.road.clear();
     }
 
     fn ask(&mut self, link: &Link, turn: u32) {
+        if self.waiting {
+            return;
+        }
         self.failed.retain(|_, until| *until > turn);
         let mut next: Vec<_> = std::mem::take(&mut self.stale);
         next.sort_unstable();
@@ -173,7 +191,8 @@ impl Shell {
             f64::from(ground),
             f64::from(view.center.1),
         ];
-        viewer.land(center, f64::from(1.0 / view.scale));
+        let per_pixel = f64::from(1.0 / view.scale);
+        viewer.land(center, per_pixel);
         live.link.atlas(server.clone());
         live.deep = Some(Deep {
             viewer,
@@ -189,6 +208,9 @@ impl Shell {
             held: HashSet::new(),
             drag: None,
             size,
+            landing: Some((center, per_pixel, self.turn + 120)),
+            waiting: true,
+            retry: u32::MAX,
         });
         self.explorer = false;
         window.focus(&self.wings, cx);
@@ -257,14 +279,28 @@ impl Shell {
         if let Some(frame) = deep.viewer.frame() {
             done |= deep.leaving && !frame.gliding;
             let new = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(frame.image)]));
-            let old = deep.picture.replace(new);
-            live.tiles.discard(old);
+            if let Some((center, per_pixel, late)) = deep.landing {
+                let near = deep.viewer.wanted().len() < 40 && deep.road.len() < ROAD;
+                if near || turn > late {
+                    // Artık gösterecek dünya var: iniş baştan, haritayla örtüşerek başlar.
+                    deep.viewer.land(center, per_pixel);
+                    deep.landing = None;
+                }
+                live.tiles.discard(Some(new));
+            } else {
+                let old = deep.picture.replace(new);
+                live.tiles.discard(old);
+            }
         }
         if done {
             self.close_deep();
             return true;
         }
         if online && let Some(deep) = &mut live.deep {
+            if turn > deep.retry {
+                deep.retry = u32::MAX;
+                live.link.atlas(deep.server.clone());
+            }
             deep.ask(&live.link, turn);
         }
         true
@@ -358,6 +394,7 @@ impl Shell {
             .children(self.numbers())
             .child(self.deep_tools(cx))
             .children(self.texture_card(cx))
+            .children(self.state_card(cx))
             .child(
                 div()
                     .absolute()

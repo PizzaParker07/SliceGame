@@ -14,7 +14,7 @@ use crate::{
     motion::{TIGHT, filled, rise},
     shell::{Field, Grab, Page, Shell},
     sound::Taps,
-    ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, white},
+    ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, tip, white},
 };
 
 const EULA: &str = "https://www.minecraft.net/eula";
@@ -155,14 +155,22 @@ impl Shell {
                 .bg(c(color).opacity(if on { 1.0 } else { 0.35 }))
                 .child(bold(15.5, name))
         });
+        let blank = || {
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(54.))
+                .px(px(18.))
+                .rounded(px(17.))
+                .bg(white(0.13))
+                .text_size(px(17.))
+        };
         let name = div()
-            .relative()
-            .h(px(54.))
-            .px(px(20.))
-            .rounded(px(17.))
-            .bg(white(0.13))
-            .text_size(px(18.))
-            .child(self.input(Field::Name, "Sunucunun adı", window, cx));
+            .flex()
+            .gap(px(9.))
+            .child(blank().child(self.input(Field::Name, "Sunucunun adı", window, cx)))
+            .child(blank().child(self.input(Field::Seed, "Tohum, istersen", window, cx)));
         let pick = self.version_picker(
             versions,
             picked,
@@ -370,6 +378,28 @@ impl Shell {
     /// Sunucu açık değilken haritanın ortasında ne yapılacağını söyler.
     pub fn state_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let server = self.live.as_ref()?.server()?;
+        // Haritası olan kapalı sunucu gezilebilir: kart yerine altta ince bir şerit durur.
+        if self.charted() && matches!(server.state, State::Stopped) {
+            let open = self.act(
+                go("start", "Sunucuyu aç", c(LIME)).h(px(46.)).text_size(px(16.)),
+                |server| Ask::Start { server },
+                cx,
+            );
+            let strip = self
+                .glass(24.)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(20.))
+                .pl(px(24.))
+                .pr(px(9.))
+                .py(px(9.))
+                .child(bold(16., format!("{} kapalı", server.name)).relative())
+                .child(open);
+            let place = div().absolute().left_0().right_0().bottom(px(146.));
+            let place = place.flex().justify_center();
+            return Some(place.child(rise(strip, "closed", 0)).into_any_element());
+        }
         let accent = c(LIME);
         let card = self
             .glass(32.)
@@ -609,6 +639,30 @@ impl Shell {
                     .child(title(25., state_word(&server.state)))
                     .child(soft(16., format!("Port {}", server.port))),
             )
+            .children(server.seed.clone().map(|seed| {
+                let copy = seed.clone();
+                div()
+                    .id("seed")
+                    .relative()
+                    .flex()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(11.))
+                    .rounded(px(15.))
+                    .bg(white(0.1))
+                    .cursor_pointer()
+                    .taps()
+                    .hover(|s| s.bg(white(0.18)))
+                    .tooltip(tip("Kopyala"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                        this.tell("Tohum kopyalandı");
+                        cx.notify();
+                    }))
+                    .child(bold(15., "Tohum"))
+                    .child(soft(15., seed).truncate())
+            }))
             .when(running, |d| {
                 d.child(self.act(
                     calm("restart", "Yeniden başlat"),

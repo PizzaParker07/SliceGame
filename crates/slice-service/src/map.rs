@@ -16,7 +16,7 @@ use slice_mcmap::{Atlas, BlockChange, MAX_CHANGES, MAX_ZOOM, Map};
 use slice_proto::{Event, MapInfo, Position, ServerId, Tile, World};
 use tokio::sync::broadcast;
 
-use crate::{PieceRequest, Result, TileRequest, TileSource, harm};
+use crate::{PieceRequest, Result, TileRequest, TileSource, harm, level};
 
 const CACHE: &str = "slice-harita";
 const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
@@ -219,6 +219,9 @@ impl Maps {
         MapInfo {
             max_zoom: MAX_ZOOM,
             area: area.flatten(),
+            spawn: (world == World::Overworld)
+                .then(|| level::spawn(&world_folder(folder)?))
+                .flatten(),
         }
     }
 
