@@ -6,6 +6,7 @@ pub mod api;
 pub mod backup;
 pub mod console;
 mod explore;
+mod faces;
 pub mod files;
 pub mod harm;
 mod harmwork;

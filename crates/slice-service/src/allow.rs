@@ -33,6 +33,11 @@ pub fn property(folder: &Path, key: &str) -> Option<String> {
     values.next_back().map(|(_, v)| v.trim().to_owned())
 }
 
+/// Oyuncular Mojang hesabıyla mı giriyor? Yazmıyorsa oyunun varsayılanı: evet.
+pub fn online_mode(folder: &Path) -> bool {
+    !property(folder, "online-mode").is_some_and(|v| v.eq_ignore_ascii_case("false"))
+}
+
 /// Yalnızca izin verilenler mi girebilir? Dosyada yazmıyorsa oyunun varsayılanı geçerlidir.
 pub fn invite_only(folder: &Path, version: Option<&str>) -> bool {
     match property(folder, KEY) {
@@ -297,7 +302,7 @@ impl Service {
         let folder = instance.folder();
         let player = if !on {
             None
-        } else if property(folder, "online-mode").is_some_and(|v| v.eq_ignore_ascii_case("false")) {
+        } else if !online_mode(folder) {
             Some((offline_uuid(&name), name.clone()))
         } else {
             let found = self.web().profile(&name).await?;
