@@ -229,7 +229,9 @@ impl Shell {
         }
         deep.leaving = true;
         let hit = deep.viewer.pick([area.0 * 0.5, area.1 * 0.5]);
-        let scale = 3.2;
+        // Haritaya, 3B'de görülen kadar yer sığsın.
+        let far = deep.viewer.pose().map_or(150.0, |p| p.distance as f32);
+        let scale = (900.0 / far.max(1.0)).clamp(1.2, 9.0);
         if let Some(hit) = hit {
             let [x, y, z] = hit.block.map(f64::from);
             self.views[dim].center = (x as f32, z as f32);
@@ -280,8 +282,7 @@ impl Shell {
             done |= deep.leaving && !frame.gliding;
             let new = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(frame.image)]));
             if let Some((center, per_pixel, late)) = deep.landing {
-                let near = deep.viewer.wanted().len() < 40 && deep.road.len() < ROAD;
-                if near || turn > late {
+                if deep.viewer.loaded_near() > 0.9 || turn > late {
                     // Artık gösterecek dünya var: iniş baştan, haritayla örtüşerek başlar.
                     deep.viewer.land(center, per_pixel);
                     deep.landing = None;
@@ -389,6 +390,7 @@ impl Shell {
                 keys(this, &e.keystroke.key, false);
                 keys(this, "shift", e.keystroke.modifiers.shift);
             }))
+            .children(self.place_pins(cx))
             .children(self.markers(cx))
             .children(self.party(cx))
             .children(self.numbers())

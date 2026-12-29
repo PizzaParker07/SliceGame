@@ -8,7 +8,7 @@ use std::{
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Cause, Change, Event, Explore, Game, GameMode, GameSettings, GameVersion, Harm, Item,
-    Line, LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId,
+    Line, LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Server, ServerId,
     Software, State, Stats, Textures, Tile, ToClient, World,
 };
 
@@ -52,6 +52,7 @@ enum Wait {
     Versions(Software),
     Game,
     Textures,
+    Places(usize),
     Find(String, u32),
     Offer,
     Other,
@@ -95,6 +96,8 @@ pub struct Live {
     pub game_drag: Option<(usize, f32)>,
     pub explore: Option<Explore>,
     pub deep: Option<Deep>,
+    pub places: [Vec<Place>; 3],
+    pub show_places: bool,
     pub textures: Option<Textures>,
     /// Kullanıcı düz renklerle kalmak istedi.
     pub no_textures: bool,
@@ -174,6 +177,8 @@ impl Live {
             game_drag: None,
             explore: None,
             deep: None,
+            places: Default::default(),
+            show_places: true,
             textures: None,
             no_textures: false,
             newborn: None,
@@ -244,6 +249,19 @@ impl Live {
             x: part(at.0),
             z: part(at.1),
         })
+    }
+
+    /// Dünya büyüdükçe yeni yapılar da kayda geçer.
+    fn ask_places(&mut self, dim: usize) {
+        let asked = |w: &Wait| matches!(w, Wait::Places(d) if *d == dim);
+        if let Some(server) = self
+            .current
+            .clone()
+            .filter(|_| !self.waits.values().any(asked))
+        {
+            let world = WORLDS[dim];
+            self.ask(Ask::Places { server, world }, Wait::Places(dim));
+        }
     }
 
     fn ask_tiles(&mut self, dim: usize, tiles: Vec<Tile>) {
@@ -512,6 +530,7 @@ impl Shell {
                 live.game = Some(settings);
                 live.game_restart = restart;
             }
+            (Reply::Places { places }, Some(Wait::Places(dim))) => live.places[dim] = places,
             (Reply::Textures { textures }, Some(Wait::Textures)) => live.textures = Some(textures),
             (Reply::Allowed { names }, Some(Wait::Allowed)) => live.allowed = names,
             (Reply::Harms { recorder, harms }, Some(Wait::Harms)) => {
@@ -532,6 +551,7 @@ impl Shell {
                     return;
                 };
                 self.views[dim].room = room;
+                live.ask_places(dim);
                 if first {
                     self.views[dim] = opening(room, at);
                 }
@@ -716,6 +736,7 @@ impl Shell {
             live.upgrade = None;
             live.explore = None;
             live.textures = None;
+            live.places = Default::default();
             if let Some(deep) = live.deep.take() {
                 live.tiles.discard(deep.picture);
             }

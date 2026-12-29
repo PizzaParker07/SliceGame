@@ -49,6 +49,7 @@ impl Shell {
                 cx.notify();
             }))
             .child(self.trail())
+            .children(self.place_pins(cx))
             .children(self.markers(cx))
             .children(self.party(cx))
             .when(
@@ -407,6 +408,18 @@ impl Shell {
                         }))
                         .child(icon("cube", 22., ink())),
                 )
+            })
+            .when(self.live.is_some(), |d| {
+                d.child(press(
+                    "house-line",
+                    "Yapıları göster ya da gizle",
+                    |s| {
+                        if let Some(live) = &mut s.live {
+                            live.show_places ^= true;
+                        }
+                    },
+                    cx,
+                ))
             })
             .when(self.running(), |d| {
                 d.child(press(

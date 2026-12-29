@@ -14,6 +14,7 @@ mod map;
 mod map_page;
 mod motion;
 mod pages;
+mod places;
 mod plugins;
 mod setup;
 mod shell;
