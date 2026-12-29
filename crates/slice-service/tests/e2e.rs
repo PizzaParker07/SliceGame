@@ -93,40 +93,48 @@ async fn serve(router: Router) -> SocketAddr {
 /// Adında bu geçen indirme hiç bitmez.
 const STUCK: &str = "takilan-indirme";
 
+/// Tek renkli uydurma blok: dokusu, modeli ve durumu.
+fn vanilla_block(name: &str, color: [u8; 4]) -> [(String, Vec<u8>); 3] {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(16, 16, image::Rgba(color))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let faces = ["up", "down", "north", "south", "east", "west"];
+    let faces = faces.map(|face| format!(r##""{face}": {{"texture": "#a"}}"##));
+    let model = format!(
+        r#"{{"textures": {{"a": "minecraft:block/{name}"}}, "elements": [
+            {{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {{{}}}}}]}}"#,
+        faces.join(",")
+    );
+    let state = format!(r#"{{"variants": {{"": {{"model": "minecraft:block/{name}"}}}}}}"#);
+    let root = "assets/minecraft";
+    [
+        (
+            format!("{root}/textures/block/{name}.png"),
+            png.into_inner(),
+        ),
+        (format!("{root}/models/block/{name}.json"), model.into()),
+        (format!("{root}/blockstates/{name}.json"), state.into()),
+    ]
+}
+
 /// Kendi uydurduğumuz oyun dosyası; içinde Mojang'dan hiçbir şey yok.
 fn client_jar() -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
-    for name in [
-        "assets/minecraft/textures/block/stone.png",
+    // Mor taş: kendi renklerimizle karışmaz.
+    let stone = vanilla_block("stone", [200, 0, 200, 255]);
+    let png = stone[0].1.clone();
+    let others = [
         "assets/minecraft/textures/block/lava.png.mcmeta",
         "assets/minecraft/textures/colormap/grass.png",
-        "assets/minecraft/models/block/stone.json",
-        "assets/minecraft/blockstates/stone.json",
         "assets/minecraft/textures/item/apple.png",
         "assets/minecraft/textures/block/../../../../../kacak.png",
         "net/minecraft/Main.class",
-    ] {
+    ];
+    let others = others.map(|name| (name.to_owned(), png.clone()));
+    for (name, body) in stone.into_iter().chain(others) {
         zip.start_file(name, options).unwrap();
-        // Mor taş: kendi renklerimizle karışmaz.
-        let mut png = std::io::Cursor::new(Vec::new());
-        let purple = image::Rgba([200, 0, 200, 255]);
-        (image::RgbaImage::from_pixel(16, 16, purple))
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let body = match name.rsplit_once('/').unwrap().1 {
-            "stone.png" | "grass.png" | "apple.png" => png.into_inner(),
-            "stone.json" if name.contains("blockstates") => {
-                br#"{"variants": {"": {"model": "minecraft:block/stone"}}}"#.to_vec()
-            }
-            "stone.json" => br##"{"textures": {"a": "minecraft:block/stone"}, "elements": [
-                {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
-                    "up": {"texture": "#a"}, "down": {"texture": "#a"},
-                    "north": {"texture": "#a"}, "south": {"texture": "#a"},
-                    "east": {"texture": "#a"}, "west": {"texture": "#a"}}}]}"##
-                .to_vec(),
-            _ => name.as_bytes().to_vec(),
-        };
         zip.write_all(&body).unwrap();
     }
     zip.finish().unwrap().into_inner()
@@ -3056,6 +3064,13 @@ async fn a_new_world_gets_its_surroundings() {
     assert!(seen.windows(2).all(|w| w[0].done <= w[1].done));
     assert_eq!(forced(&folder), [""; 0]);
     assert!(!folder.join("slice-uretim.json").exists());
+    for (world, wanted) in [(World::Overworld, Some([-160, 48])), (World::Nether, None)] {
+        let server = id.clone();
+        let Ok(Reply::Map { map }) = c.ask(Ask::Map { server, world }).await else {
+            panic!()
+        };
+        assert_eq!(map.spawn, wanted);
+    }
     let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
     assert!(log.contains("execute in minecraft:overworld run forceload add "));
     let history = Ask::History {
@@ -3367,6 +3382,7 @@ async fn the_map_wears_the_textures() {
     for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
         land.column(x, z, -64, 63, "stone");
     }
+    land.set(20, 63, 20, "dis_tasi");
     let region = folder.join("world/dimensions/minecraft/overworld/region");
     land.write(&region, synth::Format::New);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -3381,6 +3397,7 @@ async fn the_map_wears_the_textures() {
     let paths = [
         "worlds/overworld/tiles/0/0/0.png",
         "worlds/overworld/solid/0/0.bin",
+        "worlds/overworld/far/0/0.bin",
         "atlas.png",
     ];
     let near = client.get(format!("{base}/worlds/overworld/close/0/0.png"));
@@ -3418,9 +3435,36 @@ async fn the_map_wears_the_textures() {
     let bare = format!("{base}/worlds/overworld/close/0/0.png");
     assert_eq!(client.get(bare).send().await.unwrap().status(), 401);
 
+    // Sonradan eklenen modun blokları da dokulanır.
+    let mut before = Vec::new();
+    for path in paths {
+        before.push(get(path).await);
+    }
+    let mut jar = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, body) in vanilla_block("dis_tasi", [0, 200, 200, 255]) {
+        jar.start_file(name, options).unwrap();
+        jar.write_all(&body).unwrap();
+    }
+    fs::create_dir(folder.join("mods")).unwrap();
+    let jar = jar.finish().unwrap().into_inner();
+    fs::write(folder.join("mods/tas.jar"), jar).unwrap();
+    c.events.clear();
+    let ask = Ask::Map {
+        server: id.clone(),
+        world: World::Overworld,
+    };
+    c.ask(ask).await.unwrap();
+    c.event(|e| matches!(e, Event::Tiles { .. }).then_some(()))
+        .await;
+    for (path, before) in paths.iter().zip(&before) {
+        assert_ne!(get(path).await, *before, "{path}");
+    }
+
     // Servis yeniden açılınca da dokulu.
     let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
     let again = Service::open(config(&w.home.0, sources)).unwrap();
+    again.maps().unpack_mods(&id, &folder);
     let png = slice_service::TileSource::atlas(&*again.maps(), &id, &folder).unwrap();
     assert_eq!(png, get("atlas.png").await);
 }

@@ -16,6 +16,7 @@ pub mod java;
 mod level;
 mod map;
 pub mod modrinth;
+mod modtex;
 pub mod plugins;
 mod plugwork;
 mod process;

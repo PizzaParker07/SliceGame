@@ -562,7 +562,11 @@ impl Service {
             .await
             .map_err(|_| "Harita okunamadı.")?;
         if info.area.is_some() {
-            tokio::task::spawn_blocking(move || drawer.prepare(&server, &place, world));
+            tokio::task::spawn_blocking(move || {
+                // Yeni mod dokusu çıktıysa karolar yenilenir, sonra uzak zoom'lar hazırlanır.
+                drawer.refresh(&server, &place);
+                drawer.prepare(&server, &place, world);
+            });
         }
         Ok(info)
     }

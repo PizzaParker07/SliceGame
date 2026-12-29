@@ -66,6 +66,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - Parçayı `slice-mcmap` örer (sentetik dünyada ortalama 23 ms, 240 KB). Aynı anda en çok üç parça örülür; karolarla sırası ayrıdır.
 - Örülenler bellekte tutulur: en çok 128 MB, arayüz kapanınca boşalır. `Map::stamp` değişince parça eskimiş sayılır.
 - Yer altındaki ya da çatı altındaki değişiklik kuşbakışı karoyu değiştirmez. Bu yüzden her yenilemede, istenmiş parçalardan eskiyenler yeniden örülüp eskisiyle karşılaştırılır; farklıysa zoom 0 karosu `Event::Tiles` ile duyurulur. Bir seferde en çok 16 parça, son istenenler önce.
+- `/v1/servers/{server}/worlds/{world}/far/{x}/{z}.bin`: ufuk için 128×128 blokluk kaba parça, biçimi aynı. `x` ve `z` zoom 0 karosununki; o karo değişince bu da eskir. Aynı sırayı ve belleği kullanır.
 - `/v1/servers/{server}/worlds/{world}/close/{x}/{z}.png`: 32×32 blokluk yakın karo, 512×512 PNG. Özgün dokular inmemişse 404. Zoom 0 karosu değişince içindeki 4×4 yakın karo da eskir.
 - `Ask::Places` ilk soruda bütün dünyayı okur, bağlantıdaki öteki istekleri bekletmez.
 
@@ -177,6 +178,15 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 - Çıkarılanlar: `assets/minecraft/` altında `textures/block`, `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
 - Yeri: `<veri klasörü>/dokular/<sürüm>/`. Aynı sürümdeki sunucular paylaşır, haber hepsine gider. Yarıda kesilen indirme servis açılırken silinir.
 - Dokular inince 2B karolar, 3B parçalar ve `atlas.png` onlarla çizilir. Önce bütün karolar `Event::Tiles` ile duyurulur, sonra `Textures::Ready` gelir. Eldeki 3B parçalar eski atlasa göredir; atlas ve parçalar birlikte yeniden istenmelidir. Sürüm değişince yeni sürümün dokuları yoksa düz renklere dönülür.
+
+### Mod dokuları
+
+`src/modtex.rs`. Fabric, Forge ve NeoForge sunucusunun `mods/` klasöründeki jar'lardan okunur; hiçbir şey inmez. Oyunun dokuları inmemişse kullanılmaz.
+
+- Yalnızca `assets/<ad alanı>/` altındaki `textures/block`, `blockstates` ve `models` (`models/item` dışında) çıkarılır. Yeri `dokular/mod-<jar'ın SHA-1'i>/`; bir jar bir kez açılır, aynı mod sunucular arasında paylaşılır.
+- Dosya başına 4 MB (aşan atlanır), jar başına çıkarılan 64 MB ve 20.000 dosya (aşan jar hiç kullanılmaz). `..`, büyük harf ve Windows'un aygıt adları alınmaz.
+- `Ask::Map` gelince ve harita tazelenirken jar'ların zamanına ve boyutuna bakılır; değiştiyse karolar yeniden duyurulur.
+- Jar içindeki jar'lara bakılmaz. Silinen modların klasörü kendiliğinden temizlenmez.
 
 ## Testler
 
