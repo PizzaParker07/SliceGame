@@ -14,7 +14,8 @@ Yeni sürüm, çalışan eski sürümün yerine `slice-service --replace` ile ge
 
 - Eskisine `POST /v1/retire` der (`Bearer`; 200 ya da açık sunucuların adlarıyla 409). Bu adres protokolden bağımsızdır, değiştirilmemelidir. Adresi bilmeyen ilk sürümlere kendi protokollerinde sunucular sorulur, sonra süreç kapatılır.
 - Açık, kurulan ya da yedeklenen sunucu varsa hiçbir şeye dokunulmaz. `--stop-servers` eklenirse önce hepsi düzgünce kapatılır. İlk sürümler süren yedeği söylemez; o yedek yarım kalır ve sonraki açılışta silinir.
-- Çıkış kodu: 3 açık sunucu var, 4 çalışan servis daha yeni, 1 başka hata (aynı protokoldeki servis de buraya girer).
+- Eski sayılan: protokolü küçük olan; protokol aynıysa `service.json`'daki `version`'ı küçük olan (x.y.z, sayı olarak). Bu yüzden her pakette kök `Cargo.toml` sürümü artmalıdır.
+- Çıkış kodu: 3 açık sunucu var, 4 çalışan servis daha yeni, 1 başka hata (aynı sürümün zaten çalışması da buraya girer).
 
 Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra çıkar. Aynı veri klasöründe ikinci bir servis açılmaz.
 

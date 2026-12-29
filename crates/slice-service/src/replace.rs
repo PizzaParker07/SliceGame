@@ -5,6 +5,7 @@
 //! Adresi bilmeyen ilk sürümlerle kendi protokollerinde konuşulur, sonra süreçleri kapatılır.
 
 use std::{
+    cmp::Ordering,
     fs::{self, File},
     path::Path,
     time::{Duration, Instant},
@@ -71,7 +72,23 @@ impl From<&str> for Refusal {
 struct About {
     port: u16,
     protocol: u32,
+    #[serde(default)]
+    version: String,
     pid: u32,
+}
+
+impl About {
+    /// Çalışan servisin bize göre yeri. Protokolü eski olan her durumda eskidir.
+    fn age(&self) -> Ordering {
+        let version = numbers(&self.version).cmp(&numbers(env!("CARGO_PKG_VERSION")));
+        self.protocol.cmp(&PROTOCOL).then(version)
+    }
+}
+
+/// "0.10.2" → [0, 10, 2]. Eksik ya da anlaşılmayan parça 0 sayılır.
+fn numbers(version: &str) -> [u64; 3] {
+    let mut parts = version.split('.').map(|part| part.parse().unwrap_or(0));
+    [(); 3].map(|()| parts.next().unwrap_or(0))
 }
 
 /// Veri klasörünün kilidi; bu durdukça başka servis açılmaz. Süreç ölünce kendiliğinden kalkar.
@@ -88,11 +105,10 @@ pub async fn lock(home: &Path, replace: Option<bool>) -> Result<File, Refusal> {
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok())
         .ok_or("Çalışan servisin bilgisi okunamadı.")?;
-    if about.protocol > PROTOCOL {
-        return Err(Refusal::Newer);
-    }
-    if about.protocol == PROTOCOL {
-        return Err(busy.into());
+    match about.age() {
+        Ordering::Greater => return Err(Refusal::Newer),
+        Ordering::Equal => return Err(busy.into()),
+        Ordering::Less => {}
     }
     let token = fs::read_to_string(home.join("token"))
         .map_err(|e| format!("Servis anahtarı okunamadı: {e}"))?;
@@ -224,5 +240,35 @@ impl Old {
         servers
             .and_then(|servers| servers.iter().map(read).collect())
             .ok_or_else(|| "Eski servisin sunucuları okunamadı.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert_eq!(numbers("0.10.2"), [0, 10, 2]);
+        assert!(numbers("0.10.0") > numbers("0.9.9"));
+        assert_eq!(numbers("1.2"), numbers("1.2.0"));
+        assert_eq!(numbers(""), [0; 3]);
+        let age = |protocol, version: &str| {
+            let version = version.to_owned();
+            let (port, pid) = (1, 1);
+            let about = About {
+                port,
+                protocol,
+                version,
+                pid,
+            };
+            about.age()
+        };
+        let ours = env!("CARGO_PKG_VERSION");
+        assert_eq!(age(PROTOCOL, ours), Ordering::Equal);
+        assert_eq!(age(PROTOCOL, "0.0.0"), Ordering::Less);
+        assert_eq!(age(PROTOCOL, "999.0.0"), Ordering::Greater);
+        assert_eq!(age(PROTOCOL - 1, "999.0.0"), Ordering::Less);
+        assert_eq!(age(PROTOCOL + 1, "0.0.1"), Ordering::Greater);
     }
 }

@@ -3502,10 +3502,10 @@ impl Program {
         panic!("servis açılmadı")
     }
 
-    /// Eski bir sürümmüş gibi.
-    fn age(&self, protocol: u32) {
+    /// Başka bir sürümmüş gibi.
+    fn age(&self, version: &str) {
         let mut about = self.about().unwrap();
-        about["protocol"] = protocol.into();
+        about["version"] = version.into();
         fs::write(&self.1, about.to_string()).unwrap();
     }
 
@@ -3536,13 +3536,13 @@ async fn a_new_service_takes_over_from_an_old_one() {
     assert_eq!(Program::open(&home.0, &[]).code().await, Some(1));
     let same = Program::open(&home.0, &["--replace"]).code().await;
     assert_eq!(same, Some(1), "aynı sürümün yerine geçilmez");
-    old.age(99);
+    old.age("999.0.0");
     let newer = Program::open(&home.0, &["--replace"]).code().await;
     assert_eq!(newer, Some(4));
     assert_eq!(Program::open(&home.0, &["--baska"]).code().await, Some(1));
     assert!(old.0.try_wait().unwrap().is_none(), "eskisine dokunulmadı");
 
-    old.age(3);
+    old.age("0.0.0");
     let mut new = Program::open(&home.0, &["--replace"]);
     assert_eq!(old.code().await, Some(0));
     let address = new.ready().await;
