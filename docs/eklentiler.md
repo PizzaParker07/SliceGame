@@ -1,0 +1,23 @@
+# Eklentiler: plan
+
+Yedekler birleşince başlanır. O zamana kadar `slice-proto` değişmez.
+
+## Kullanıcı ne yapar?
+
+1. **Kurulu olanları görür.** Uygulama simgesi gibi dizilir; kapalı olan soluktur (taslak: `taslaklar/A-minecraft/eklenti.jpg`).
+2. **Arar ve kurar.** Modrinth'te, sunucunun sürümüne uyanlar arasında. Boş aramada en çok indirilenler gelir.
+3. **Açar, kapatır, günceller, siler.** Değişiklik sunucu yeniden başlayınca geçerli olur; ekran bunu açıkça söyler ve tek düğmeyle yeniden başlatır.
+
+## Kurallar
+
+- Eklenti sunucuda her şeyi yapabilen koddur. Kurmadan önce adı, geliştiricisi, indirilme sayısı ve kaynağı gösterilir; kurulumu her zaman kullanıcı başlatır.
+- Yalnızca Modrinth'in kendi adreslerinden iner, SHA-512 özeti tutmazsa dosya silinir. Kararlı (`release`) sürüm seçilir; yoksa `beta` olduğu söylenir.
+- Zorunlu bağımlılıklar listelenir ve kullanıcı onaylarsa birlikte kurulur.
+- Kapatmak dosyayı silmez, adını `.jar.kapali` yapar. Silmek ayar klasörüne dokunmaz.
+- Kullanıcının elle koyduğu jar'lar da listelenir (`plugin.yml` ya da `paper-plugin.yml` okunur) ve izinsiz değiştirilmez.
+- Güncelleme ve silme, önce yedek alır.
+- Aramalar servisten yapılır. Modrinth'e sunucu, oyuncu ya da kullanıcı bilgisi gönderilmez.
+
+## Sonraki adım: Zararlar
+
+"Evi kim yıktı?" ekranı blok kaydı tutan bir eklentiye dayanır. Eklenti kurma çalışınca hazır bir kayıt eklentisine bağlanmak ile kendi küçük eklentimizi yazmak karşılaştırılır.
