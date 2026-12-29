@@ -100,6 +100,9 @@ struct Face {
     light: [u8; 4],
     /// Üst yüz bu kadar alçaktadır (su).
     drop: i16,
+    /// Yan yüz de `drop` kadar kısa: alçak blok. Dikeyde birleşmez.
+    low: bool,
+    turn: u8,
     clear: bool,
     mark: Mark,
 }
@@ -437,7 +440,7 @@ impl<'a> Grid<'a> {
         let flags = self.flag(at);
         let model = &self.models[self.cells[at] as usize];
         let (side, drop, clear, mark) = match &model.cube {
-            Some(sides) => (sides[dir], 0, model.clear, mark(model, dir as u8)),
+            Some(sides) => (sides[dir], model.drop, model.clear, mark(model, dir as u8)),
             None if flags & OTHER != 0 && dir == UP && self.flat_fluid(at, model.fluid) => {
                 let water = model.fluid == Fluid::Water;
                 (
@@ -449,10 +452,26 @@ impl<'a> Grid<'a> {
             }
             None => return None,
         };
-        let to = self.beyond(at, dir)?;
-        if self.hidden(model, to, dir) || !self.visible(to) {
-            return None;
-        }
+        let low = model.cube.is_some() && drop > 0;
+        let to = if low && dir == UP {
+            // Alçak bloğun üstü kendi hücresinin içindedir.
+            if !self.visible(at) {
+                return None;
+            }
+            let above = at + LAYER;
+            // Patika gibi neredeyse tam boy bloğa yanındaki çimen duvar olmasın.
+            if drop <= 2 && !self.opaque(above) {
+                above
+            } else {
+                at
+            }
+        } else {
+            let to = self.beyond(at, dir)?;
+            if self.hidden(model, to, dir) || !self.visible(to) {
+                return None;
+            }
+            to
+        };
         let (mut ao, mut light) = self.shade(to, dir);
         if model.airy {
             // Yaprak yüzü çok ve küçüktür: blok başına tek ton, komşusuyla birleşebilsin.
@@ -481,6 +500,8 @@ impl<'a> Grid<'a> {
             ao,
             light: lit(model, light),
             drop,
+            low,
+            turn: side.turn,
             clear,
             mark,
         })
@@ -503,6 +524,8 @@ impl<'a> Grid<'a> {
             ao: [3; 4],
             light: [0; 4],
             drop: 0,
+            low: false,
+            turn: 0,
             clear: false,
             mark: PLAIN,
         })
@@ -515,7 +538,16 @@ impl<'a> Grid<'a> {
 
     fn hidden(&self, model: &Model, to: usize, dir: usize) -> bool {
         let next = &self.models[self.cells[to] as usize];
-        next.covers[opposite(dir)] || (model.group != 0 && model.group == next.group)
+        let beside = !matches!(dir, UP | DOWN);
+        next.covers[opposite(dir)]
+            || (model.group != 0 && model.group == next.group)
+            // Yan yana iki halı ya da kar: aradaki yüz görünmez.
+            || (beside
+                && model.cube.is_some()
+                && model.drop > 0
+                && next.cube.is_some()
+                && next.covers[DOWN]
+                && next.drop <= model.drop)
     }
 
     fn merge(
@@ -537,7 +569,8 @@ impl<'a> Grid<'a> {
                     while w < REPEAT && a + w < SIDE && same(a + w, b) {
                         w += 1;
                     }
-                    while h < REPEAT && b + h < down && (a..a + w).all(|a| same(a, b + h)) {
+                    let tallest = if face.low && dir / 2 != 1 { 1 } else { REPEAT };
+                    while h < tallest && b + h < down && (a..a + w).all(|a| same(a, b + h)) {
                         h += 1;
                     }
                 }
@@ -554,13 +587,21 @@ impl<'a> Grid<'a> {
                 let lift = [0, self.bottom, 0, 0, self.bottom, 0];
                 let mut bounds: model::Bounds =
                     std::array::from_fn(|i| ((blocks[i] + lift[i]) * UNIT as i32) as i16);
-                if dir == UP {
+                if dir != DOWN && (dir == UP || face.low) {
                     bounds[4] -= face.drop;
                 }
                 let at = model::corners(bounds, dir);
                 let [u, v] = face.spot;
-                let (right, low) = (u + w as u16 * 16, v + h as u16 * 16);
-                let uv = [[u, v], [u, low], [right, low], [right, v]];
+                let high = if face.low && dir / 2 != 1 {
+                    v + face.drop as u16
+                } else {
+                    v
+                };
+                // Dönmüş dokuda en ile boy yer değiştirir.
+                let (wide, tall) = if face.turn % 2 == 0 { (w, h) } else { (h, w) };
+                let (right, low) = (u + wide as u16 * 16, v + tall as u16 * 16);
+                let straight = [[u, high], [u, low], [right, low], [right, high]];
+                let uv = std::array::from_fn(|i| straight[(i + face.turn as usize) % 4]);
                 push(
                     piece, face.clear, face.mark, at, uv, dir as u8, face.tint, face.ao, face.light,
                 );
@@ -580,7 +621,7 @@ impl<'a> Grid<'a> {
             let at = to.checked_add_signed(STEP[**side]);
             at.is_none_or(|at| at < self.cells.len() && self.flag(at) & (OPAQUE | LEAFY) != 0)
         });
-        // Çukur, duvar dibi, açık.
+        // Açık, duvar dibi, çukur.
         [3, 2, 2, 1, 1][full.count()]
     }
 
@@ -643,7 +684,7 @@ impl<'a> Grid<'a> {
                     ];
                     let model = &self.models[self.cells[at] as usize];
                     self.quads(at, model, corner, tints, piece);
-                    if model.fluid != Fluid::None {
+                    if model.fluid != Fluid::None && model.covers != [true; 6] {
                         self.fluid(at, model.fluid, corner, atlas, tints, piece);
                     }
                 }
@@ -659,16 +700,27 @@ impl<'a> Grid<'a> {
         tints: &mut Tints,
         piece: &mut Piece,
     ) {
-        let inside = self.light(at).map(|v| v.min(15));
-        for (i, quad) in model.quads.iter().enumerate() {
-            // Çapraz levhanın arka yüzü: çizen taraf yüzü iki yandan da gösterir.
-            let back = |old: &model::Quad| {
-                let same = |p: &[i16; 3]| quad.at.contains(p);
-                old.dir == CROSS && old.at.iter().all(same)
+        let mut inside = self.light(at);
+        let mut tall = 1;
+        if model.stack {
+            // Üst üste aynı sarmaşık: dört blokluk katlarda en alttaki hepsini çizer.
+            let same = |at: usize| {
+                at < self.cells.len() && self.visible(at) && {
+                    std::ptr::eq(model, &*self.models[self.cells[at] as usize])
+                }
             };
-            if quad.dir == CROSS && model.quads[..i].iter().any(back) {
-                continue;
+            let floor = (at / LAYER) as i32 + self.bottom;
+            let place = floor.rem_euclid(REPEAT as i32) as usize;
+            if place > 0 && at >= LAYER && same(at - LAYER) {
+                return;
             }
+            while place + tall < REPEAT && same(at + tall * LAYER) {
+                tall += 1;
+            }
+            let top = self.light(at + (tall - 1) * LAYER);
+            inside = [0, 1].map(|i| (inside[i] + top[i]).div_ceil(2));
+        }
+        for quad in &model.quads {
             let mut light = inside;
             if let Some(dir) = quad.cull {
                 let Some(to) = self.beyond(at, dir as usize) else {
@@ -683,6 +735,29 @@ impl<'a> Grid<'a> {
             let place = quad
                 .at
                 .map(|p| std::array::from_fn(|k| p[k].saturating_add(corner[k])));
+            let (place, uv) = if tall > 1 {
+                let more = (tall - 1) * UNIT as usize;
+                let up = |p: [i16; 3]| p[1] == corner[1] + UNIT;
+                (
+                    place.map(|p: [i16; 3]| {
+                        if up(p) {
+                            [p[0], p[1] + more as i16, p[2]]
+                        } else {
+                            p
+                        }
+                    }),
+                    std::array::from_fn(|i| {
+                        let [u, v] = quad.uv[i];
+                        if up(place[i]) {
+                            [u, v]
+                        } else {
+                            [u, v + more as u16]
+                        }
+                    }),
+                )
+            } else {
+                (place, quad.uv)
+            };
             let tint = tints.colour(quad.paint, at);
             let (ao, light) = match quad.cull {
                 // Bloğun bütün bir yanı: tam küptekiyle aynı gölge.
@@ -700,7 +775,7 @@ impl<'a> Grid<'a> {
                 model.clear,
                 mark(model, quad.dir),
                 place,
-                quad.uv,
+                uv,
                 quad.dir,
                 tint,
                 ao,
@@ -851,7 +926,7 @@ fn calm(light: [u8; 4]) -> [u8; 4] {
     }
 }
 
-/// Yaprak için ışığı üçer üçer yuvarlar.
+/// Yaprak ve loş duvar için ışığı üçer üçer yuvarlar.
 fn coarse([sky, block]: [u8; 2]) -> u8 {
     let round = |v: u8| ((v + 1) / 3 * 3).min(15);
     round(sky) << 4 | round(block)
