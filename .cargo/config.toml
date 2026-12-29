@@ -1,0 +1,4 @@
+# GPUI'nin Windows çizim kodları. `fxc` yalnızca Windows'ta çalıştığı için hazır derlenmişleri
+# kullanılır; bu olmadan Linux'ta derlenen .exe pencere açamaz. Bkz. tools/windows/README.md
+[env]
+GPUI_SHADERS_DIR = { value = "tools/windows/shaders", relative = true }
