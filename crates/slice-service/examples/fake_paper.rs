@@ -106,5 +106,11 @@ fn main() {
         }
     }
     // Paper, konsolu kapanınca da çalışmayı sürdürür.
-    std::thread::sleep(Duration::from_secs(60));
+    // Test bitince (hatayla da olsa) klasörü silinir; o zaman geride kalma.
+    for _ in 0..600 {
+        if !fs::exists("server.jar").unwrap_or(false) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
