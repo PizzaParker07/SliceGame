@@ -64,7 +64,7 @@ impl Shell {
             // Yapının yüksekliği kayıtta yok; 3B'de yere yakın bir yer yeterli.
             let at = self.spot_of((place.x as f32, place.z as f32), 74.0)?;
             let inside = (-20.0..area.0 + 20.0).contains(&at.0) && (-20.0..area.1).contains(&at.1);
-            Some((kind(place)?, at)).filter(|_| inside)
+            inside.then_some((kind(place)?, at))
         });
         let pins = spread(seen.collect());
         let named = pins.len() < 14 && !deep;

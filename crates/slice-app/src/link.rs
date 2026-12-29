@@ -5,9 +5,10 @@ use std::{
     io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread,
@@ -51,6 +52,8 @@ enum Want {
 
 pub enum News {
     Online,
+    /// Eski sürümün servisi çalışıyor ve sunucusu açık.
+    OldVersion,
     Offline(String),
     Message(ToClient),
     /// `Ok(None)`: karo yok. `Err`: alınamadı, sonra yeniden istenmeli.
@@ -73,12 +76,17 @@ pub struct Link {
     wants: Sender<Want>,
     pub news: Receiver<News>,
     last: u64,
+    takeover: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
 struct Door {
     port: u16,
     token: String,
+    /// Bizimle aynı paketten mi? `false`: eski ya da başka bir sürüm çalışıyor.
+    ours: bool,
+    /// Konuştuğu dil bizimkiyle aynı mı?
+    fluent: bool,
 }
 
 impl Link {
@@ -88,6 +96,8 @@ impl Link {
         let (tell, news) = channel();
         let door = Arc::new(Mutex::new(None::<Door>));
         let wanted = Arc::new(Mutex::new(wanted));
+        let takeover = Arc::new(AtomicBool::new(false));
+        let old = takeover.clone();
         for _ in 0..3 {
             let (door, wanted, tell) = (door.clone(), wanted.clone(), tell.clone());
             thread::spawn(move || {
@@ -149,7 +159,7 @@ impl Link {
         thread::spawn(move || {
             let mut launched = None;
             loop {
-                let end = talk(&asked, &tell, &door, &mut launched);
+                let end = talk(&asked, &tell, &door, &mut launched, &old);
                 let Err(why) = end else { return };
                 if tell.send(News::Offline(why)).is_err() {
                     return;
@@ -162,6 +172,7 @@ impl Link {
             wants,
             news,
             last: 0,
+            takeover,
         }
     }
 
@@ -186,6 +197,11 @@ impl Link {
 
     pub fn icon(&self, project: String) {
         let _ = self.wants.send(Want::Icon(project));
+    }
+
+    /// Eski sürümün sunucularını kapatıp yerine geçer. Yalnızca kullanıcı isteyince.
+    pub fn take_over(&self) {
+        self.takeover.store(true, Ordering::SeqCst);
     }
 
     pub fn solid(&self, server: ServerId, world: World, at: (i32, i32)) {
@@ -239,7 +255,13 @@ fn knock() -> Option<(TcpStream, Door)> {
         .ok()?
         .trim()
         .to_owned();
-    let door = Door { port, token };
+    let text = |key| about.get(key).and_then(|v| v.as_str());
+    let door = Door {
+        port,
+        token,
+        ours: text("version") == Some(env!("CARGO_PKG_VERSION")),
+        fluent: about.get("protocol").and_then(|v| v.as_u64()) == Some(u64::from(PROTOCOL)),
+    };
     Some((dial(&door).ok()?, door))
 }
 
@@ -249,7 +271,7 @@ fn dial(door: &Door) -> std::io::Result<TcpStream> {
 }
 
 /// Servis uygulamanın yanında durur ve uygulama kapanınca çalışmaya devam eder.
-fn launch() -> Result<(), String> {
+fn launch(with: &[&str]) -> Result<Child, String> {
     let name = if cfg!(windows) {
         "slice-service.exe"
     } else {
@@ -263,6 +285,7 @@ fn launch() -> Result<(), String> {
     }
     let mut command = Command::new(path);
     command
+        .args(with)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -277,12 +300,48 @@ fn launch() -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Servis başlatılamadı: {e}"))?;
-    // Servis bizden önce kapanırsa ölü süreç kalmasın.
+    let child = command.spawn();
+    child.map_err(|e| format!("Servis başlatılamadı: {e}"))
+}
+
+/// Servis bizden önce kapanırsa ölü süreç kalmasın.
+fn let_go(mut child: Child) {
     thread::spawn(move || child.wait());
-    Ok(())
+}
+
+enum Swap {
+    Done(TcpStream, Door),
+    /// Eski sürümün açık sunucusu var; kullanıcı istemeden dokunulmaz.
+    Busy,
+}
+
+/// Çalışan eski servisin yerine yanımızdakini geçirir. `stop`: açık sunucuları da kapatır.
+fn swap(stop: bool) -> Result<Swap, String> {
+    let with: &[&str] = if stop {
+        &["--replace", "--stop-servers"]
+    } else {
+        &["--replace"]
+    };
+    let mut child = launch(with)?;
+    loop {
+        thread::sleep(Duration::from_millis(250));
+        if let Some((stream, door)) = knock()
+            && door.ours
+        {
+            let_go(child);
+            return Ok(Swap::Done(stream, door));
+        }
+        // Yeni servis, eskisinin sunucularını kapatırken dakikalarca bekleyebilir.
+        if let Some(end) = child.try_wait().map_err(|e| e.to_string())? {
+            return match end.code() {
+                Some(3) => Ok(Swap::Busy),
+                Some(4) => Err("Daha yeni bir SliceGame çalışıyor. Bu kopyayı güncelle.".into()),
+                _ => Err(
+                    "Eski sürümün yerine geçilemedi. Bilgisayarı yeniden başlatmak çözer.".into(),
+                ),
+            };
+        }
+    }
 }
 
 fn connect(launched: &mut Option<Instant>) -> Result<(TcpStream, Door), String> {
@@ -290,7 +349,7 @@ fn connect(launched: &mut Option<Instant>) -> Result<(TcpStream, Door), String> 
         return Ok(found);
     }
     if launched.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
-        launch()?;
+        let_go(launch(&[])?);
         *launched = Some(Instant::now());
     }
     for _ in 0..50 {
@@ -308,8 +367,29 @@ fn talk(
     tell: &Sender<News>,
     door: &Mutex<Option<Door>>,
     launched: &mut Option<Instant>,
+    takeover: &AtomicBool,
 ) -> Result<(), String> {
-    let (stream, found) = connect(launched)?;
+    let (mut stream, mut found) = connect(launched)?;
+    if !found.ours {
+        let stop = takeover.swap(false, Ordering::SeqCst);
+        match swap(stop) {
+            Ok(Swap::Done(new, door)) => (stream, found) = (new, door),
+            // Aynı dili konuşuyorsa sunucular kapanana kadar eskisiyle devam edilir.
+            _ if found.fluent => {}
+            Ok(Swap::Busy) => {
+                let _ = tell.send(News::OldVersion);
+                while !takeover.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(200));
+                    // Kullanıcı sunucusunu başka yoldan kapatmış olabilir.
+                    if knock().is_none() {
+                        break;
+                    }
+                }
+                return Err("Eski sürüm kapatılıyor".into());
+            }
+            Err(why) => return Err(why),
+        }
+    }
     let lost = |e: &dyn std::fmt::Display| format!("Servisle bağlantı koptu: {e}");
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
