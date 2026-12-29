@@ -42,6 +42,8 @@ jobs:
         run: cargo build --release --locked -p slice-app -p slice-service
       - name: Paketle
         run: tools/paket/mac.sh target/release SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}
+      - name: İçinde oyunun dosyası var mı
+        run: python3 tools/paket/icerik.py target/paket/SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}.zip
       - name: Duman denemesi
         run: |
           mkdir -p target/deneme
@@ -95,6 +97,8 @@ jobs:
           New-Item -ItemType Directory -Force $to | Out-Null
           Copy-Item target/release/slicegame.exe, target/release/slice-service.exe, tools/paket/OKU.txt $to
           Compress-Archive $to target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip
+      - name: İçinde oyunun dosyası var mı
+        run: python tools/paket/icerik.py target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip
       - name: Duman denemesi
         shell: pwsh
         run: |

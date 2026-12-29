@@ -67,6 +67,8 @@ python3 tools/paket/duman.py target/release/slicegame goruntu.png
 
 `tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta, protokol 2 konuşan ilk sürümle yapar.
 
+`tools/paket/icerik.py`, pakette yalnız beklenen dosyalar olduğunu ve programlara gömülü her resim ile sesin depodan geldiğini denetler. Oyunun dosyası pakete giremez.
+
 ## Simge
 
 `tools/paket/simge.py` çizer, çıktıları `tools/paket/simge/` içindedir. Windows'ta `crates/slice-app/build.rs` onu `.exe`'ye gömer (yalnızca msvc hedefi).

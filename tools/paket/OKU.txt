@@ -4,6 +4,9 @@ SliceGame (Windows)
    slice-service.exe) aynı klasörde durmalı.
 2. slicegame.exe'yi aç.
 
+Eski sürüm açıksa kapatman gerekmez; yenisi kendiliğinden onun yerine geçer.
+Açık sunucun varsa önce sorar.
+
 Windows "Bilgisayarınızı korudu" derse: "Ek bilgi" yazısına, sonra
 "Yine de çalıştır" düğmesine bas. Program imzasız olduğu için sorar.
 
@@ -12,4 +15,8 @@ uygulamadaki Durdur düğmesini kullan.
 
 Sunucuların ve yedeklerin yeri: %LOCALAPPDATA%\SliceGame
 
-SliceGame, Mojang ya da Microsoft ile bağlantılı değildir.
+3B görünüm için haritada "3B görünüme in" düğmesine bas. Ekran kartı ister;
+kart yetersizse uygulama söyler, harita yine çalışır.
+
+Mojang ya da Microsoft ile bağlantısı yoktur; dokular Mojang'a aittir ve
+isteyince onun adresinden iner.
