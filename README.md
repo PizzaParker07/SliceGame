@@ -9,7 +9,11 @@ Birden fazla oyunu destekleyecek, açık kaynak oyun sunucusu yöneticisi. Önce
 ## Çalıştırma
 
 ```bash
-cargo run --release
+cargo build --release
+```
+
+```bash
+cargo run --release --bin slicegame
 ```
 
 Gerekenler:
@@ -23,7 +27,9 @@ Alttaki dock ile gezilir. Haritada sürükle ve tekerlekle yakınlaş; yüze tı
 
 ## Yapı
 
-- `crates/slice-app`: Arayüz. Şimdilik `data.rs` içindeki örnek verilerle çalışır.
+- `crates/slice-app`: Arayüz. Servise bağlanır; `--ornek` ile sunucusuz gezilir.
+- `crates/slice-service`: Paper kurar, çalıştırır ve izler.
+- `crates/slice-mcmap`: Dünya dosyasından harita çizer.
 - `crates/slice-proto`: Arayüz ile servisin ortak dili.
 - `crates/slice-map`, `tools/harita`: Rust oyunu için ilk denemeler. Uygulama kullanmaz.
 - `docs`: Mimari, görsel dil, tasarım taslakları ve kararlar.

@@ -14,7 +14,7 @@ slice-app (GPUI arayüzü)  ⇄  slice-service (arka plan servisi)  →  oyun su
 
 ## Kurallar
 
-- Arayüz kapanınca oyun sunucusu çalışmaya devam eder. Servis ayrı bir süreçtir.
+- Arayüz kapanınca oyun sunucusu çalışmaya devam eder. Servis ayrı bir süreçtir; çalışmıyorsa arayüz, kendi yanındaki `slice-service` dosyasını başlatır.
 - Servis yalnızca `127.0.0.1` dinler. İlk ileti `Hello` ve veri klasöründeki `token` dosyasının içeriğidir; yanlışsa bağlantı kapanır. Tarayıcıdan gelen (`Origin` başlıklı) bağlantı reddedilir.
 - Veri klasörü: `SLICEGAME_HOME`, yoksa Windows'ta `%LOCALAPPDATA%\SliceGame`, Linux'ta `~/.local/share/slicegame`. Sunucular `servers/<id>/` altındadır. Seçilen port ve sürüm `service.json` içine yazılır.
 - Minecraft EULA'sını hiçbir kod kullanıcının yerine onaylamaz. `eula.txt` yalnızca `AcceptEula` iletisiyle yazılır.

@@ -18,6 +18,8 @@ use crate::{
 
 /// Kullanıcı komut yazınca bu kadar süre soru sormayız; çıktısı bizimkiyle karışmasın.
 const QUIET: Duration = Duration::from_secs(1);
+/// Komutlar ne kadar sık gelirse gelsin en geç bu kadar sonra yine sorulur.
+const STARVED: Duration = Duration::from_secs(6);
 const FAST: Duration = Duration::from_secs(2);
 /// Tam döküm birkaç KB'dir ve sunucunun günlük dosyasına da yazılır; seyrek sorulur.
 const FULL: Duration = Duration::from_secs(10);
@@ -64,6 +66,8 @@ pub struct Tracker {
     pending: VecDeque<Pending>,
     waiters: Vec<Waiter>,
     quiet_until: Option<Instant>,
+    /// Son soru. Art arda komut yazılırken bilgiler tamamen donmasın diye tutulur.
+    asked_last: Option<Instant>,
     asked_tps: Option<Instant>,
     /// `None`: henüz bilinmiyor. Komut yoksa bir daha sorulmaz.
     has_tps: Option<bool>,
@@ -152,7 +156,9 @@ impl Tracker {
             self.pending.clear();
         }
         // Takılan sunucuya soru yığma, kullanıcının komutunun önüne de geçme.
-        if !self.pending.is_empty() || self.quiet_until.is_some_and(|until| now < until) {
+        let starved = (self.asked_last).is_some_and(|t| now.duration_since(t) > STARVED);
+        let quiet = self.quiet_until.is_some_and(|until| now < until) && !starved;
+        if !self.pending.is_empty() || quiet {
             return Vec::new();
         }
         let due =
@@ -195,6 +201,9 @@ impl Tracker {
         if useful && due(self.asked_save, SAVE) {
             self.asked_save = Some(now);
             ask(What::Save, "", "save-all".into());
+        }
+        if !commands.is_empty() || self.asked_last.is_none() {
+            self.asked_last = Some(now);
         }
         commands
     }
@@ -422,6 +431,23 @@ mod tests {
         let mut t = Tracker::default();
         t.joined("Ali", 5);
         (t, Instant::now())
+    }
+
+    #[test]
+    fn constant_typing_does_not_freeze_the_players() {
+        let (mut t, start) = (Tracker::default(), Instant::now());
+        t.joined("Ali", 0);
+        assert!(!t.questions(start, true, false).is_empty());
+        t.pending.clear();
+        let asked = (1..=30).filter(|second| {
+            let now = start + Duration::from_secs(*second);
+            t.user_typed(now);
+            let asked = !t.questions(now, true, false).is_empty();
+            t.pending.clear();
+            asked
+        });
+        let asked = asked.count();
+        assert!((3..=8).contains(&asked), "{asked}");
     }
 
     #[test]

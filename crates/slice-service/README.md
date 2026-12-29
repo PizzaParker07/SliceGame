@@ -71,7 +71,7 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 
 ## Bilinen eksikler
 
-- **Gerçek Paper'da oyuncu bağlıyken denenmedi.** Paper 26.3 ile kurulum, başlatma, konsol, TPS ve durdurma denendi. Oyuncu girişi, konumu ve envanteri yalnızca sahte sunucuya göre doğrulandı. `gercek_paper` testinin kendisi henüz koşturulmadı.
+- **Gerçek Paper'da denenen:** 26.3 ile kurulum, başlatma, konsol, TPS ve durdurma; 26.1.2 ile bot oyuncuların girişi, konumu, canı, kipi, envanteri ve sohbeti. Gerçek oyun istemcisiyle ve 26.3'te oyuncuyla denenmedi. `gercek_paper` testinin kendisi henüz koşturulmadı.
 - **Windows'ta çalıştırılmadı,** yalnızca derlemesi ve clippy'si denetlendi. Windows'ta arkada açık kalan süreç dünya kaydedilmeden kapatılır.
 - Sorduğumuz komutlar arayüzün konsolunda görünmez ama Paper'ın kendi `logs/latest.log` dosyasına yazılır.
 - Adı `[A-Za-z0-9_]{1,16}` dışında olan oyuncular (örneğin Geyser'ın `.Ad` biçimi) listeye girmez.
@@ -79,5 +79,5 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 - Konsol geçmişi bellektedir (son 2000 satır), servis kapanınca silinir.
 - Güncelleme ve silmeden önce yedek alınmaz.
 - Harita önbelleğinin boyut sınırı yoktur; karo başına yaklaşık yarım MB'a kadar çıkabilir. Silmek zararsızdır.
-- Harita gerçek Paper ile servis üzerinden denenmedi; testler sentetik bölge dosyasıyla çalışır.
+- Harita, çalışan Paper 26.1.2 sunucusunda servis üzerinden denendi; büyük dünyada denenmedi.
 - macOS'ta Java indirilmez.

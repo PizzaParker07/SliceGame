@@ -18,7 +18,7 @@ use crate::{
     live::{Live, MEMORY, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
     setup::state_word,
-    tiles::VOID,
+    tiles::{self, VOID},
     ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
 };
 
@@ -545,9 +545,15 @@ impl Shell {
             .is_some_and(|l| l.known && l.current.is_some() && !l.setup)
     }
 
+    /// Bu boyutun haritası çıkmış mı?
+    pub fn charted(&self) -> bool {
+        let area = |l: &Live| l.area(self.dim).is_some();
+        self.live.as_ref().is_none_or(|l| self.real() && area(l))
+    }
+
     fn on_screen(&self, room: Room) -> Bounds<Pixels> {
         let view = match self.live {
-            Some(_) if !self.real() => sample_views()[0].filling(self.area),
+            Some(_) if !self.charted() => sample_views()[0].filling(self.area),
             _ => self.view(),
         };
         let at = view.place((room[0], room[1]), self.area);
@@ -561,7 +567,7 @@ impl Shell {
     /// Haritanın görünen parçaları, alttan üste.
     fn layers(&self) -> Vec<(Picture, Bounds<Pixels>)> {
         let parts = match &self.live {
-            Some(live) if self.real() => {
+            Some(live) if self.charted() => {
                 live.tiles
                     .layers(self.dim, &self.view(), self.area, live.most(self.dim))
             }
@@ -580,7 +586,7 @@ impl Shell {
     /// Haritanın bulanık kopyası; buzlu camlar da bunu kullanır.
     fn frost(&self) -> Option<(Picture, Bounds<Pixels>)> {
         let (picture, room) = match &self.live {
-            Some(live) if self.real() => live.tiles.frost(self.dim)?,
+            Some(live) if self.charted() => live.tiles.frost(self.dim)?,
             _ => (self.sample_ground()?.frost.clone(), SAMPLE),
         };
         Some((picture, self.on_screen(room)))
@@ -600,8 +606,18 @@ impl Shell {
     ) -> (Option<Picture>, Spot, f32) {
         match &self.live {
             Some(live) => {
-                let picture = live.cover(dim).and_then(|tile| live.tiles.get(dim, tile));
-                (picture, (0.5, 0.5), real)
+                let (Some(tile), Some(at)) = (live.cover(dim), live.focus(dim)) else {
+                    return (None, middle, wide);
+                };
+                let [x, z, end, _] = tiles::room(tile);
+                let side = end - x;
+                // Kutunun enine yaklaşık 150 blok sığar.
+                let picture = live.tiles.get(dim, tile);
+                (
+                    picture,
+                    ((at.0 - x) / side, (at.1 - z) / side),
+                    real * side / 150.0,
+                )
             }
             None => (
                 self.grounds[dim].as_ref().map(|g| g.full.clone()),
@@ -660,6 +676,9 @@ impl Shell {
                 *last = at;
                 *moved += dx.hypot(dy);
                 self.follow = false;
+                if let Some(live) = &mut self.live {
+                    live.settled[self.dim] = true;
+                }
                 let area = self.area;
                 self.views[self.dim].pan(dx, dy, area);
             }
@@ -1043,7 +1062,7 @@ impl Shell {
     fn backdrop(&self, blurred: bool) -> impl IntoElement {
         let frost = blurred.then(|| self.frost()).flatten();
         let layers = if blurred { Vec::new() } else { self.layers() };
-        let void = self.real().then(|| c(VOID[self.dim]));
+        let void = self.charted().then(|| c(VOID[self.dim]));
         canvas(
             |_, _, _| (),
             move |area, _, window, _| {
@@ -1103,7 +1122,8 @@ impl Render for Shell {
             Page::Backups => self.backups_page(cx),
             Page::Settings => self.settings_page(cx),
         };
-        let blurred = self.page != Page::Map && (live || self.page != Page::Damage);
+        let blurred =
+            !self.charted() || self.page != Page::Map && (live || self.page != Page::Damage);
         self.frame(blurred, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))

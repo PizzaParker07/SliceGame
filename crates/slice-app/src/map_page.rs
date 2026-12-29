@@ -51,9 +51,13 @@ impl Shell {
             .child(self.trail())
             .children(self.markers(cx))
             .children(self.party(cx))
-            .child(self.dims(cx))
+            .when(
+                self.live.is_none()
+                    || (0..3).any(|d| self.live.as_ref().is_some_and(|l| l.area(d).is_some())),
+                |d| d.child(self.dims(cx)),
+            )
             .children(self.numbers())
-            .child(self.zoom(cx))
+            .when(self.charted(), |d| d.child(self.zoom(cx)))
             .children(self.card(cx))
             .children(self.state_card(cx))
             .into_any_element()
@@ -238,7 +242,7 @@ impl Shell {
         let accent = self.accent();
         let items = (0..3).map(|i| {
             let on = i == self.dim;
-            let thumb = self.thumb(i, MIDDLE[i], 900., 190.);
+            let thumb = self.thumb(i, MIDDLE[i], 900., 90.);
             div()
                 .id(("dim", i))
                 .relative()
@@ -377,8 +381,10 @@ impl Shell {
                 "Ortala",
                 |s| {
                     s.follow = false;
-                    let room = s.live.as_ref().and_then(|l| l.area(s.dim));
-                    s.views[s.dim] = room.map_or(sample_views()[s.dim], opening);
+                    let place = s.live.as_ref();
+                    let place = place.and_then(|l| Some((l.area(s.dim)?, l.focus(s.dim)?)));
+                    s.views[s.dim] =
+                        place.map_or(sample_views()[s.dim], |(room, at)| opening(room, at));
                 },
                 cx,
             ))
@@ -517,18 +523,20 @@ impl Shell {
                                     cx.notify();
                                 })),
                         )
-                        .child(
-                            round("mute", "speaker-slash", "Sustur", white(0.14))
-                                .size(px(46.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.speech[i] = None;
-                                    this.say(
-                                        format!("{} 30 dakika susturuldu", this.people[i].name),
-                                        LineKind::Warn,
-                                    );
-                                    cx.notify();
-                                })),
-                        )
+                        .when(self.live.is_none(), |d| {
+                            d.child(
+                                round("mute", "speaker-slash", "Sustur", white(0.14))
+                                    .size(px(46.))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.speech[i] = None;
+                                        this.say(
+                                            format!("{} 30 dakika susturuldu", this.people[i].name),
+                                            LineKind::Warn,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(
                             round("kick", "sign-out", "Sunucudan at", c(RED))
                                 .size(px(46.))

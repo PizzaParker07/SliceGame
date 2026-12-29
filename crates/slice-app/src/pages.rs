@@ -101,7 +101,7 @@ impl Shell {
                         .child(bold(17., person.name.clone()))
                         .child(soft(14., person.mode.map_or("", |m| MODES[m]))),
                 )
-                .child(soft(15., DIMS[person.dim]))
+                .child(soft(15., if person.placed { DIMS[person.dim] } else { "" }))
                 .child(soft(15., span(person.minutes)).w(px(88.)).text_right())
         });
         let person = &self.people[i];
@@ -635,7 +635,7 @@ impl Shell {
             .enumerate()
             .map(|(i, &(size, part, state, middle))| {
                 let on = i == self.dim;
-                let thumb = self.thumb(i, middle, 2000., 900.);
+                let thumb = self.thumb(i, middle, 2000., 700.);
                 let area = self.live.as_ref().map(|l| l.area(i));
                 let size = match area {
                     None => size.to_string(),

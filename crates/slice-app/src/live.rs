@@ -12,7 +12,7 @@ use crate::{
     art::{Art, face},
     data::{Person, Stack},
     link::{Link, News, TileAsk},
-    map::{Room, View, Walker},
+    map::{Room, Spot, View, Walker},
     shell::{LineKind, Page, Shell},
     tiles::Tiles,
 };
@@ -48,6 +48,9 @@ pub struct Live {
     pub stats: Option<Stats>,
     pub maps: [Option<MapInfo>; 3],
     pub tiles: Tiles,
+    focus: [Option<Spot>; 3],
+    /// Haritayı kullanıcı oynattı ya da bir oyuncuya açıldı; artık kendiliğinden kaymaz.
+    pub settled: [bool; 3],
     /// Yeni sunucu ekranı açık.
     pub setup: bool,
     pub creating: bool,
@@ -98,6 +101,8 @@ impl Live {
             stats: None,
             maps: [None; 3],
             tiles: Tiles::default(),
+            focus: [None; 3],
+            settled: [false; 3],
             setup: false,
             creating: false,
             draft: (20, 4096),
@@ -150,14 +155,21 @@ impl Live {
         Some(self.maps[dim]?.area?.map(|v| v as f32))
     }
 
-    /// Küçük resimler için üretilmiş alanın ortasındaki karo.
-    pub fn cover(&self, dim: usize) -> Option<Tile> {
+    /// Boyutun bakılacak yeri: ilk oyuncu, yoksa dünyanın başlangıcı.
+    pub fn focus(&self, dim: usize) -> Option<Spot> {
         let [x0, z0, x1, z1] = self.area(dim)?;
-        let at = |a: f32, b: f32| ((a + b) * 0.5 / 256.0).floor() as i32;
+        let start = || (0f32.clamp(x0, x1), 0f32.clamp(z0, z1));
+        Some(self.focus[dim].unwrap_or_else(start))
+    }
+
+    /// Küçük resimlerin karosu.
+    pub fn cover(&self, dim: usize) -> Option<Tile> {
+        let at = self.focus(dim)?;
+        let part = |v: f32| (v / 256.0).floor() as i32;
         Some(Tile {
             zoom: self.most(dim).min(1),
-            x: at(x0, x1),
-            z: at(z0, z1),
+            x: part(at.0),
+            z: part(at.1),
         })
     }
 
@@ -293,10 +305,12 @@ impl Shell {
             (Reply::Map { map }, Some(Wait::Map(dim))) => {
                 let first = live.maps[dim].is_none_or(|m| m.area.is_none()) && map.area.is_some();
                 live.maps[dim] = Some(map);
-                let Some(room) = live.area(dim) else { return };
+                let (Some(room), Some(at)) = (live.area(dim), live.focus(dim)) else {
+                    return;
+                };
                 self.views[dim].room = room;
                 if first {
-                    self.views[dim] = opening(room);
+                    self.views[dim] = opening(room, at);
                 }
             }
             _ => {}
@@ -369,6 +383,8 @@ impl Shell {
         if let Some(live) = &mut self.live {
             live.tiles.clear();
             live.maps = [None; 3];
+            live.focus = [None; 3];
+            live.settled = [false; 3];
             live.stats = None;
             live.waits
                 .retain(|_, w| matches!(w, Wait::Create | Wait::Other));
@@ -461,6 +477,12 @@ impl Shell {
             person.dim = dim;
             person.height = at.y as f32;
             self.walkers[i].head_for(spot);
+            if let Some(live) = &mut self.live {
+                live.focus[dim].get_or_insert(spot);
+                if !std::mem::replace(&mut live.settled[dim], true) {
+                    self.views[dim].center = spot;
+                }
+            }
         }
         for i in 0..self.people.len() {
             if !here.contains(&i) && !self.gone.contains(&i) {
@@ -519,10 +541,9 @@ impl Shell {
     }
 }
 
-/// Harita ilk açıldığında üretilmiş alanın ortası.
-pub fn opening(room: Room) -> View {
+pub fn opening(room: Room, center: Spot) -> View {
     View {
-        center: ((room[0] + room[2]) * 0.5, (room[1] + room[3]) * 0.5),
+        center,
         scale: 6.0,
         room,
         loose: true,

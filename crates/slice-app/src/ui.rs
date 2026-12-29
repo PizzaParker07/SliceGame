@@ -178,10 +178,17 @@ pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
                         .size(px(side * 0.6))
                         .object_fit(ObjectFit::Contain),
                 ),
-                // Resmi olmayan eşya: adının başı.
+                // Resmi olmayan eşya: adı, dar yuvada adının başı.
+                None if side > 45.0 => d.child(
+                    bold(11., item.name.clone())
+                        .w_full()
+                        .px(px(4.))
+                        .text_center()
+                        .line_height(px(13.)),
+                ),
                 None => {
                     let short: String = item.name.chars().take(3).collect();
-                    d.child(bold(side * 0.27, short))
+                    d.child(bold(11., short))
                 }
             }
             .when(count > 1 && side > 45.0, |d| {
