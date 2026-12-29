@@ -981,6 +981,15 @@ async fn the_map_opens_when_the_world_appears() {
     assert_eq!(bare.status(), 401);
     assert_eq!(get(near, "yanlis-anahtar").await.status(), 401);
     assert_eq!(get(near, TOKEN).await.status(), 404);
+    let solid = "overworld/solid/-1/0.bin";
+    assert_eq!(get(solid, "yanlis-anahtar").await.status(), 401);
+    assert_eq!(get(solid, TOKEN).await.status(), 404);
+    // Doku, dünya yokken de vardır.
+    let atlas = "../atlas.png";
+    assert_eq!(get(atlas, "yanlis-anahtar").await.status(), 401);
+    let response = get(atlas, TOKEN).await;
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert!(response.bytes().await.unwrap().starts_with(b"\x89PNG"));
 
     let ask = Ask::Map {
         server: id.clone(),
@@ -1024,6 +1033,24 @@ async fn the_map_opens_when_the_world_appears() {
         404
     );
     assert_eq!(get("nether/tiles/0/0/0.png", TOKEN).await.status(), 404);
+
+    // 3B: dünya yeniden yazılınca parça da yenilenir.
+    let piece = async || {
+        let response = get(solid, TOKEN).await;
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/octet-stream"
+        );
+        slice_proto::solid::Piece::read(&response.bytes().await.unwrap()).unwrap()
+    };
+    let before = piece().await;
+    assert!(!before.solid.is_empty());
+    assert_eq!(piece().await, before);
+    assert_eq!(get("overworld/solid/99/0.bin", TOKEN).await.status(), 404);
+    assert_eq!(get("overworld/solid/0/0.png", TOKEN).await.status(), 404);
+    land.set(-10, 64, 10, "minecraft:stone");
+    land.write(&region, synth::Format::New);
+    assert_ne!(piece().await, before);
 
     // Hazırlık sürerken silmek klasörü geride bırakmamalı.
     let stop = Ask::Stop { server: id.clone() };

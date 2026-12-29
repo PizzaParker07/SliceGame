@@ -556,6 +556,7 @@ impl Service {
         loop {
             tick.tick().await;
             if self.0.events.receiver_count() == 0 {
+                self.0.maps.rest();
                 continue;
             }
             for instance in self.all() {

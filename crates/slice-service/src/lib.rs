@@ -26,7 +26,7 @@ pub mod software;
 pub mod track;
 mod work;
 
-pub use api::{TileRequest, TileSource};
+pub use api::{PieceRequest, TileRequest, TileSource};
 pub use map::Maps;
 pub use service::{Config, Service};
 
