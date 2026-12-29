@@ -392,11 +392,21 @@ fn new_server() -> NewServer {
         slots: 12,
         memory_mb: 512,
         invite_only: true,
+        seed: None,
     }
 }
 
-/// Kurar ve sahte sunucu için EULA adımını geçer.
-async fn installed(client: &mut Client) -> ServerId {
+/// Kurar ve sahte sunucu için EULA adımını geçer. Dünyası var sayılır; yoksa ilk açılışta
+/// doğuş çevresi üretilir ve komutları sayan testler karışır.
+async fn installed(w: &mut World1) -> ServerId {
+    let id = installed_new(&mut w.client).await;
+    let world = w.home.0.join("servers").join(&id.0).join("world");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), "").unwrap();
+    id
+}
+
+async fn installed_new(client: &mut Client) -> ServerId {
     let created = client
         .ask(Ask::Create {
             server: new_server(),
@@ -582,8 +592,8 @@ async fn install_start_play_and_stop() {
 #[tokio::test]
 async fn cpu_is_measured_under_load() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     start(c, &id).await;
     c.console(&id, "yuk").await;
     let one_core = 100.0 / std::thread::available_parallelism().unwrap().get() as f32;
@@ -608,8 +618,8 @@ async fn cpu_is_measured_under_load() {
 #[tokio::test]
 async fn crashes_hangs_and_plain_exits_are_told_apart() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
 
     start(c, &id).await;
@@ -720,8 +730,8 @@ async fn an_install_can_be_cancelled() {
 #[tokio::test]
 async fn settings_updates_and_deleting() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     let other = Ask::Create {
         server: new_server(),
@@ -819,7 +829,7 @@ async fn settings_updates_and_deleting() {
         let outside = w.home.0.join("disarida");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("onemli"), "x").unwrap();
-        std::os::unix::fs::symlink(&outside, folder.join("world")).unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("world_nether")).unwrap();
         outside
     };
     assert_eq!(c.ask(delete("Yeni Köy")).await, Ok(Reply::Done));
@@ -850,7 +860,7 @@ async fn settings_updates_and_deleting() {
 #[tokio::test]
 async fn a_linked_folder_is_not_deleted() {
     let mut w = world().await;
-    let id = installed(&mut w.client).await;
+    let id = installed(&mut w).await;
     let folder = w.home.0.join("servers").join(&id.0);
     let real = w.home.0.join("baska-disk");
     fs::rename(&folder, &real).unwrap();
@@ -866,7 +876,7 @@ async fn a_linked_folder_is_not_deleted() {
 #[tokio::test]
 async fn servers_survive_a_service_restart() {
     let mut w = world().await;
-    let id = installed(&mut w.client).await;
+    let id = installed(&mut w).await;
     start(&mut w.client, &id).await;
 
     // İlk servis bırakmadan ikincisi açılırsa süreç "arkada açık" görünür.
@@ -956,8 +966,8 @@ async fn strangers_are_turned_away() {
 #[tokio::test]
 async fn the_map_opens_when_the_world_appears() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     let base = format!("http://{}/v1/servers/{}/worlds", w.address, id.0);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1118,8 +1128,8 @@ fn reasons(backups: &[Backup]) -> Vec<BackupReason> {
 #[tokio::test]
 async fn an_open_server_is_backed_up_and_restored() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     start(c, &id).await;
     small_world(&folder);
@@ -1202,8 +1212,8 @@ async fn an_open_server_is_backed_up_and_restored() {
 #[tokio::test]
 async fn a_broken_or_foreign_backup_changes_nothing() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     small_world(&folder);
     let record = folder.join("slice.json");
@@ -1255,8 +1265,8 @@ async fn a_broken_or_foreign_backup_changes_nothing() {
 #[tokio::test]
 async fn stopping_mid_copy_turns_saving_on_and_leaves_no_half_backup() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     slow_world(&folder);
     start(c, &id).await;
@@ -1299,8 +1309,8 @@ async fn stopping_mid_copy_turns_saving_on_and_leaves_no_half_backup() {
 #[tokio::test]
 async fn one_job_at_a_time() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     c.done(back_up(&id)).await;
     c.work().await.unwrap();
     let first = c.backups(&id).await.remove(0);
@@ -1340,8 +1350,8 @@ async fn one_job_at_a_time() {
 #[tokio::test]
 async fn a_full_disk_stops_backups_and_updates() {
     let mut w = world_with(|config| config.free_space = |_| Some(1024)).await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     start(c, &id).await;
     c.done(back_up(&id)).await;
@@ -1365,8 +1375,8 @@ async fn a_full_disk_stops_backups_and_updates() {
 #[tokio::test]
 async fn updating_backs_up_first() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     w.newer.store(true, Ordering::SeqCst);
     c.done(Ask::Update {
         server: id.clone(),
@@ -1404,8 +1414,8 @@ async fn updating_backs_up_first() {
 async fn the_plan_backs_up_only_when_someone_played() {
     const HOUR: u64 = 3_600_000;
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let plan = |every_hours, keep| Ask::PlanBackups {
         server: id.clone(),
         plan: BackupPlan { every_hours, keep },
@@ -1455,8 +1465,8 @@ async fn the_plan_backs_up_only_when_someone_played() {
 #[tokio::test]
 async fn a_crash_during_a_backup_is_reported() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     slow_world(&w.home.0.join("servers").join(&id.0));
     start(c, &id).await;
     c.done(back_up(&id)).await;
@@ -1746,8 +1756,8 @@ impl Client {
 #[tokio::test]
 async fn plugins_are_found_installed_updated_and_deleted() {
     let (mut w, shop) = world_with_shop(|_| {}).await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     let jars = || names(&folder.join("plugins"));
 
@@ -1864,8 +1874,8 @@ async fn plugins_are_found_installed_updated_and_deleted() {
 #[tokio::test]
 async fn dangerous_downloads_are_refused() {
     let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     for (project, reason) in [
         ("kotuad", "dosya adı"),
@@ -1901,8 +1911,8 @@ async fn dangerous_downloads_are_refused() {
 #[tokio::test]
 async fn the_list_works_without_a_network() {
     let (mut w, shop) = world_with_shop(|_| {}).await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let plugins = w.home.0.join("servers").join(&id.0).join("plugins");
     fs::create_dir_all(&plugins).unwrap();
     fs::write(plugins.join("Eski.jar"), plugin_jar("ana", "1.0")).unwrap();
@@ -1960,8 +1970,8 @@ async fn locked_plugins_change_when_the_server_closes() {
     static OPEN: AtomicBool = AtomicBool::new(false);
     let locked = |path: &Path| OPEN.load(Ordering::SeqCst) && path.ends_with("plugins/Ana-1.0.jar");
     let (mut w, shop) = world_with_shop(|config| config.plugin_locked = locked).await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     c.install(&id, "ana").await.unwrap();
     c.events.clear();
@@ -1996,8 +2006,8 @@ async fn locked_plugins_change_when_the_server_closes() {
 #[tokio::test]
 async fn plugins_and_backups_do_not_overlap_and_backups_can_be_cancelled() {
     let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     c.install(&id, "ana").await.unwrap();
     slow_world(&folder);
@@ -2073,8 +2083,8 @@ async fn icons_are_small_and_cached() {
 #[tokio::test]
 async fn only_the_invited_may_enter() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     let properties = || fs::read_to_string(folder.join("server.properties")).unwrap();
     assert!(properties().contains("white-list=true\n"));
@@ -2213,8 +2223,8 @@ impl Client {
 #[tokio::test]
 async fn harm_is_shown_undone_and_redone() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     assert_eq!(c.harms(&id).await, (Recorder::Missing, vec![]));
     let plugin = folder.join("plugins/CoreProtect");
@@ -2291,7 +2301,8 @@ async fn harm_is_shown_undone_and_redone() {
     };
     assert!(pixel(&frames[0])[0] > pixel(&frames[0])[1], "kırmızı yün");
     assert_ne!(pixel(&frames[0]), pixel(&frames[1]));
-    assert_eq!(saves(&folder), ["save-all"], "yalnız `now` diske yazdırır");
+    // Kareler bir kez, `now` ise her zaman taze kayıt ister.
+    assert_eq!(saves(&folder), ["save-all", "save-all"]);
 
     let ghost = Ask::UndoHarm {
         server: id.clone(),
@@ -2353,8 +2364,8 @@ async fn harm_is_shown_undone_and_redone() {
 #[tokio::test]
 async fn the_recorder_is_installed_with_readable_records() {
     let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0).join("plugins");
     c.install(&id, "Lu3KuzdV").await.unwrap();
     let config = fs::read_to_string(folder.join("CoreProtect/config.yml")).unwrap();
@@ -2414,8 +2425,8 @@ impl Client {
 #[tokio::test]
 async fn game_settings_are_read_and_changed() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     let set = |change: GameSettings| Ask::SetGame {
         server: id.clone(),
@@ -2549,8 +2560,8 @@ async fn game_settings_are_read_and_changed() {
 #[tokio::test]
 async fn older_versions_use_older_names() {
     let mut w = world().await;
+    let id = installed(&mut w).await;
     let c = &mut w.client;
-    let id = installed(c).await;
     let folder = w.home.0.join("servers").join(&id.0);
     fs::write(folder.join("eski.txt"), "").unwrap();
     let properties = folder.join("server.properties");
@@ -2882,7 +2893,7 @@ async fn mods_that_do_not_fit_are_reported() {
 #[tokio::test]
 async fn old_records_are_paper() {
     let mut w = world().await;
-    let id = installed(&mut w.client).await;
+    let id = installed(&mut w).await;
     let record = w.home.0.join("servers").join(&id.0).join("slice.json");
     let text = fs::read_to_string(&record).unwrap();
     let old = text.replace("  \"software\": \"paper\",\n", "");
@@ -2895,5 +2906,187 @@ async fn old_records_are_paper() {
     assert_eq!(
         (server.software, server.version.as_str()),
         (Software::Paper, "Paper 26.3")
+    );
+}
+
+// ---- Arazi üretimi ----
+
+fn forced(folder: &Path) -> Vec<String> {
+    let text = fs::read_to_string(folder.join("forceload.txt")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+impl Client {
+    /// Üretim bitene kadar görülen ilerlemeler.
+    async fn explored(&mut self) -> Vec<Explore> {
+        let mut seen = Vec::new();
+        self.event(|e| match e {
+            Event::Explore { work: None, .. } => Some(()),
+            Event::Explore { work: Some(w), .. } => {
+                seen.push(*w);
+                None
+            }
+            _ => None,
+        })
+        .await;
+        seen
+    }
+}
+
+#[tokio::test]
+async fn a_new_world_gets_its_surroundings() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed_new(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    start(c, &id).await;
+    let seen = c.explored().await;
+    assert_eq!(
+        (seen[0].center, seen[0].radius, seen[0].world),
+        ([-160, 48], 128, World::Overworld)
+    );
+    assert!(seen.windows(2).all(|w| w[0].done <= w[1].done));
+    assert_eq!(forced(&folder), [""; 0]);
+    assert!(!folder.join("slice-uretim.json").exists());
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    assert!(log.contains("execute in minecraft:overworld run forceload add "));
+    let history = Ask::History {
+        server: id.clone(),
+        limit: 2000,
+    };
+    let Ok(Reply::History { lines }) = c.ask(history).await else {
+        panic!()
+    };
+    let ours = |l: &&Line| {
+        let parts = ["orce load", "Test ", "position is", "Marked", "Sav"];
+        parts.iter().any(|part| l.text.contains(part))
+    };
+    assert_eq!(lines.iter().find(ours), None);
+
+    // İkinci açılışta yeniden üretilmez.
+    c.stop(&id).await;
+    c.events.clear();
+    start(c, &id).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let again = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    assert_eq!(
+        again.matches("forceload add").count(),
+        log.matches("forceload add").count()
+    );
+}
+
+#[tokio::test]
+async fn exploring_keeps_the_users_chunks_and_can_be_stopped() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let explore = |world, center, radius| Ask::Explore {
+        server: id.clone(),
+        world,
+        center,
+        radius,
+    };
+    let here = explore(World::Overworld, [0, 0], 64);
+    assert!(
+        c.ask(here.clone())
+            .await
+            .unwrap_err()
+            .contains("açık olmalı")
+    );
+    fs::write(folder.join("forceload.txt"), "1 1\n50 50\n").unwrap();
+    start(c, &id).await;
+    assert!(
+        c.ask(explore(World::Overworld, [0, 0], 2049))
+            .await
+            .is_err()
+    );
+    assert!(
+        c.ask(explore(World::Overworld, [30_000_000, 0], 64))
+            .await
+            .is_err()
+    );
+    assert!(
+        c.ask(explore(World::End, [0, 0], 64))
+            .await
+            .unwrap_err()
+            .contains("açık değil")
+    );
+    c.done(here).await;
+    assert!(c.explored().await.last().unwrap().done > 0.5);
+    assert_eq!(forced(&folder), ["1 1", "50 50"], "kullanıcınınkiler durur");
+
+    // Yenisi eskisinin yerine geçer, durdurunca geride bir şey kalmaz.
+    let big = |x| explore(World::Overworld, [x, 0], 2048);
+    c.done(big(0)).await;
+    c.done(big(5000)).await;
+    c.done(Ask::StopExplore { server: id.clone() }).await;
+    assert_eq!(forced(&folder), ["1 1", "50 50"]);
+    let seen = c.explored().await;
+    assert_eq!(seen[0].center, [0, 0]);
+
+    // Yedek üretimi durdurur.
+    c.events.clear();
+    c.done(big(0)).await;
+    c.done(back_up(&id)).await;
+    c.explored().await;
+    c.work().await.unwrap();
+    assert_eq!(forced(&folder), ["1 1", "50 50"]);
+
+    // Kapatırken de bırakılır.
+    c.done(big(0)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.stop(&id).await;
+    assert_eq!(forced(&folder), ["1 1", "50 50"]);
+    assert!(!folder.join("slice-uretim.json").exists());
+}
+
+#[tokio::test]
+async fn chunks_left_by_a_crash_are_released() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    start(c, &id).await;
+    c.done(Ask::Explore {
+        server: id.clone(),
+        world: World::Overworld,
+        center: [0, 0],
+        radius: 1000,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    c.console(&id, "cok").await;
+    c.states(|s| matches!(s, State::Crashed { .. })).await;
+    assert!(!forced(&folder).is_empty());
+    assert!(folder.join("slice-uretim.json").exists());
+    c.events.clear();
+    start(c, &id).await;
+    for _ in 0..50 {
+        if forced(&folder).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(forced(&folder), [""; 0]);
+}
+
+#[tokio::test]
+async fn exploring_needs_room_on_the_disk() {
+    let mut w = world_with(|config| config.free_space = |_| Some(70 * 1024 * 1024)).await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    start(c, &id).await;
+    let explore = Ask::Explore {
+        server: id,
+        world: World::Overworld,
+        center: [0, 0],
+        radius: 2048,
+    };
+    assert!(
+        c.ask(explore)
+            .await
+            .unwrap_err()
+            .contains("yeterli yer yok")
     );
 }

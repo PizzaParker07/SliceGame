@@ -362,7 +362,7 @@ fn encode(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 }
 
 /// `server.properties` içindeki `level-name`. Sunucu klasörünün dışını göstereni okumayız.
-fn world_folder(folder: &Path) -> Option<PathBuf> {
+pub fn world_folder(folder: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(folder.join("server.properties")).unwrap_or_default();
     let name = text
         .lines()

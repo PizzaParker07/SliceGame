@@ -361,7 +361,7 @@ impl Service {
     ///
     /// Oyun "Saved the game" dediğinde dosyalar henüz yazılmamış olabilir. `flush` bunu
     /// beklerdi ama oyunu da durdururdu; onun yerine dosyaların durulması beklenir.
-    async fn save_world(&self, instance: &Arc<Instance>, again: bool) {
+    pub(crate) async fn save_world(&self, instance: &Arc<Instance>, again: bool) {
         // Aynı anda gelen resim istekleri tek kaydı paylaşır.
         let asked = Instant::now();
         let mut last = instance.harms.saved.lock().await;
@@ -376,7 +376,12 @@ impl Service {
         };
         let (reply, saved) = oneshot::channel();
         if let Some(input) = input
-            && input.try_send(Input::Save(reply)).is_ok()
+            && input
+                .try_send(Input::Save {
+                    reply,
+                    fresh: again,
+                })
+                .is_ok()
         {
             let _ = tokio::time::timeout(Duration::from_secs(15), saved).await;
             let world = instance.folder().join("world");

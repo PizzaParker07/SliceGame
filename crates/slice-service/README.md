@@ -53,6 +53,19 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - `Ask::Map` gelince o dünyanın karoları arka planda, tek iş parçacığıyla ve yakından uzağa çizilir; uzak zoom istendiğinde altı hazır olur. Bakan kalmayınca durur.
 - Yakın karolar (zoom 0–2) aynı anda en çok üç, uzaklar tek tek çizilir. Uzak bir karo yakınları bekletmez.
 
+### Arazi üretimi
+
+`src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, hepsi bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
+
+- Ortadan dışa, 8×8 chunk'lık hücrelerle ilerler; aynı anda en çok 256 chunk yüklüdür. Bittiği, her chunk için `execute if block` ile oyuna sorularak anlaşılır.
+- Oyuncu varsa, TPS 18,5'in altındaysa ya da oyun geç yanıt veriyorsa tek hücreye iner ve dinlenir.
+- Kullanıcının kendi `forceload`'ları baştan sorulur ve kaldırılmaz. Üretim sürerken eklenenler bilinmez; aynı yere denk gelirse kaldırılabilir.
+- Bizimkiler `slice-uretim.json`'da durur. Sunucu kapanırken `stop`'tan önce bırakılır, çökmüşse sonraki açılışta temizlenir.
+- Yeni dünyada doğuş çevresinin 128 bloku kendiliğinden üretilir; doğuş noktası `level.dat`'tan okunur. Yedek yüzünden yarıda kalırsa sonraki açılışta sürer.
+- Yedek üretimi durdurur ve üretim kendiliğinden devam etmez.
+- Chunk başına 16 KB boş yer aranır, yarıçap en çok 2048 bloktur.
+- Komutlar bizim konsolda görünmez, ama oyundaki yetkililerin sohbetine düşer (`sendCommandFeedback` açıksa) ve `logs/latest.log`'a yazılır.
+
 **Neden `save-all`?** Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir diske yazar, harita da o kadar geride kalırdı. Bu yüzden iki dakikada bir `save-all` yollanır. Kayıt ana iş parçacığını kısa süre meşgul ettiği için şu koşulların hepsi aranır:
 
 - son beş dakikada haritaya bakılmış ve arayüz hâlâ bağlı,
