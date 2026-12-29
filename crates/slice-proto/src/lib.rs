@@ -78,6 +78,15 @@ pub struct NewServer {
     pub memory_mb: u32,
 }
 
+/// Çalışan sunucuda değişiklik bir sonraki açılışta geçerli olur. `None` olan alana dokunulmaz.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub name: Option<String>,
+    pub port: Option<u16>,
+    pub slots: Option<u32>,
+    pub memory_mb: Option<u32>,
+}
+
 /// Minecraft dünyaları. Rust'ta tek dünya vardır ve `Overworld` sayılır.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,7 +124,7 @@ pub struct Item {
 /// Bilinmeyen değer `None` olur; servis uydurmaz, arayüz o alanı göstermez.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Player {
-    pub uuid: String,
+    pub uuid: Option<String>,
     pub name: String,
     pub position: Option<Position>,
     /// 0..=20
@@ -227,12 +236,23 @@ pub enum ToClient {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    /// İstek kabul edildi. Durum değişikliği `Event::Server` ile gelir.
     Done,
-    Servers { servers: Vec<Server> },
-    Created { server: Server },
-    History { lines: Vec<Line> },
-    Players { players: Vec<Player> },
-    Inventory { items: Vec<Item> },
+    Servers {
+        servers: Vec<Server>,
+    },
+    Created {
+        server: Server,
+    },
+    History {
+        lines: Vec<Line>,
+    },
+    Players {
+        players: Vec<Player>,
+    },
+    Inventory {
+        items: Vec<Item>,
+    },
 }
 
 /// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
