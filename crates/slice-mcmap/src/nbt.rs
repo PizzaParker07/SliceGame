@@ -39,6 +39,21 @@ impl<'a> Reader<'a> {
         Ok(reader)
     }
 
+    /// Daha önce `rest` ile işaretlenmiş yerden okur.
+    pub fn at(bytes: &'a [u8]) -> Self {
+        Self { rest: bytes }
+    }
+
+    /// Henüz okunmamış baytlar.
+    pub fn rest(&self) -> &'a [u8] {
+        self.rest
+    }
+
+    pub fn bytes(&mut self) -> Result<&'a [u8]> {
+        let length = self.length()?;
+        self.take(length)
+    }
+
     fn take(&mut self, count: usize) -> Result<&'a [u8]> {
         let (head, rest) = self.rest.split_at_checked(count).ok_or(Broken)?;
         self.rest = rest;

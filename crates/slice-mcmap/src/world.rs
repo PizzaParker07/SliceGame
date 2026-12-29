@@ -10,12 +10,16 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use slice_proto::World;
+use slice_proto::solid::Piece;
 
 use crate::MAX_ZOOM;
+use crate::atlas::Atlas;
 use crate::blocks::{self, AIR};
 use crate::draw::{self, TILE};
 use crate::nbt::Broken;
+use crate::png_file;
 use crate::region::{self, Header, ReadError, Region, Stamp};
+use crate::solid;
 use crate::surface::{self, Edits, Surface};
 use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCALE};
 
@@ -496,6 +500,39 @@ impl Dimension {
         read().map_err(|_: Broken| ReadError::Broken)
     }
 
+    // ---- 3B ----
+
+    pub fn solid(&self, atlas: &Atlas, x: i32, z: i32) -> Option<Piece> {
+        // Dünya sınırı ±30 milyon blok.
+        let inside = |v: i32| (-1_000_000..=1_000_000).contains(&v);
+        if !inside(x) || !inside(z) {
+            return None;
+        }
+        let dir = region_dir(&self.world, self.kind);
+        let corner = (x * 2 - 1, z * 2 - 1);
+        let chunks = (0..16).map(|i| (corner.0 + i % 4, corner.1 + i / 4));
+        let (read, _) = read_chunks(&dir, chunks.collect(), |region, at| {
+            let Some(bytes) = region.chunk(at)? else {
+                return Ok(None);
+            };
+            // On altı dev chunk belleği doldurmasın.
+            if bytes.len() > solid::MAX_CHUNK {
+                return Err(ReadError::Broken);
+            }
+            let good = surface::read(&bytes, at, self.kind);
+            Ok(good
+                .map_err(|_| ReadError::Broken)?
+                .is_some()
+                .then_some(bytes))
+        });
+        let mut chunks: [Option<surface::Chunk>; 16] = Default::default();
+        for (at, _, bytes) in &read {
+            let place = (at.1 - corner.1) * 4 + at.0 - corner.0;
+            chunks[place as usize] = surface::read(bytes, *at, self.kind).ok().flatten();
+        }
+        solid::piece(&chunks, self.kind, atlas)
+    }
+
     // ---- Sahne ----
 
     /// Alanın, her kare için ayrı değişikliklerle çizilmiş PNG'leri. Önbelleklere dokunmaz.
@@ -582,7 +619,7 @@ impl Dimension {
             });
             let width = size.0 as usize * draw::SCALE;
             let times = scale as usize / draw::SCALE;
-            *lock(&pngs[frame]) = encode(&enlarge(rgba, width, times), width * times);
+            *lock(&pngs[frame]) = png_file::encode(&enlarge(rgba, width, times), width * times);
         });
         let take = |png: Mutex<_>| png.into_inner().unwrap_or_else(PoisonError::into_inner);
         pngs.into_iter().map(take).collect()
@@ -606,7 +643,7 @@ impl Dimension {
 
     fn store(&self, zoom: u8, at: At, print: u64, pixels: &Pixels) -> Option<Vec<u8>> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let png = encode(&pixels.rgba, TILE)?;
+        let png = png_file::encode(&pixels.rgba, TILE)?;
         if pixels.whole {
             let path = self.path(zoom, at);
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
@@ -757,29 +794,6 @@ fn enlarge(rgba: Vec<u8>, width: usize, times: usize) -> Vec<u8> {
         }
     }
     out
-}
-
-fn encode(rgba: &[u8], width: usize) -> Option<Vec<u8>> {
-    let height = rgba.len() / 4 / width;
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    let (pixels, _) = rgba.as_chunks::<4>();
-    let opaque: Option<Vec<u8>> = pixels.iter().all(|p| p[3] == 255).then(|| {
-        let rgb = pixels.iter().flat_map(|p| [p[0], p[1], p[2]]);
-        rgb.collect()
-    });
-    encoder.set_color(match opaque {
-        Some(_) => png::ColorType::Rgb,
-        None => png::ColorType::Rgba,
-    });
-    let mut writer = encoder.write_header().ok()?;
-    writer
-        .write_image_data(opaque.as_deref().unwrap_or(rgba))
-        .ok()?;
-    writer.finish().ok()?;
-    Some(out)
 }
 
 /// Kendi önbelleğimizdeki PNG'yi açar; beklenmeyen boyut ya da biçim `None`.
