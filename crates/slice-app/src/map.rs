@@ -60,6 +60,30 @@ impl Walker {
             return;
         }
         self.at = next;
+        self.mark(next);
+    }
+
+    /// Servisten gelen yeni yer. Çok uzaksa ışınlanmıştır.
+    pub fn head_for(&mut self, spot: Spot) {
+        if distance(self.at, spot) > 40.0 {
+            self.trail.clear();
+            self.at = spot;
+        }
+        self.goal = spot;
+    }
+
+    /// Son bildirilen yere yumuşakça kayar.
+    pub fn glide(&mut self, dt: f32) {
+        let part = (dt * 2.0).min(1.0);
+        let next = (
+            self.at.0 + (self.goal.0 - self.at.0) * part,
+            self.at.1 + (self.goal.1 - self.at.1) * part,
+        );
+        self.at = next;
+        self.mark(next);
+    }
+
+    fn mark(&mut self, next: Spot) {
         if self
             .trail
             .back()
@@ -87,14 +111,27 @@ pub fn is_dry(map: &RgbaImage, at: Spot) -> bool {
     !(water || empty || lava)
 }
 
+/// Blok sınırları: `[x0, z0, x1, z1]`.
+pub type Room = [f32; 4];
+pub const SAMPLE: Room = [0.0, 0.0, SIZE.0, SIZE.1];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     pub center: Spot,
     /// Bir bloğun ekrandaki kenarı, piksel.
     pub scale: f32,
+    pub room: Room,
+    /// Gerçek dünyada kenarın dışı da görülebilir; örnek harita pencereyi hep doldurur.
+    pub loose: bool,
 }
 
 impl View {
+    /// Pencereyi dolduracak kadar yakınlaşmış kopyası.
+    pub fn filling(mut self, area: Spot) -> Self {
+        self.fit(area);
+        self
+    }
+
     pub fn place(&self, at: Spot, area: Spot) -> Spot {
         (
             (at.0 - self.center.0) * self.scale + area.0 * 0.5,
@@ -109,13 +146,27 @@ impl View {
         )
     }
 
-    /// Harita pencereyi hep doldursun, kenarında boşluk kalmasın.
+    /// Harita pencereden kaçmasın.
     pub fn fit(&mut self, area: Spot) {
-        let least = (area.0 / SIZE.0).max(area.1 / SIZE.1);
-        self.scale = self.scale.clamp(least, 40.0);
+        let [x0, z0, x1, z1] = self.room;
+        let (wide, tall) = ((x1 - x0).max(1.0), (z1 - z0).max(1.0));
+        if self.loose {
+            let least = (area.0 / wide).min(area.1 / tall) * 0.7;
+            self.scale = self.scale.clamp(least.clamp(0.02, 4.0), 40.0);
+            self.center.0 = self.center.0.clamp(x0, x0 + wide);
+            self.center.1 = self.center.1.clamp(z0, z0 + tall);
+            return;
+        }
+        self.scale = self.scale.clamp((area.0 / wide).max(area.1 / tall), 40.0);
         let half = (area.0 * 0.5 / self.scale, area.1 * 0.5 / self.scale);
-        self.center.0 = self.center.0.clamp(half.0, (SIZE.0 - half.0).max(half.0));
-        self.center.1 = self.center.1.clamp(half.1, (SIZE.1 - half.1).max(half.1));
+        self.center.0 = self
+            .center
+            .0
+            .clamp(x0 + half.0, (x1 - half.0).max(x0 + half.0));
+        self.center.1 = self
+            .center
+            .1
+            .clamp(z0 + half.1, (z1 - half.1).max(z0 + half.1));
     }
 
     pub fn pan(&mut self, dx: f32, dy: f32, area: Spot) {
@@ -151,6 +202,8 @@ mod tests {
         let mut view = View {
             center: (150.0, 95.0),
             scale: 9.6,
+            room: SAMPLE,
+            loose: false,
         };
         let before = view.spot((900.0, 300.0), AREA);
         view.zoom(0.4, (900.0, 300.0), AREA);
@@ -162,11 +215,24 @@ mod tests {
         let mut view = View {
             center: (0.0, 0.0),
             scale: 0.1,
+            room: SAMPLE,
+            loose: false,
         };
         view.fit(AREA);
         view.pan(5000.0, -9000.0, AREA);
         let (a, b) = (view.place((0.0, 0.0), AREA), view.place(SIZE, AREA));
         assert!(a.0 <= 0.01 && a.1 <= 0.01 && b.0 >= AREA.0 - 0.01 && b.1 >= AREA.1 - 0.01);
+    }
+
+    #[test]
+    fn reported_players_slide_and_teleport() {
+        let mut walker = Walker::new((0.0, 0.0));
+        walker.head_for((10.0, 0.0));
+        walker.glide(0.1);
+        assert!(walker.at.0 > 0.0 && walker.at.0 < 10.0);
+        walker.head_for((900.0, 0.0));
+        assert_eq!(walker.at, (900.0, 0.0));
+        assert!(walker.trail.is_empty());
     }
 
     #[test]

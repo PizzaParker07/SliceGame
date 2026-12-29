@@ -9,12 +9,16 @@ use gpui::{
     point, prelude::*, px, rgba, size,
 };
 use image::{RgbaImage, imageops};
+use slice_proto::{Ask, State};
 
 use crate::{
     art::{Art, Picture, frosted, hash, picture},
     data::{self, Person, Plugin},
     icons::icon,
-    map::{SIZE, Spot, View, Walker, is_dry},
+    live::{Live, MEMORY, Status},
+    map::{Room, SAMPLE, Spot, View, Walker, is_dry},
+    setup::state_word,
+    tiles::VOID,
     ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
 };
 
@@ -56,6 +60,10 @@ pub enum Field {
     Command,
     Say,
     Search,
+    /// Yeni sunucunun adı.
+    Name,
+    /// Silmeden önce yazılan ad.
+    Erase,
 }
 
 /// Fareyle sürüklenen şey.
@@ -67,6 +75,8 @@ pub enum Grab {
     },
     /// Ayarlardaki dikey sürgüler.
     Rule(usize),
+    /// Kişi sayısı ve bellek, yatay.
+    Draft(usize),
     Split,
     Time,
 }
@@ -80,6 +90,11 @@ pub struct Ground {
 }
 
 pub struct Shell {
+    /// Gerçek sunucuya bağlıyken dolu; örnek gezilirken boş.
+    pub live: Option<Live>,
+    pub picker: bool,
+    pub erasing: bool,
+    notice: Option<(SharedString, u32)>,
     pub page: Page,
     pub dim: usize,
     pub grounds: [Option<Ground>; 3],
@@ -110,14 +125,14 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    texts: [String; 3],
-    focus: [FocusHandle; 3],
-    clock: u32,
+    texts: [String; 5],
+    focus: [FocusHandle; 5],
+    pub clock: u32,
     pub searching: bool,
 }
 
 impl Shell {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(sample: bool, cx: &mut Context<Self>) -> Self {
         // Haritaların çözülmesi zaman alır; pencere beklemeden açılsın.
         for dim in 0..3 {
             let work = cx.background_executor().spawn(async move {
@@ -162,31 +177,21 @@ impl Shell {
         })
         .detach();
 
-        let people = data::people();
         let mut shell = Self {
+            live: None,
+            picker: false,
+            erasing: false,
+            notice: None,
             page: Page::Map,
             dim: 0,
             grounds: [None, None, None],
-            views: [
-                View {
-                    center: (128.0, 92.0),
-                    scale: 9.6,
-                },
-                View {
-                    center: (142.0, 82.0),
-                    scale: 9.6,
-                },
-                View {
-                    center: (130.0, 92.0),
-                    scale: 8.0,
-                },
-            ],
+            views: sample_views(),
             area: (1440.0, 900.0),
-            art: Art::new(people.len()),
-            walkers: people.iter().map(|p| Walker::new(p.home)).collect(),
-            speech: people.iter().map(|_| None).collect(),
-            people,
-            selected: Some(3),
+            art: Art::new(0),
+            walkers: Vec::new(),
+            speech: Vec::new(),
+            people: Vec::new(),
+            selected: None,
             follow: false,
             gone: Vec::new(),
             grab: None,
@@ -202,20 +207,49 @@ impl Shell {
             plugin: 3,
             backup: 3,
             chat: VecDeque::new(),
-            unread: 3,
+            unread: 0,
             log: VecDeque::new(),
             texts: Default::default(),
             focus: std::array::from_fn(|_| cx.focus_handle()),
             clock: 18 * 3600 + 38 * 60,
             searching: false,
         };
-        shell.say("Paper hazır, 25565 portu dinleniyor", LineKind::Info);
-        for (who, line) in &data::CHAT[..6] {
-            shell.clock += 41;
-            shell.speak(Some(*who), *line);
+        if sample {
+            shell.go_sample();
+        } else {
+            shell.go_live();
         }
-        shell.unread = 3;
         shell
+    }
+
+    /// Sunucu olmadan gezilebilen örnek.
+    pub fn go_sample(&mut self) {
+        self.live = None;
+        self.picker = false;
+        self.people = data::people();
+        self.walkers = self.people.iter().map(|p| Walker::new(p.home)).collect();
+        self.speech = self.people.iter().map(|_| None).collect();
+        self.art = Art::new(self.people.len());
+        self.views = sample_views();
+        self.gone.clear();
+        self.log.clear();
+        self.chat.clear();
+        self.dim = 0;
+        self.page = Page::Map;
+        self.selected = Some(3);
+        self.clock = 18 * 3600 + 38 * 60;
+        self.say("Paper hazır, 25565 portu dinleniyor", LineKind::Info);
+        for (who, line) in &data::CHAT[..6] {
+            self.clock += 41;
+            self.speak(Some(*who), *line);
+        }
+        self.unread = 3;
+        (0..3).for_each(|dim| self.warm_up(dim));
+    }
+
+    /// Kısa süre görünen bilgi.
+    pub fn tell(&mut self, text: impl Into<SharedString>) {
+        self.notice = Some((text.into(), self.clock + 7));
     }
 
     /// İzler açılışta boş görünmesin diye oyuncular biraz önceden yürür.
@@ -236,13 +270,38 @@ impl Shell {
     }
 
     fn tick(&mut self, frame: u32, cx: &mut Context<Self>) {
+        if self.live.is_some() {
+            self.live_tick(frame, cx);
+        } else {
+            self.sample_tick(frame);
+        }
+        if let (true, Some(i)) = (self.follow, self.selected)
+            && self.people[i].placed
+        {
+            self.dim = self.people[i].dim;
+            self.views[self.dim].center = self.walkers[i].at;
+        }
+        if frame.is_multiple_of(30) {
+            self.clock += 1;
+            let now = self.clock;
+            self.speech
+                .iter_mut()
+                .filter(|s| s.as_ref().is_some_and(|(_, end)| *end < now))
+                .for_each(|s| *s = None);
+            self.notice.take_if(|(_, end)| *end < now);
+        }
+        // Gerçek sunucuda kimse yoksa ekran boşuna çizilmez.
+        let moving = self.live.is_none() || self.online().next().is_some();
+        if moving && matches!(self.page, Page::Map | Page::Damage) || frame.is_multiple_of(30) {
+            cx.notify();
+        }
+    }
+
+    fn sample_tick(&mut self, frame: u32) {
         for (i, walker) in self.walkers.iter_mut().enumerate() {
             if let Some(ground) = &self.grounds[self.people[i].dim] {
                 walker.step(i, 0.033, |at| is_dry(&ground.source, at));
             }
-        }
-        if let (true, Some(i)) = (self.follow, self.selected) {
-            self.views[self.dim].center = self.walkers[i].at;
         }
         if self.playing {
             self.time += 0.0016;
@@ -252,12 +311,7 @@ impl Shell {
             }
         }
         if frame.is_multiple_of(30) {
-            self.clock += 1;
             let now = self.clock;
-            self.speech
-                .iter_mut()
-                .filter(|s| s.as_ref().is_some_and(|(_, end)| *end < now))
-                .for_each(|s| *s = None);
             if now.is_multiple_of(5) {
                 let pick = (hash(now as i32, 1, 9) * data::CHAT.len() as f32) as usize;
                 let (who, line) = data::CHAT[pick.min(data::CHAT.len() - 1)];
@@ -270,9 +324,6 @@ impl Shell {
                     LineKind::Info,
                 );
             }
-        }
-        if matches!(self.page, Page::Map | Page::Damage) || frame.is_multiple_of(30) {
-            cx.notify();
         }
     }
 
@@ -287,7 +338,7 @@ impl Shell {
     }
     pub fn here(&self) -> Vec<usize> {
         self.online()
-            .filter(|i| self.people[*i].dim == self.dim)
+            .filter(|i| self.people[*i].placed && self.people[*i].dim == self.dim)
             .collect()
     }
 
@@ -302,7 +353,10 @@ impl Shell {
     pub fn speak(&mut self, who: Option<usize>, line: impl Into<SharedString>) {
         let line = line.into();
         self.say(
-            format!("{} {line}", who.map_or("Sunucu", |i| self.people[i].name)),
+            format!(
+                "{} {line}",
+                who.map_or("Sunucu", |i| self.people[i].name.as_ref())
+            ),
             LineKind::Chat,
         );
         if let Some(i) = who {
@@ -319,9 +373,20 @@ impl Shell {
 
     pub fn show(&mut self, player: usize) {
         self.page = Page::Map;
-        self.dim = self.people[player].dim;
         self.selected = Some(player);
+        if !self.people[player].placed {
+            return;
+        }
+        self.dim = self.people[player].dim;
         self.views[self.dim].center = self.walkers[player].at;
+    }
+    /// Oyuncuyu atar. Gerçek sunucuda listeden çıkması servisten gelir.
+    pub fn kick(&mut self, player: usize) {
+        if self.live.is_some() {
+            self.run(&format!("kick {}", self.people[player].name));
+        } else {
+            self.remove(player, "sunucudan atıldı");
+        }
     }
     pub fn remove(&mut self, player: usize, how: &str) {
         self.gone.push(player);
@@ -340,13 +405,21 @@ impl Shell {
         if command.is_empty() {
             return;
         }
+        if let Some(live) = &mut self.live {
+            let line = command.to_owned();
+            live.send(|server| Ask::Console { server, line });
+            return;
+        }
         self.say(command.to_string(), LineKind::Command);
         let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
         let known = self.online().find(|i| self.people[*i].name == rest);
         match (name, known) {
             ("say", _) if !rest.is_empty() => self.speak(None, rest.to_string()),
             ("list", _) => {
-                let names: Vec<_> = self.online().map(|i| self.people[i].name).collect();
+                let names: Vec<_> = self
+                    .online()
+                    .map(|i| self.people[i].name.as_ref())
+                    .collect();
                 self.say(
                     format!("{} kişi: {}", names.len(), names.join(", ")),
                     LineKind::Info,
@@ -363,6 +436,9 @@ impl Shell {
         }
     }
 
+    pub fn take_text(&mut self, field: Field) -> String {
+        std::mem::take(&mut self.texts[field as usize])
+    }
     pub fn text(&self, field: Field) -> &str {
         &self.texts[field as usize]
     }
@@ -377,7 +453,13 @@ impl Shell {
                 let text = std::mem::take(text);
                 match field {
                     Field::Command => self.run(&text),
-                    Field::Say if !text.trim().is_empty() => self.speak(None, text),
+                    Field::Say if text.trim().is_empty() => {}
+                    Field::Say if self.live.is_some() => self.run(&format!("say {text}")),
+                    Field::Say => self.speak(None, text),
+                    Field::Name => {
+                        self.texts[Field::Name as usize] = text;
+                        self.create_server();
+                    }
                     Field::Search => {
                         let found = self.found(&text);
                         if let Some(i) = found.first() {
@@ -456,20 +538,82 @@ impl Shell {
             })
     }
 
-    /// Haritanın penceredeki yeri; buzlu camlar da bunu kullanır.
-    pub fn whole(&self) -> Bounds<Pixels> {
-        let view = self.view();
-        let at = view.place((0.0, 0.0), self.area);
+    /// Ekranda gerçek dünya mı var, yoksa örnek harita mı?
+    pub fn real(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|l| l.known && l.current.is_some() && !l.setup)
+    }
+
+    fn on_screen(&self, room: Room) -> Bounds<Pixels> {
+        let view = match self.live {
+            Some(_) if !self.real() => sample_views()[0].filling(self.area),
+            _ => self.view(),
+        };
+        let at = view.place((room[0], room[1]), self.area);
+        let side = |a: f32, b: f32| px((b - a) * view.scale);
         bounds(
             point(px(at.0), px(at.1)),
-            size(px(SIZE.0 * view.scale), px(SIZE.1 * view.scale)),
+            size(side(room[0], room[2]), side(room[1], room[3])),
         )
+    }
+
+    /// Haritanın görünen parçaları, alttan üste.
+    fn layers(&self) -> Vec<(Picture, Bounds<Pixels>)> {
+        let parts = match &self.live {
+            Some(live) if self.real() => {
+                live.tiles
+                    .layers(self.dim, &self.view(), self.area, live.most(self.dim))
+            }
+            _ => self
+                .sample_ground()
+                .map(|g| (g.full.clone(), SAMPLE))
+                .into_iter()
+                .collect(),
+        };
+        parts
+            .into_iter()
+            .map(|(p, room)| (p, self.on_screen(room)))
+            .collect()
+    }
+
+    /// Haritanın bulanık kopyası; buzlu camlar da bunu kullanır.
+    fn frost(&self) -> Option<(Picture, Bounds<Pixels>)> {
+        let (picture, room) = match &self.live {
+            Some(live) if self.real() => live.tiles.frost(self.dim)?,
+            _ => (self.sample_ground()?.frost.clone(), SAMPLE),
+        };
+        Some((picture, self.on_screen(room)))
+    }
+
+    fn sample_ground(&self) -> Option<&Ground> {
+        self.grounds[if self.live.is_some() { 0 } else { self.dim }].as_ref()
+    }
+
+    /// Boyutun küçük resmi, ortası ve bütün resmin eni.
+    pub fn thumb(
+        &self,
+        dim: usize,
+        middle: Spot,
+        wide: f32,
+        real: f32,
+    ) -> (Option<Picture>, Spot, f32) {
+        match &self.live {
+            Some(live) => {
+                let picture = live.cover(dim).and_then(|tile| live.tiles.get(dim, tile));
+                (picture, (0.5, 0.5), real)
+            }
+            None => (
+                self.grounds[dim].as_ref().map(|g| g.full.clone()),
+                middle,
+                wide,
+            ),
+        }
     }
 
     /// Buzlu cam panel: arkasında haritanın bulanık kopyası, haritayla birlikte kayar.
     pub fn glass(&self, radius: f32) -> Div {
-        let frost = self.grounds[self.dim].as_ref().map(|g| g.frost.clone());
-        let whole = self.whole();
+        let frost = self.frost();
         div()
             .occlude()
             .rounded(px(radius))
@@ -481,8 +625,8 @@ impl Shell {
                     |_, _, _| (),
                     move |area, _, window, _| {
                         let corners = Corners::all(px(radius));
-                        if let Some(frost) = frost {
-                            let _ = window.paint_image(area, whole, corners, frost, 0, false);
+                        if let Some((frost, at)) = frost {
+                            let _ = window.paint_image(area, at, corners, frost, 0, false);
                         }
                         window.paint_quad(fill(area, rgba(0x12161199)).corner_radii(corners));
                     },
@@ -520,6 +664,17 @@ impl Shell {
                 self.views[self.dim].pan(dx, dy, area);
             }
             Some(Grab::Rule(i)) => self.rules[*i] = along(&self.tracks[*i], true).max(0.05),
+            Some(Grab::Draft(i)) => {
+                let (i, part) = (*i, along(&self.tracks[*i], false));
+                let Some(live) = &mut self.live else { return };
+                if i == 0 {
+                    live.draft.0 = (part * 100.0).round().max(1.0) as u32;
+                } else {
+                    let [least, most] = MEMORY;
+                    let steps = (part * (most - least) as f32 / 512.0).round() as u32;
+                    live.draft.1 = least + steps * 512;
+                }
+            }
             Some(Grab::Split) => self.split = (f32::from(at.x) / self.area.0).clamp(0.08, 0.92),
             Some(Grab::Time) => {
                 self.time = along(&self.tracks[4], false);
@@ -530,19 +685,64 @@ impl Shell {
         cx.notify();
     }
 
-    fn header(&self, title: SharedString, about: String) -> impl IntoElement {
+    fn header(
+        &self,
+        title: SharedString,
+        about: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let menu = self.page == Page::Map;
         div()
             .absolute()
             .left(px(36.))
             .top(px(24.))
             .child(
                 div()
+                    .id("title")
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
                     .text_size(px(34.))
                     .line_height(px(40.))
                     .font_weight(FontWeight::BOLD)
-                    .child(title),
+                    .when(menu, |d| {
+                        d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                            this.picker ^= true;
+                            cx.notify();
+                        }))
+                    })
+                    .child(title)
+                    .when(menu, |d| d.child(icon("caret-down", 22., white(0.8)))),
             )
             .child(soft(15., about))
+    }
+
+    fn notice(&self) -> Option<impl IntoElement> {
+        let lost = self
+            .live
+            .as_ref()
+            .filter(|l| l.known)
+            .and_then(|l| match &l.status {
+                Status::Trouble(_) => Some("Servisle bağlantı koptu, yeniden bağlanılıyor".into()),
+                _ => None,
+            });
+        let text: SharedString = lost.or_else(|| self.notice.as_ref().map(|n| n.0.clone()))?;
+        let card = self
+            .glass(20.)
+            .relative()
+            .px(px(22.))
+            .py(px(13.))
+            .child(bold(15.5, text).relative());
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(168.))
+                .flex()
+                .justify_center()
+                .child(card),
+        )
     }
 
     fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -554,7 +754,7 @@ impl Shell {
                 let side = if on { 70. } else { 60. };
                 let badge = match page {
                     Page::Chat if self.unread > 0 && !on => Some(self.unread),
-                    Page::Damage if !self.restored && !on => Some(1),
+                    Page::Damage if self.live.is_none() && !self.restored && !on => Some(1),
                     _ => None,
                 };
                 let dark = page == Page::Chat;
@@ -737,10 +937,73 @@ impl Shell {
                                 cx.notify();
                             }))
                             .child(crate::ui::head(&self.art.faces[i], 34.))
-                            .child(bold(15., self.people[i].name))
+                            .child(bold(15., self.people[i].name.clone()))
                     }),
                 ))
             })
+    }
+
+    fn titles(&self) -> (SharedString, SharedString) {
+        let count = self.online().count();
+        let away = self.online().filter(|i| self.people[*i].dim == 1).count();
+        let here = self.here().len();
+        let live = self.live.as_ref();
+        let server = live.and_then(|l| l.server());
+        let name: SharedString = server.map_or("Köy SMP".into(), |s| s.name.clone().into());
+        let port = server.map_or(25565, |s| s.port);
+        let soon = "Gerçek sunucular için henüz hazır değil";
+        let (title, about): (SharedString, String) = match self.page {
+            Page::Map if let Some(server) = server => {
+                let state = state_word(&server.state);
+                let running = matches!(server.state, State::Running { .. });
+                (
+                    name,
+                    if running {
+                        format!("{count} kişi oyunda")
+                    } else {
+                        state.into()
+                    },
+                )
+            }
+            Page::Map if self.dim == 0 => (name, format!("{count} kişi oyunda, 214. gün")),
+            Page::Map => (
+                name,
+                format!("{}, {here} kişi burada", data::DIMS[self.dim]),
+            ),
+            Page::Players => (
+                "Oyuncular".into(),
+                format!("{count} kişi oyunda, {away} kişi Nether'da"),
+            ),
+            Page::Chat => ("Sohbet".into(), "Yazdığını oyundaki herkes görür".into()),
+            Page::Damage if live.is_some() => ("Zararlar".into(), soon.into()),
+            Page::Damage => (
+                "Baran'ın evini kim yıktı?".into(),
+                "Dün gece 23.12, 214 blok eksik".into(),
+            ),
+            Page::Console => ("Konsol".into(), format!("{name}, {port}")),
+            Page::Plugins if live.is_some() => ("Eklentiler".into(), soon.into()),
+            Page::Plugins => {
+                let on = self.plugins.iter().filter(|p| p.on).count();
+                (
+                    "Eklentiler".into(),
+                    format!("Paper, {} eklentinin {on} tanesi açık", self.plugins.len()),
+                )
+            }
+            Page::Worlds if live.is_some() => ("Dünyalar".into(), "Haritası çıkan alanlar".into()),
+            Page::Worlds => ("Dünyalar".into(), "Üç dünya, toplam 6,8 GB".into()),
+            Page::Backups if live.is_some() => ("Yedekler".into(), soon.into()),
+            Page::Backups => (
+                "Yedekler".into(),
+                "Bir ana dön, dünya o hâline gelsin".into(),
+            ),
+            Page::Settings => (
+                "Ayarlar".into(),
+                server.map_or("Değişenler hemen uygulanır".into(), |s| {
+                    format!("{}, {}", s.name, s.version)
+                }),
+            ),
+        };
+        (title, about.into())
     }
 
     /// Sürükleme bütün pencerede dinlenir; fare bir panelin üstünden geçince kopmasın.
@@ -778,14 +1041,17 @@ impl Shell {
 
     /// Harita ve üstündeki koyu geçiş. `dim` sayfalarda harita bulanıktır.
     fn backdrop(&self, blurred: bool) -> impl IntoElement {
-        let ground = self.grounds[self.dim].clone();
-        let whole = self.whole();
+        let frost = blurred.then(|| self.frost()).flatten();
+        let layers = if blurred { Vec::new() } else { self.layers() };
+        let void = self.real().then(|| c(VOID[self.dim]));
         canvas(
             |_, _, _| (),
             move |area, _, window, _| {
-                if let Some(ground) = ground {
-                    let image = if blurred { ground.frost } else { ground.full };
-                    let _ = window.paint_image(whole, whole, Corners::default(), image, 0, false);
+                if let Some(void) = void {
+                    window.paint_quad(fill(area, void));
+                }
+                for (image, at) in layers.into_iter().chain(frost) {
+                    let _ = window.paint_image(at, at, Corners::default(), image, 0, false);
                 }
                 if blurred {
                     window.paint_quad(fill(area, rgba(0x0A0F0870)));
@@ -818,38 +1084,15 @@ impl Render for Shell {
         let area = self.area;
         self.views[self.dim].fit(area);
 
-        let count = self.online().count();
-        let away = self.online().filter(|i| self.people[*i].dim == 1).count();
-        let on = self.plugins.iter().filter(|p| p.on).count();
-        let (title, about): (&str, String) = match self.page {
-            Page::Map if self.dim == 0 => ("Köy SMP", format!("{count} kişi oyunda, 214. gün")),
-            Page::Map => (
-                "Köy SMP",
-                format!(
-                    "{}, {} kişi burada",
-                    data::DIMS[self.dim],
-                    self.here().len()
-                ),
-            ),
-            Page::Players => (
-                "Oyuncular",
-                format!("{count} kişi oyunda, {away} kişi Nether'da"),
-            ),
-            Page::Chat => ("Sohbet", "Yazdığını oyundaki herkes görür".into()),
-            Page::Damage => (
-                "Baran'ın evini kim yıktı?",
-                "Dün gece 23.12, 214 blok eksik".into(),
-            ),
-            Page::Console => ("Konsol", "Köy SMP, 25565".into()),
-            Page::Plugins => (
-                "Eklentiler",
-                format!("Paper, {} eklentinin {on} tanesi açık", self.plugins.len()),
-            ),
-            Page::Worlds => ("Dünyalar", "Üç dünya, toplam 6,8 GB".into()),
-            Page::Backups => ("Yedekler", "Bir ana dön, dünya o hâline gelsin".into()),
-            Page::Settings => ("Ayarlar", "Değişenler hemen uygulanır".into()),
-        };
+        if !self.ready() {
+            let body = self.front_page(window, cx);
+            return self.frame(true, body, cx).child(self.corner(window, cx));
+        }
+        let (title, about) = self.titles();
+        let live = self.live.is_some();
         let body: AnyElement = match self.page {
+            Page::Damage | Page::Plugins | Page::Backups if live => self.soon_page(),
+            Page::Settings if live => self.server_page(window, cx),
             Page::Map => self.map_page(cx),
             Page::Players => self.players_page(cx),
             Page::Chat => self.chat_page(window, cx),
@@ -860,7 +1103,29 @@ impl Render for Shell {
             Page::Backups => self.backups_page(cx),
             Page::Settings => self.settings_page(cx),
         };
-        let blurred = !matches!(self.page, Page::Map | Page::Damage);
+        let blurred = self.page != Page::Map && (live || self.page != Page::Damage);
+        self.frame(blurred, body, cx)
+            .child(self.header(title, about, cx))
+            .child(self.dock(cx))
+            .children(self.notice())
+            .child(self.corner(window, cx))
+            .children((self.picker && self.page == Page::Map).then(|| self.server_menu(cx)))
+    }
+}
+
+/// Örnek haritaların açılış yerleri.
+pub fn sample_views() -> [View; 3] {
+    [(128.0, 92.0, 9.6), (142.0, 82.0, 9.6), (130.0, 92.0, 8.0)].map(|(x, z, scale)| View {
+        center: (x, z),
+        scale,
+        room: SAMPLE,
+        loose: false,
+    })
+}
+
+impl Shell {
+    /// Arka plan, gövde ve pencereyi taşıma şeridi.
+    fn frame(&self, blurred: bool, body: AnyElement, cx: &mut Context<Self>) -> Div {
         div()
             .relative()
             .size_full()
@@ -885,8 +1150,5 @@ impl Render for Shell {
                     .right_0()
                     .h(px(22.)),
             )
-            .child(self.header(title.into(), about))
-            .child(self.dock(cx))
-            .child(self.corner(window, cx))
     }
 }

@@ -3,10 +3,14 @@
 mod art;
 mod data;
 mod icons;
+mod link;
+mod live;
 mod map;
 mod map_page;
 mod pages;
+mod setup;
 mod shell;
+mod tiles;
 mod ui;
 
 use std::borrow::Cow;
@@ -17,9 +21,11 @@ use gpui::{
 };
 
 fn main() {
+    // Sunucu kurmadan gezmek için: slicegame --ornek
+    let sample = std::env::args().any(|a| a == "--ornek");
     gpui_platform::application()
         .with_assets(icons::Icons)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             let fonts: [&'static [u8]; 5] = [
                 include_bytes!("../assets/fonts/Geist-Regular.ttf"),
                 include_bytes!("../assets/fonts/Geist-Medium.ttf"),
@@ -44,7 +50,7 @@ fn main() {
                     window_decorations: Some(WindowDecorations::Client),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| shell::Shell::new(window, cx)),
+                move |_, cx| cx.new(|cx| shell::Shell::new(sample, cx)),
             );
             cx.spawn(async move |cx| {
                 window.await.expect("pencere açılamadı");

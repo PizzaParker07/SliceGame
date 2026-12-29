@@ -7,9 +7,10 @@ use gpui::{
 
 use crate::{
     art::{RUIN, Thing},
-    data::{BACKUPS, BAG, DIMS, MODES},
+    data::{BACKUPS, DIMS, MODES, Stack},
     icons::icon,
-    map::{SIZE, Spot, View},
+    live::MODE_WORDS,
+    map::{SAMPLE, SIZE, Spot, View},
     shell::{Field, Grab, LineKind, Page, Shell},
     ui::{RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, switch, white},
 };
@@ -54,6 +55,19 @@ fn span(minutes: u32) -> String {
 impl Shell {
     pub fn players_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut online: Vec<_> = self.online().collect();
+        if online.is_empty() {
+            return div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .child(big(40., "Şu an kimse yok"))
+                .child(soft(18., "Biri girince burada görünür"))
+                .into_any_element();
+        }
         online.sort_by_key(|i| std::cmp::Reverse(self.people[*i].minutes));
         let i = self
             .selected
@@ -84,8 +98,8 @@ impl Shell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(bold(17., person.name))
-                        .child(soft(14., MODES[person.mode])),
+                        .child(bold(17., person.name.clone()))
+                        .child(soft(14., person.mode.map_or("", |m| MODES[m]))),
                 )
                 .child(soft(15., DIMS[person.dim]))
                 .child(soft(15., span(person.minutes)).w(px(88.)).text_right())
@@ -93,7 +107,7 @@ impl Shell {
         let person = &self.people[i];
         let accent = self.accent();
         let modes = MODES.iter().enumerate().map(|(m, label)| {
-            let on = person.mode == m;
+            let on = person.mode == Some(m);
             div()
                 .id(*label)
                 .flex_1()
@@ -104,7 +118,12 @@ impl Shell {
                 .cursor_pointer()
                 .when(on, |d| d.bg(gpui::white()).text_color(ink()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.people[i].mode = m;
+                    if this.live.is_some() {
+                        let name = &this.people[i].name;
+                        this.run(&format!("gamemode {} {name}", MODE_WORDS[m]));
+                        return;
+                    }
+                    this.people[i].mode = Some(m);
                     this.say(
                         format!("{} artık {} modunda", this.people[i].name, MODES[m]),
                         LineKind::Info,
@@ -113,21 +132,26 @@ impl Shell {
                 }))
                 .child(bold(15.5, *label))
         });
-        let armour = ["shield", "t-shirt", "shield"].map(|glyph| {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(62.))
-                .rounded(px(12.))
-                .bg(white(0.11))
-                .child(icon(glyph, 30., c(0x8FE8E2)))
-        });
-        let line = |items: Vec<Option<(Thing, u32)>>, tone: f32| {
+        let armour = ["crown", "t-shirt", "shield", "navigation-arrow"]
+            .iter()
+            .zip(&person.armour);
+        let armour = armour
+            .take(if self.live.is_some() { 4 } else { 3 })
+            .map(|(glyph, item)| {
+                let worn = item.is_some() || self.live.is_none();
+                slot(&self.art, item.as_ref(), 62., 0.11).when(item.is_none(), |d| {
+                    d.child(icon(
+                        glyph,
+                        30.,
+                        if worn { c(0x8FE8E2) } else { white(0.22) },
+                    ))
+                })
+            });
+        let line = |items: Vec<Option<Stack>>, tone: f32| {
             div().flex().justify_between().children(
                 items
                     .into_iter()
-                    .map(|item| slot(&self.art, item, 62., tone))
+                    .map(|item| slot(&self.art, item.as_ref(), 62., tone))
                     .collect::<Vec<_>>(),
             )
         };
@@ -165,13 +189,19 @@ impl Shell {
                         .gap(px(24.))
                         .child(head(&self.art.faces[i], 104.))
                         .child(
-                            div().flex_1().min_w_0().child(big(48., person.name)).child(
-                                soft(
-                                    17.,
-                                    format!("Seviye {}, {}", person.level, DIMS[person.dim]),
-                                )
-                                .mt(px(6.)),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(big(48., person.name.clone()))
+                                .child(
+                                    soft(
+                                        17.,
+                                        person.level.map_or(DIMS[person.dim].into(), |l| {
+                                            format!("Seviye {l}, {}", DIMS[person.dim])
+                                        }),
+                                    )
+                                    .mt(px(6.)),
+                                ),
                         )
                         .child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -181,7 +211,7 @@ impl Shell {
                         ))
                         .child(round("out", "sign-out", "Sunucudan at", c(RED)).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.remove(i, "sunucudan atıldı");
+                                this.kick(i);
                                 cx.notify();
                             }),
                         )),
@@ -231,7 +261,9 @@ impl Shell {
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.))
-                                .children(BAG.chunks(9).map(|part| line(part.to_vec(), 0.11)))
+                                .children(
+                                    person.bag.chunks(9).map(|part| line(part.to_vec(), 0.11)),
+                                )
                                 .child(line(person.hotbar.to_vec(), 0.2).mt(px(9.))),
                         ),
                 );
@@ -272,7 +304,7 @@ impl Shell {
                                 d.rounded_bl(px(6.)).bg(gpui::white()).text_color(ink())
                             })
                             .when_some(*who, |d, i| {
-                                d.child(bold(13.5, self.people[i].name).opacity(0.6))
+                                d.child(bold(13.5, self.people[i].name.clone()).opacity(0.6))
                             })
                             .child(
                                 div()
@@ -603,6 +635,13 @@ impl Shell {
             .enumerate()
             .map(|(i, &(size, part, state, middle))| {
                 let on = i == self.dim;
+                let thumb = self.thumb(i, middle, 2000., 900.);
+                let area = self.live.as_ref().map(|l| l.area(i));
+                let size = match area {
+                    None => size.to_string(),
+                    Some(None) => "henüz üretilmedi".into(),
+                    Some(Some([x0, z0, x1, z1])) => format!("{} x {} blok", x1 - x0, z1 - z0),
+                };
                 let people = self.online().filter(|p| self.people[*p].dim == i).count();
                 let who = if people == 0 {
                     "Kimse yok".to_string()
@@ -615,12 +654,7 @@ impl Shell {
                     .min_w_0()
                     .overflow_hidden()
                     .rounded(px(36.))
-                    .child(crop(
-                        self.grounds[i].as_ref().map(|g| g.full.clone()),
-                        middle,
-                        2000.,
-                        36.,
-                    ))
+                    .child(crop(thumb.0, thumb.1, thumb.2, 36.))
                     .child(shade(36.))
                     .child(
                         div()
@@ -637,15 +671,17 @@ impl Shell {
                             .bottom(px(26.))
                             .child(big(if on { 58. } else { 42. }, DIMS[i]))
                             .child(soft(17., format!("{who}, {size}")).mt(px(6.)).mb(px(18.)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .mb(px(8.))
-                                    .child(bold(15., state))
-                                    .child(bold(15., format!("%{:.0}", part * 100.0))),
-                            )
-                            .child(bar(part, 8., c(0xA6F25C)))
+                            .when(area.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .justify_between()
+                                        .mb(px(8.))
+                                        .child(bold(15., state))
+                                        .child(bold(15., format!("%{:.0}", part * 100.0))),
+                                )
+                                .child(bar(part, 8., c(0xA6F25C)))
+                            })
                             .child(
                                 pill(
                                     ("open", i),
@@ -1046,6 +1082,8 @@ impl Shell {
         let view = View {
             center: (117.5, 82.0),
             scale: 30.0 * (area.1 / 900.0).max(0.8),
+            room: SAMPLE,
+            loose: false,
         };
         let ground = self.grounds[0].as_ref().map(|g| g.full.clone());
         let (ruin, split, restored) = (self.art.ruin.clone(), self.split, self.restored);
@@ -1141,7 +1179,7 @@ impl Shell {
                 .child(
                     div()
                         .flex_1()
-                        .child(bold(15.5, self.people[i].name))
+                        .child(bold(15.5, self.people[i].name.clone()))
                         .child(soft(14.5, about))
                         .child(bar(part, 6., c(0xFF6B57)).mt(px(7.))),
                 )
@@ -1171,7 +1209,18 @@ impl Shell {
                     .flex()
                     .justify_between()
                     .mt(px(11.))
-                    .children(lost.map(|(t, n)| slot(&self.art, Some((t, n)), 52., 0.11))),
+                    .children(lost.map(|(t, n)| {
+                        slot(
+                            &self.art,
+                            Some(&Stack {
+                                thing: Some(t),
+                                name: "".into(),
+                                count: n,
+                            }),
+                            52.,
+                            0.11,
+                        )
+                    })),
             );
         let accent = self.accent();
         let banned = self.gone.contains(&9);

@@ -1,22 +1,98 @@
 //! Örnek Minecraft verisi. Servis bağlanınca bu dosya kalkacak.
 
+use gpui::SharedString;
+
 use crate::{art::Thing, map::Spot};
 use Thing::*;
 
 pub const DIMS: [&str; 3] = ["Dünya", "Nether", "End"];
 pub const MODES: [&str; 4] = ["Hayatta kalma", "Yaratıcı", "Macera", "İzleyici"];
 
+/// Bir yuvadaki eşya. Resmi olmayan eşya adının başıyla gösterilir.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stack {
+    pub thing: Option<Thing>,
+    pub name: SharedString,
+    pub count: u32,
+}
+
+impl Stack {
+    pub fn from_id(id: &str, count: u32) -> Self {
+        let name = id.split_once(':').map_or(id, |(_, name)| name);
+        let ends = |tail: &str| name.ends_with(tail);
+        let thing = match name {
+            "bow" | "crossbow" => Some(Bow),
+            "bread" => Some(Bread),
+            "diamond" => Some(Diamond),
+            "ender_pearl" => Some(Pearl),
+            "stone" | "cobblestone" | "andesite" | "cobbled_deepslate" | "gravel" => Some(Stone),
+            "grass_block" | "dirt" => Some(Grass),
+            "sand" | "sandstone" => Some(Sand),
+            "obsidian" => Some(Obsidian),
+            "tnt" => Some(Tnt),
+            _ if ends("_sword") => Some(Sword),
+            _ if ends("_pickaxe") => Some(Pickaxe),
+            _ if ends("apple") => Some(Apple),
+            _ if ends("torch") => Some(Torch),
+            _ if ends("_planks") => Some(Planks),
+            _ if ends("_log") || ends("_wood") => Some(Log),
+            _ if ends("glass") => Some(Glass),
+            _ => None,
+        };
+        Self {
+            thing,
+            name: name.replace('_', " ").into(),
+            count,
+        }
+    }
+}
+
 pub struct Person {
-    pub name: &'static str,
+    pub name: SharedString,
     pub dim: usize,
+    /// Yeri biliniyor mu? Bilinmiyorsa haritada görünmez.
+    pub placed: bool,
+    pub height: f32,
     pub home: Spot,
-    pub hearts: usize,
-    pub food: usize,
-    pub level: u32,
+    pub hearts: Option<usize>,
+    pub food: Option<usize>,
+    pub level: Option<u32>,
     pub progress: f32,
-    pub mode: usize,
+    pub mode: Option<usize>,
     pub minutes: u32,
-    pub hotbar: [Option<(Thing, u32)>; 9],
+    pub hotbar: [Option<Stack>; 9],
+    pub bag: Vec<Option<Stack>>,
+    /// Baştan ayağa.
+    pub armour: [Option<Stack>; 4],
+}
+
+impl Person {
+    pub fn stranger(name: &str) -> Self {
+        Self {
+            name: name.to_owned().into(),
+            dim: 0,
+            placed: false,
+            height: 64.0,
+            home: (0.0, 0.0),
+            hearts: None,
+            food: None,
+            level: None,
+            progress: 0.0,
+            mode: None,
+            minutes: 0,
+            hotbar: Default::default(),
+            bag: vec![None; 27],
+            armour: Default::default(),
+        }
+    }
+}
+
+fn stack(item: Option<(Thing, u32)>) -> Option<Stack> {
+    item.map(|(thing, count)| Stack {
+        thing: Some(thing),
+        name: "".into(),
+        count,
+    })
 }
 
 #[rustfmt::skip]
@@ -24,8 +100,12 @@ pub fn people() -> Vec<Person> {
     let kit = [Some((Sword, 1)), Some((Pickaxe, 1)), Some((Bow, 1)), Some((Bread, 14)), Some((Torch, 64)), Some((Stone, 64)), Some((Planks, 48)), Some((Pearl, 3)), None];
     let light = [Some((Pickaxe, 1)), Some((Bread, 6)), Some((Torch, 31)), Some((Grass, 9)), None, None, None, None, None];
     let deep = [Some((Sword, 1)), Some((Bow, 1)), Some((Pickaxe, 1)), Some((Apple, 5)), Some((Obsidian, 14)), Some((Torch, 22)), Some((Pearl, 6)), None, None];
-    let p = |name, dim, home, hearts, food, level, mode, minutes, hotbar| Person {
-        name, dim, home, hearts, food, level, progress: (level * 37 % 100) as f32 / 100.0, mode, minutes, hotbar,
+    let p = |name: &str, dim, home, hearts, food, level: u32, mode, minutes, hotbar: [Option<(Thing, u32)>; 9]| Person {
+        dim, placed: true, home, hearts: Some(hearts), food: Some(food), level: Some(level), mode: Some(mode), minutes,
+        progress: (level * 37 % 100) as f32 / 100.0,
+        hotbar: hotbar.map(stack),
+        bag: BAG.map(stack).to_vec(),
+        ..Person::stranger(name)
     };
     vec![
         p("Baran", 0, (109.0, 76.0), 10, 9, 21, 0, 220, light),
@@ -46,7 +126,7 @@ pub fn people() -> Vec<Person> {
 }
 
 #[rustfmt::skip]
-pub const BAG: [Option<(Thing, u32)>; 27] = [
+const BAG: [Option<(Thing, u32)>; 27] = [
     Some((Stone, 64)), Some((Stone, 64)), Some((Planks, 48)), Some((Glass, 20)), Some((Diamond, 7)), Some((Log, 32)), None, Some((Sand, 12)), None,
     Some((Grass, 9)), None, Some((Apple, 5)), Some((Obsidian, 4)), None, Some((Tnt, 2)), None, None, Some((Torch, 31)),
     None, None, None, Some((Planks, 64)), None, None, None, None, None,
@@ -135,3 +215,20 @@ pub const BACKUPS: [(&str, &str, &str, Spot); 5] = [
         (0.72, 0.38),
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_get_the_closest_picture() {
+        let thing = |id| Stack::from_id(id, 1).thing;
+        assert_eq!(thing("minecraft:netherite_sword"), Some(Sword));
+        assert_eq!(thing("minecraft:stripped_oak_log"), Some(Log));
+        assert_eq!(thing("minecraft:elytra"), None);
+        assert_eq!(
+            Stack::from_id("minecraft:oak_boat", 1).name.as_ref(),
+            "oak boat"
+        );
+    }
+}

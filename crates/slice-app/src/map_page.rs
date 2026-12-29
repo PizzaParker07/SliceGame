@@ -8,8 +8,8 @@ use gpui::{
 use crate::{
     data::DIMS,
     icons::icon,
-    map::View,
-    shell::{Grab, LineKind, Page, Shell},
+    live::opening,
+    shell::{Grab, LineKind, Page, Shell, sample_views},
     ui::{RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, tip, white},
 };
 
@@ -50,11 +50,12 @@ impl Shell {
             }))
             .child(self.trail())
             .children(self.markers(cx))
-            .child(self.party(cx))
+            .children(self.party(cx))
             .child(self.dims(cx))
-            .child(self.numbers())
+            .children(self.numbers())
             .child(self.zoom(cx))
             .children(self.card(cx))
+            .children(self.state_card(cx))
             .into_any_element()
     }
 
@@ -143,7 +144,7 @@ impl Shell {
                                     .child(head(&self.art.faces[i], side)),
                             ),
                     )
-                    .when(!on, |d| d.child(tag(self.people[i].name)))
+                    .when(!on, |d| d.child(tag(self.people[i].name.clone())))
                     .into_any_element(),
             );
             if let Some((line, _)) = &self.speech[i] {
@@ -174,8 +175,11 @@ impl Shell {
     }
 
     /// Üstteki oyuncu şeridi.
-    fn party(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn party(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let here = self.here();
+        if here.is_empty() {
+            return None;
+        }
         let more = here.len().saturating_sub(8);
         let faces = here.iter().take(8).copied().map(|i| {
             div()
@@ -186,43 +190,47 @@ impl Shell {
                 .gap(px(4.))
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.8))
-                .tooltip(tip(self.people[i].name))
+                .tooltip(tip(self.people[i].name.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.show(i);
                     cx.notify();
                 }))
                 .child(head(&self.art.faces[i], 42.))
-                .child(bar(self.people[i].hearts as f32 / 10.0, 4., c(0xFF5A4D)))
+                .when_some(self.people[i].hearts, |d, hearts| {
+                    d.child(bar(hearts as f32 / 10.0, 4., c(0xFF5A4D)))
+                })
         });
-        div()
-            .absolute()
-            .top(px(24.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                self.glass(22.)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .h(px(68.))
-                    .px(px(13.))
-                    .children(faces)
-                    .child(
-                        bold(
-                            15.,
-                            if more > 0 {
-                                format!("+{more}")
-                            } else {
-                                format!("{} kişi", here.len())
-                            },
-                        )
-                        .px(px(6.))
-                        .relative(),
-                    ),
-            )
+        Some(
+            div()
+                .absolute()
+                .top(px(24.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    self.glass(22.)
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .h(px(68.))
+                        .px(px(13.))
+                        .children(faces)
+                        .child(
+                            bold(
+                                15.,
+                                if more > 0 {
+                                    format!("+{more}")
+                                } else {
+                                    format!("{} kişi", here.len())
+                                },
+                            )
+                            .px(px(6.))
+                            .relative(),
+                        ),
+                ),
+        )
     }
 
     fn dims(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -230,6 +238,7 @@ impl Shell {
         let accent = self.accent();
         let items = (0..3).map(|i| {
             let on = i == self.dim;
+            let thumb = self.thumb(i, MIDDLE[i], 900., 190.);
             div()
                 .id(("dim", i))
                 .relative()
@@ -251,12 +260,7 @@ impl Shell {
                         .w(px(90.))
                         .h(px(74.))
                         .rounded(px(17.))
-                        .child(crop(
-                            self.grounds[i].as_ref().map(|g| g.full.clone()),
-                            MIDDLE[i],
-                            900.,
-                            17.,
-                        ))
+                        .child(crop(thumb.0, thumb.1, thumb.2, 17.))
                         .child(
                             div()
                                 .absolute()
@@ -285,8 +289,8 @@ impl Shell {
             )
     }
 
-    fn numbers(&self) -> impl IntoElement {
-        let item = |value: &'static str, label: &'static str| {
+    fn numbers(&self) -> Option<impl IntoElement> {
+        let item = |value: String, label: &'static str| {
             div()
                 .relative()
                 .child(
@@ -298,23 +302,44 @@ impl Shell {
                 )
                 .child(soft(13., label))
         };
-        let (tps, ram, area) = [
-            ("20", "3,1 GB", "812"),
-            ("19,6", "3,4 GB", "146"),
-            ("20", "2,9 GB", "61"),
-        ][self.dim];
-        self.glass(26.)
-            .absolute()
-            .left(px(28.))
-            .bottom(px(28.))
-            .flex()
-            .items_center()
-            .gap(px(26.))
-            .h(px(84.))
-            .px(px(24.))
-            .child(item(tps, "TPS"))
-            .child(item(ram, "Bellek"))
-            .child(item(area, "Yüklü alan"))
+        let comma = |value: f32| format!("{value:.1}").replace(".0", "").replace('.', ",");
+        let values = match &self.live {
+            Some(live) => {
+                let stats = live.stats?;
+                [
+                    (stats.tps.map_or("...".into(), comma), "TPS"),
+                    (
+                        format!("{} GB", comma(stats.memory_mb as f32 / 1024.0)),
+                        "Bellek",
+                    ),
+                    (format!("%{:.0}", stats.cpu), "İşlemci"),
+                ]
+            }
+            None => {
+                let (tps, ram, area) = [
+                    ("20", "3,1 GB", "812"),
+                    ("19,6", "3,4 GB", "146"),
+                    ("20", "2,9 GB", "61"),
+                ][self.dim];
+                [
+                    (tps.into(), "TPS"),
+                    (ram.into(), "Bellek"),
+                    (area.into(), "Yüklü alan"),
+                ]
+            }
+        };
+        Some(
+            self.glass(26.)
+                .absolute()
+                .left(px(28.))
+                .bottom(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(26.))
+                .h(px(84.))
+                .px(px(24.))
+                .children(values.map(|(value, label)| item(value, label))),
+        )
     }
 
     fn zoom(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -349,20 +374,20 @@ impl Shell {
             .child(press("minus", "Uzaklaş", |s| by(s, -0.35), cx))
             .child(press(
                 "crosshair-simple",
-                "Köyün ortası",
+                "Ortala",
                 |s| {
                     s.follow = false;
-                    s.views[s.dim] = View {
-                        center: (128.0, 92.0),
-                        scale: 9.6,
-                    };
+                    let room = s.live.as_ref().and_then(|l| l.area(s.dim));
+                    s.views[s.dim] = room.map_or(sample_views()[s.dim], opening);
                 },
                 cx,
             ))
     }
 
     fn card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let i = self.selected.filter(|i| self.people[*i].dim == self.dim)?;
+        let i = self.selected.filter(|i| {
+            self.people[*i].placed && self.people[*i].dim == self.dim && !self.gone.contains(i)
+        })?;
         let person = &self.people[i];
         let at = self.walkers[i].at;
         let (x, y) = self.view().place(at, self.area);
@@ -377,7 +402,10 @@ impl Shell {
         let left = left.clamp(160.0, (self.area.0 - width - 28.0).max(160.0));
         let top = (y - height * 0.5).clamp(112.0, (self.area.1 - height - 150.0).max(112.0));
         let accent = self.accent();
-        let place = if self.dim == 0 && crate::map::distance(at, (126.0, 92.0)) < 9.0 {
+        let place = if self.live.is_none()
+            && self.dim == 0
+            && crate::map::distance(at, (126.0, 92.0)) < 9.0
+        {
             "Köy meydanı"
         } else {
             DIMS[self.dim]
@@ -403,9 +431,15 @@ impl Shell {
                                         .text_size(px(25.))
                                         .line_height(px(29.))
                                         .font_weight(FontWeight::BOLD)
-                                        .child(person.name),
+                                        .child(person.name.clone()),
                                 )
-                                .child(soft(14.5, format!("{place}, {:.0} 64 {:.0}", at.0, at.1))),
+                                .child(soft(
+                                    14.5,
+                                    format!(
+                                        "{place}, {:.0} {:.0} {:.0}",
+                                        at.0, person.height, at.1
+                                    ),
+                                )),
                         )
                         .child(
                             div()
@@ -418,7 +452,7 @@ impl Shell {
                                         .line_height(px(29.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(c(0xB7FF70))
-                                        .child(person.level.to_string()),
+                                        .child(person.level.map_or("".into(), |l| l.to_string())),
                                 )
                                 .child(soft(13., "Seviye")),
                         ),
@@ -452,7 +486,7 @@ impl Shell {
                         .mt(px(15.))
                         .mb(px(17.))
                         .children(person.hotbar.iter().enumerate().map(|(n, item)| {
-                            slot(&self.art, *item, 35., 0.11)
+                            slot(&self.art, item.as_ref(), 35., 0.11)
                                 .when(n == 0, |d| d.border_2().border_color(gpui::white()))
                         })),
                 )
@@ -499,7 +533,7 @@ impl Shell {
                             round("kick", "sign-out", "Sunucudan at", c(RED))
                                 .size(px(46.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove(i, "sunucudan atıldı");
+                                    this.kick(i);
                                     cx.notify();
                                 })),
                         ),

@@ -8,8 +8,9 @@ use gpui::{
 
 use crate::{
     art::{Art, Picture},
+    data::Stack,
     icons::icon,
-    map::{SIZE, Spot},
+    map::Spot,
 };
 
 pub fn c(hex: u32) -> Hsla {
@@ -40,8 +41,9 @@ impl Render for Tip {
             .child(self.0.clone())
     }
 }
-pub fn tip(label: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_, cx| cx.new(|_| Tip(label.into())).into()
+pub fn tip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let label = label.into();
+    move |_, cx| cx.new(|_| Tip(label.clone())).into()
 }
 
 pub fn text(size: f32, weight: FontWeight, value: impl Into<SharedString>) -> Div {
@@ -143,7 +145,8 @@ pub fn head(face: &Picture, side: f32) -> gpui::Img {
         .object_fit(ObjectFit::Cover)
 }
 /// On kalp ya da on but.
-pub fn meter(full: &Picture, empty: &Picture, value: usize, side: f32) -> Div {
+pub fn meter(full: &Picture, empty: &Picture, value: Option<usize>, side: f32) -> Div {
+    let Some(value) = value else { return div() };
     div()
         .flex()
         .flex_none()
@@ -157,7 +160,7 @@ pub fn meter(full: &Picture, empty: &Picture, value: usize, side: f32) -> Div {
             .size(px(side))
         }))
 }
-pub fn slot(art: &Art, item: Option<(crate::art::Thing, u32)>, side: f32, tone: f32) -> Div {
+pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
     div()
         .relative()
         .flex()
@@ -167,12 +170,20 @@ pub fn slot(art: &Art, item: Option<(crate::art::Thing, u32)>, side: f32, tone: 
         .size(px(side))
         .rounded(px(side * 0.18))
         .bg(white(tone))
-        .when_some(item, |d, (thing, count)| {
-            d.child(
-                img(art.thing(thing).clone())
-                    .size(px(side * 0.6))
-                    .object_fit(ObjectFit::Contain),
-            )
+        .when_some(item, |d, item| {
+            let count = item.count;
+            match item.thing {
+                Some(thing) => d.child(
+                    img(art.thing(thing).clone())
+                        .size(px(side * 0.6))
+                        .object_fit(ObjectFit::Contain),
+                ),
+                // Resmi olmayan eşya: adının başı.
+                None => {
+                    let short: String = item.name.chars().take(3).collect();
+                    d.child(bold(side * 0.27, short))
+                }
+            }
             .when(count > 1 && side > 45.0, |d| {
                 d.child(
                     div()
@@ -194,7 +205,11 @@ pub fn crop(picture: Option<Picture>, middle: Spot, wide: f32, radius: f32) -> i
                 window.paint_quad(fill(area, white(0.06)).corner_radii(px(radius)));
                 return;
             };
-            let whole = size(px(wide), px(wide * SIZE.1 / SIZE.0));
+            let real = picture.size(0);
+            let whole = size(
+                px(wide),
+                px(wide * real.height.0 as f32 / real.width.0 as f32),
+            );
             let at = |a: Pixels, room: Pixels, whole: Pixels, part: f32| {
                 a + (room * 0.5 - whole * part).clamp(room.min(whole) - whole, px(0.))
             };

@@ -1,0 +1,339 @@
+//! Servisle bağlantı. Ağ işleri kendi iş parçacıklarında döner, arayüz hiç beklemez.
+
+use std::{
+    env, fs,
+    io::{ErrorKind, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, Sender, TryRecvError, channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use image::{RgbaImage, imageops};
+use slice_proto::{Ask, PROTOCOL, ServerId, Tile, ToClient, ToService, World};
+use tungstenite::{Message, WebSocket};
+
+use crate::art::{Picture, picture};
+
+/// Bulanık kopya için küçültülmüş karonun kenarı.
+pub const SMALL: u32 = 32;
+
+pub struct Drawn {
+    pub picture: Picture,
+    pub small: RgbaImage,
+}
+
+pub struct TileAsk {
+    pub server: ServerId,
+    pub world: World,
+    pub tile: Tile,
+}
+
+pub enum News {
+    Online,
+    Offline(String),
+    Message(ToClient),
+    /// `Ok(None)`: karo yok. `Err`: alınamadı, sonra yeniden istenmeli.
+    Tile(TileAsk, Result<Option<Drawn>, ()>),
+}
+
+pub struct Link {
+    asks: Sender<ToService>,
+    tiles: Sender<TileAsk>,
+    pub news: Receiver<News>,
+    last: u64,
+}
+
+#[derive(Clone)]
+struct Door {
+    port: u16,
+    token: String,
+}
+
+impl Link {
+    pub fn open() -> Self {
+        let (asks, asked) = channel();
+        let (tiles, wanted) = channel::<TileAsk>();
+        let (tell, news) = channel();
+        let door = Arc::new(Mutex::new(None::<Door>));
+        let wanted = Arc::new(Mutex::new(wanted));
+        for _ in 0..3 {
+            let (door, wanted, tell) = (door.clone(), wanted.clone(), tell.clone());
+            thread::spawn(move || {
+                loop {
+                    let next = wanted.lock().map(|w| w.recv());
+                    let Ok(Ok(ask)) = next else { return };
+                    let door = door.lock().ok().and_then(|d| d.clone());
+                    let got = door.ok_or(()).and_then(|door| fetch(&door, &ask));
+                    if tell.send(News::Tile(ask, got)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        thread::spawn(move || {
+            let mut launched = None;
+            loop {
+                let end = talk(&asked, &tell, &door, &mut launched);
+                let Err(why) = end else { return };
+                if tell.send(News::Offline(why)).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+        });
+        Self {
+            asks,
+            tiles,
+            news,
+            last: 0,
+        }
+    }
+
+    /// Yanıtta geri gelecek numarayı döner.
+    pub fn ask(&mut self, ask: Ask) -> u64 {
+        self.last += 1;
+        let _ = self.asks.send(ToService { id: self.last, ask });
+        self.last
+    }
+
+    pub fn tile(&self, ask: TileAsk) {
+        let _ = self.tiles.send(ask);
+    }
+}
+
+/// Servisteki `files::home` ile aynı yer.
+fn home() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("SLICEGAME_HOME").filter(|h| !h.is_empty()) {
+        return Some(home.into());
+    }
+    if cfg!(windows) {
+        return Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("SliceGame"));
+    }
+    Some(PathBuf::from(env::var_os("HOME")?).join(".local/share/slicegame"))
+}
+
+fn knock() -> Option<(TcpStream, Door)> {
+    let home = home()?;
+    let about = fs::read(home.join("service.json")).ok()?;
+    let about: serde_json::Value = serde_json::from_slice(&about).ok()?;
+    let port = u16::try_from(about.get("port")?.as_u64()?).ok()?;
+    let token = fs::read_to_string(home.join("token"))
+        .ok()?
+        .trim()
+        .to_owned();
+    let door = Door { port, token };
+    Some((dial(&door).ok()?, door))
+}
+
+fn dial(door: &Door) -> std::io::Result<TcpStream> {
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, door.port));
+    TcpStream::connect_timeout(&at, Duration::from_secs(1))
+}
+
+/// Servis uygulamanın yanında durur ve uygulama kapanınca çalışmaya devam eder.
+fn launch() -> Result<(), String> {
+    let name = if cfg!(windows) {
+        "slice-service.exe"
+    } else {
+        "slice-service"
+    };
+    let path = env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(name);
+    if !path.is_file() {
+        return Err(format!("{name} uygulamanın yanında bulunamadı"));
+    }
+    let mut command = Command::new(path);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        command.creation_flags(0x0800_0000 | 0x0000_0200);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Servis başlatılamadı: {e}"))?;
+    // Servis bizden önce kapanırsa ölü süreç kalmasın.
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn connect(launched: &mut Option<Instant>) -> Result<(TcpStream, Door), String> {
+    if let Some(found) = knock() {
+        return Ok(found);
+    }
+    if launched.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
+        launch()?;
+        *launched = Some(Instant::now());
+    }
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(100));
+        if let Some(found) = knock() {
+            return Ok(found);
+        }
+    }
+    Err("Servis yanıt vermiyor".into())
+}
+
+/// Bağlantı kopana kadar konuşur. `Ok`: arayüz kapandı.
+fn talk(
+    asked: &Receiver<ToService>,
+    tell: &Sender<News>,
+    door: &Mutex<Option<Door>>,
+    launched: &mut Option<Instant>,
+) -> Result<(), String> {
+    let (stream, found) = connect(launched)?;
+    let lost = |e: &dyn std::fmt::Display| format!("Servisle bağlantı koptu: {e}");
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let url = format!("ws://127.0.0.1:{}/v1", found.port);
+    let (mut socket, _) = tungstenite::client(url, stream).map_err(|e| lost(&e))?;
+    let hello = Ask::Hello {
+        protocol: PROTOCOL,
+        token: found.token.clone(),
+    };
+    send(&mut socket, &ToService { id: 0, ask: hello }).map_err(|e| lost(&e))?;
+    match socket.read().map_err(|e| lost(&e))? {
+        Message::Text(text) => match serde_json::from_str(&text) {
+            Ok(ToClient::Reply { .. }) => {}
+            Ok(ToClient::Failed { message, .. }) => return Err(message),
+            _ => return Err("Servis beklenmedik bir yanıt verdi".into()),
+        },
+        _ => return Err("Servis bağlantıyı kabul etmedi".into()),
+    }
+    let _ = socket
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(25)));
+    if let Ok(mut door) = door.lock() {
+        *door = Some(found);
+    }
+    // Kopukken biriken istekler eskidi; arayüz her şeyi yeniden soracak.
+    while asked.try_recv().is_ok() {}
+    if tell.send(News::Online).is_err() {
+        return Ok(());
+    }
+    loop {
+        loop {
+            match asked.try_recv() {
+                Ok(ask) => send(&mut socket, &ask).map_err(|e| lost(&e))?,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                // Tanımadığımız haber yeni bir servisten gelmiş olabilir; atlanır.
+                if let Ok(message) = serde_json::from_str(&text)
+                    && tell.send(News::Message(message)).is_err()
+                {
+                    return Ok(());
+                }
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => return Err(lost(&e)),
+        }
+    }
+}
+
+fn send(socket: &mut WebSocket<TcpStream>, ask: &ToService) -> Result<(), String> {
+    let text = serde_json::to_string(ask).map_err(|e| e.to_string())?;
+    socket.send(Message::text(text)).map_err(|e| e.to_string())
+}
+
+fn world_name(world: World) -> &'static str {
+    match world {
+        World::Overworld => "overworld",
+        World::Nether => "nether",
+        World::End => "end",
+    }
+}
+
+fn fetch(door: &Door, ask: &TileAsk) -> Result<Option<Drawn>, ()> {
+    let mut stream = dial(door).map_err(drop)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let Tile { zoom, x, z } = ask.tile;
+    write!(
+        stream,
+        "GET /v1/servers/{}/worlds/{}/tiles/{zoom}/{x}/{z}.png HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        ask.server.0,
+        world_name(ask.world),
+        door.port,
+        door.token
+    )
+    .map_err(drop)?;
+    let mut answer = Vec::new();
+    stream
+        .take(16 << 20)
+        .read_to_end(&mut answer)
+        .map_err(drop)?;
+    let Some(png) = body(&answer)? else {
+        return Ok(None);
+    };
+    let full = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(drop)?
+        .into_rgba8();
+    Ok(Some(drawn(full, zoom)))
+}
+
+pub fn drawn(full: RgbaImage, zoom: u8) -> Drawn {
+    let small = imageops::resize(&full, SMALL, SMALL, imageops::FilterType::Triangle);
+    // En yakın karoda bloklar büyür; önceden büyütmek kenarlarını keskin tutar.
+    let full = if zoom == 0 {
+        imageops::resize(
+            &full,
+            full.width() * 2,
+            full.height() * 2,
+            imageops::FilterType::Nearest,
+        )
+    } else {
+        full
+    };
+    Drawn {
+        picture: picture(full),
+        small,
+    }
+}
+
+/// `Ok(None)`: 404.
+fn body(answer: &[u8]) -> Result<Option<&[u8]>, ()> {
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").ok_or(())?;
+    let head = std::str::from_utf8(&answer[..end]).map_err(drop)?;
+    match head.split_ascii_whitespace().nth(1) {
+        Some("200") => Ok(Some(&answer[end + 4..])),
+        Some("404") => Ok(None),
+        _ => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_split_by_status() {
+        assert_eq!(
+            body(b"HTTP/1.1 200 OK\r\na: b\r\n\r\npng"),
+            Ok(Some(&b"png"[..]))
+        );
+        assert_eq!(body(b"HTTP/1.1 404 Not Found\r\n\r\n"), Ok(None));
+        assert_eq!(body(b"HTTP/1.1 401 Unauthorized\r\n\r\n"), Err(()));
+        assert_eq!(body(b"HTTP/1.1 200 OK"), Err(()));
+    }
+}

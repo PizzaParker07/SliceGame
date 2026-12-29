@@ -1,0 +1,583 @@
+//! Gerçek sunucu: servisten gelen haberleri ekranın durumuna çevirir.
+
+use std::{collections::HashMap, time::SystemTime};
+
+use gpui::{Context, SharedString};
+use slice_proto::{
+    Ask, Change, Event, Game, GameMode, Item, Line, LineKind as Kind, MapInfo, NewServer, Player,
+    Reply, Server, ServerId, State, Stats, Tile, ToClient, World,
+};
+
+use crate::{
+    art::{Art, face},
+    data::{Person, Stack},
+    link::{Link, News, TileAsk},
+    map::{Room, View, Walker},
+    shell::{LineKind, Page, Shell},
+    tiles::Tiles,
+};
+
+pub const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
+/// Oyunun komutlarındaki kip adları, `data::MODES` sırasıyla.
+pub const MODE_WORDS: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
+pub const MEMORY: [u32; 2] = [1024, 16384];
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Status {
+    Connecting,
+    Online,
+    Trouble(SharedString),
+}
+
+enum Wait {
+    History,
+    Players,
+    Inventory(SharedString),
+    Map(usize),
+    Create,
+    Other,
+}
+
+pub struct Live {
+    link: Link,
+    pub status: Status,
+    /// Sunucu listesi en az bir kez geldi.
+    pub known: bool,
+    pub servers: Vec<Server>,
+    pub current: Option<ServerId>,
+    pub stats: Option<Stats>,
+    pub maps: [Option<MapInfo>; 3],
+    pub tiles: Tiles,
+    /// Yeni sunucu ekranı açık.
+    pub setup: bool,
+    pub creating: bool,
+    /// Yeni sunucunun ya da ayarların sürgüleri: kişi ve bellek (MB).
+    pub draft: (u32, u32),
+    waits: HashMap<u64, Wait>,
+}
+
+pub fn now_ms() -> u64 {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as u64)
+}
+
+fn clock(at_ms: u64) -> SharedString {
+    let at = jiff::Timestamp::from_millisecond(at_ms as i64).unwrap_or_default();
+    let at = at.to_zoned(jiff::tz::TimeZone::system());
+    format!("{:02}.{:02}", at.hour(), at.minute()).into()
+}
+
+fn dim_of(world: World) -> usize {
+    world as usize
+}
+
+fn seed(name: &str) -> usize {
+    name.bytes()
+        .fold(7usize, |h, b| (h * 31 + b as usize) % 9973)
+}
+
+/// Yirmilik değeri on kalbe çevirir; canı kalan oyuncu boş görünmez.
+fn tenth(value: f32) -> usize {
+    (value / 2.0).ceil().clamp(0.0, 10.0) as usize
+}
+
+pub fn free_port(servers: &[Server]) -> u16 {
+    (25565..=u16::MAX)
+        .find(|p| servers.iter().all(|s| s.port != *p))
+        .unwrap_or(25565)
+}
+
+impl Live {
+    pub fn new() -> Self {
+        Self {
+            link: Link::open(),
+            status: Status::Connecting,
+            known: false,
+            servers: Vec::new(),
+            current: None,
+            stats: None,
+            maps: [None; 3],
+            tiles: Tiles::default(),
+            setup: false,
+            creating: false,
+            draft: (20, 4096),
+            waits: HashMap::new(),
+        }
+    }
+
+    pub fn server(&self) -> Option<&Server> {
+        self.servers
+            .iter()
+            .find(|s| Some(&s.id) == self.current.as_ref())
+    }
+
+    fn ask(&mut self, ask: Ask, wait: Wait) {
+        let id = self.link.ask(ask);
+        self.waits.insert(id, wait);
+    }
+
+    /// Seçili sunucuya istek.
+    pub fn send(&mut self, ask: impl FnOnce(ServerId) -> Ask) {
+        if let Some(server) = self.current.clone() {
+            self.ask(ask(server), Wait::Other);
+        }
+    }
+
+    fn ask_map(&mut self, dim: usize) {
+        if self
+            .waits
+            .values()
+            .any(|w| matches!(w, Wait::Map(d) if *d == dim))
+        {
+            return;
+        }
+        if let Some(server) = self.current.clone() {
+            self.ask(
+                Ask::Map {
+                    server,
+                    world: WORLDS[dim],
+                },
+                Wait::Map(dim),
+            );
+        }
+    }
+
+    pub fn most(&self, dim: usize) -> u8 {
+        self.maps[dim].map_or(0, |m| m.max_zoom)
+    }
+
+    pub fn area(&self, dim: usize) -> Option<Room> {
+        Some(self.maps[dim]?.area?.map(|v| v as f32))
+    }
+
+    /// Küçük resimler için üretilmiş alanın ortasındaki karo.
+    pub fn cover(&self, dim: usize) -> Option<Tile> {
+        let [x0, z0, x1, z1] = self.area(dim)?;
+        let at = |a: f32, b: f32| ((a + b) * 0.5 / 256.0).floor() as i32;
+        Some(Tile {
+            zoom: self.most(dim).min(1),
+            x: at(x0, x1),
+            z: at(z0, z1),
+        })
+    }
+
+    fn ask_tiles(&mut self, dim: usize, tiles: Vec<Tile>) {
+        let Some(server) = &self.current else { return };
+        for tile in tiles {
+            self.link.tile(TileAsk {
+                server: server.clone(),
+                world: WORLDS[dim],
+                tile,
+            });
+        }
+    }
+}
+
+impl Shell {
+    /// Her karede bir kez: gelen haberler, yürüyen oyuncular ve eksik karolar.
+    pub fn live_tick(&mut self, frame: u32, cx: &mut Context<Self>) {
+        let Some(live) = &self.live else { return };
+        let news: Vec<_> = live.link.news.try_iter().take(400).collect();
+        let heard = !news.is_empty();
+        for news in news {
+            self.hear(news);
+        }
+        for walker in &mut self.walkers {
+            walker.glide(0.033);
+        }
+        let (area, dim, view) = (self.area, self.dim, self.views[self.dim]);
+        let picked = self.selected.filter(|i| !self.gone.contains(i));
+        let picked = picked.map(|i| self.people[i].name.clone());
+        let looking = matches!(self.page, Page::Map | Page::Players);
+        let Some(live) = &mut self.live else { return };
+        if live.status == Status::Online && live.current.is_some() {
+            for dim in 0..3 {
+                if live.area(dim).is_none() && frame.is_multiple_of(150) {
+                    live.ask_map(dim);
+                }
+                if let Some(tile) = live.cover(dim)
+                    && live.tiles.request(dim, tile)
+                {
+                    live.ask_tiles(dim, vec![tile]);
+                }
+            }
+            if live.area(dim).is_some() {
+                let wanted = live.tiles.want(dim, &view, area, live.most(dim));
+                live.ask_tiles(dim, wanted);
+            }
+            let asked = live.waits.values().any(|w| matches!(w, Wait::Inventory(_)));
+            if let (Some(name), true, false) = (picked, looking && frame.is_multiple_of(60), asked)
+                && let Some(server) = live.current.clone()
+            {
+                let ask = Ask::Inventory {
+                    server,
+                    player: name.to_string(),
+                };
+                live.ask(ask, Wait::Inventory(name));
+            }
+        }
+        let most = live.most(dim);
+        live.tiles.freeze(dim, &view, area, most);
+        for picture in live.tiles.take_trash() {
+            cx.drop_image(picture, None);
+        }
+        if heard {
+            cx.notify();
+        }
+    }
+
+    fn hear(&mut self, news: News) {
+        let Some(live) = &mut self.live else { return };
+        match news {
+            News::Online => {
+                live.status = Status::Online;
+                live.waits.clear();
+                live.creating = false;
+                live.tiles.forget_asks();
+                live.ask(Ask::Servers, Wait::Other);
+            }
+            News::Offline(why) => live.status = Status::Trouble(why.into()),
+            News::Tile(ask, got) => {
+                if Some(&ask.server) == live.current.as_ref() {
+                    live.tiles.arrive(dim_of(ask.world), ask.tile, got);
+                }
+            }
+            News::Message(ToClient::Reply { id, reply }) => {
+                let wait = live.waits.remove(&id);
+                self.answered(wait, reply);
+            }
+            News::Message(ToClient::Failed { id, message }) => {
+                let wait = live.waits.remove(&id);
+                live.creating &= !matches!(wait, Some(Wait::Create));
+                // Arka plan soruları kullanıcıyı ilgilendirmez.
+                if matches!(wait, Some(Wait::Create | Wait::Other)) {
+                    self.tell(message);
+                }
+            }
+            News::Message(ToClient::Event { event }) => self.happened(event),
+        }
+    }
+
+    fn answered(&mut self, wait: Option<Wait>, reply: Reply) {
+        let Some(live) = &mut self.live else { return };
+        match (reply, wait) {
+            (Reply::Servers { servers }, _) => {
+                live.servers = servers;
+                live.known = true;
+                let old = live.current.take();
+                let still = old.filter(|id| live.servers.iter().any(|s| s.id == *id));
+                if let Some(id) = still.or_else(|| live.servers.first().map(|s| s.id.clone())) {
+                    self.open_server(id);
+                }
+            }
+            (Reply::Created { server }, _) => {
+                live.creating = false;
+                live.setup = false;
+                let id = server.id.clone();
+                self.put_server(server);
+                self.open_server(id);
+            }
+            (Reply::History { lines }, Some(Wait::History)) => {
+                self.log.clear();
+                self.chat.clear();
+                lines
+                    .into_iter()
+                    .for_each(|line| self.hear_line(line, false));
+            }
+            (Reply::Players { players }, Some(Wait::Players)) => self.seat(players),
+            (Reply::Inventory { items }, Some(Wait::Inventory(name))) => {
+                if let Some(person) = self.people.iter_mut().find(|p| p.name == name) {
+                    fill_bags(person, items);
+                }
+            }
+            (Reply::Map { map }, Some(Wait::Map(dim))) => {
+                let first = live.maps[dim].is_none_or(|m| m.area.is_none()) && map.area.is_some();
+                live.maps[dim] = Some(map);
+                let Some(room) = live.area(dim) else { return };
+                self.views[dim].room = room;
+                if first {
+                    self.views[dim] = opening(room);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn happened(&mut self, event: Event) {
+        let Some(live) = &mut self.live else { return };
+        let mine = |id: &ServerId| Some(id) == live.current.as_ref();
+        match event {
+            Event::Server { server } => {
+                let stopped = !matches!(server.state, State::Running { .. });
+                if mine(&server.id) && stopped {
+                    live.stats = None;
+                    self.seat(Vec::new());
+                }
+                self.put_server(server);
+            }
+            Event::Deleted { server } => {
+                live.servers.retain(|s| s.id != server);
+                if live.current.as_ref() == Some(&server) {
+                    live.current = None;
+                    let next = live.servers.first().map(|s| s.id.clone());
+                    self.page = Page::Map;
+                    match next {
+                        Some(id) => self.open_server(id),
+                        None => self.wipe(),
+                    }
+                }
+            }
+            Event::Line { server, line } if mine(&server) => self.hear_line(line, true),
+            Event::Players { server, players } if mine(&server) => self.seat(players),
+            Event::Stats { server, stats } if mine(&server) => live.stats = Some(stats),
+            Event::Tiles {
+                server,
+                world,
+                tiles,
+            } if mine(&server) => {
+                let dim = dim_of(world);
+                tiles
+                    .into_iter()
+                    .for_each(|tile| live.tiles.stale(dim, tile));
+                live.ask_map(dim);
+            }
+            _ => {}
+        }
+    }
+
+    fn put_server(&mut self, server: Server) {
+        let Some(live) = &mut self.live else { return };
+        match live.servers.iter_mut().find(|s| s.id == server.id) {
+            Some(old) => *old = server,
+            None => live.servers.push(server),
+        }
+    }
+
+    /// Önceki sunucudan kalan her şeyi temizler.
+    fn wipe(&mut self) {
+        self.people.clear();
+        self.walkers.clear();
+        self.speech.clear();
+        self.art.faces.clear();
+        self.gone.clear();
+        self.log.clear();
+        self.chat.clear();
+        self.selected = None;
+        self.follow = false;
+        self.unread = 0;
+        self.dim = 0;
+        if let Some(live) = &mut self.live {
+            live.tiles.clear();
+            live.maps = [None; 3];
+            live.stats = None;
+            live.waits
+                .retain(|_, w| matches!(w, Wait::Create | Wait::Other));
+        }
+    }
+
+    pub fn open_server(&mut self, id: ServerId) {
+        self.wipe();
+        self.picker = false;
+        self.erasing = false;
+        let Some(live) = &mut self.live else { return };
+        live.current = Some(id.clone());
+        live.setup = false;
+        if let Some(server) = live.server() {
+            live.draft = (server.slots, server.memory_mb);
+        }
+        live.ask(
+            Ask::History {
+                server: id.clone(),
+                limit: 200,
+            },
+            Wait::History,
+        );
+        live.ask(Ask::Players { server: id }, Wait::Players);
+        (0..3).for_each(|dim| live.ask_map(dim));
+    }
+
+    pub fn create_server(&mut self) {
+        let name = self.take_text(crate::shell::Field::Name);
+        let Some(live) = &mut self.live else { return };
+        if live.creating {
+            return;
+        }
+        live.creating = true;
+        let name = if name.trim().is_empty() {
+            "Köy SMP".into()
+        } else {
+            name.trim().to_owned()
+        };
+        let server = NewServer {
+            name,
+            game: Game::Minecraft,
+            version: None,
+            port: free_port(&live.servers),
+            slots: live.draft.0,
+            memory_mb: live.draft.1,
+        };
+        live.ask(Ask::Create { server }, Wait::Create);
+    }
+
+    pub fn save_draft(&mut self) {
+        let Some(live) = &mut self.live else { return };
+        let change = Change {
+            slots: Some(live.draft.0),
+            memory_mb: Some(live.draft.1),
+            ..Change::default()
+        };
+        live.send(|server| Ask::Configure { server, change });
+        self.tell("Kaydedildi, sonraki açılışta geçerli olur");
+    }
+
+    /// Gelen listeyle eşitler. Çıkanın yeri korunur ki seçimler kaymasın.
+    fn seat(&mut self, players: Vec<Player>) {
+        let mut here = Vec::new();
+        for player in players {
+            let i = self.find_person(&player.name);
+            here.push(i);
+            self.gone.retain(|g| *g != i);
+            let person = &mut self.people[i];
+            person.minutes = (now_ms().saturating_sub(player.joined_ms) / 60_000) as u32;
+            person.hearts = player.health.map(tenth);
+            person.food = player.food.map(|f| tenth(f as f32));
+            person.level = player.level;
+            person.progress = player.progress.unwrap_or(0.0);
+            person.mode = player.mode.map(|m| match m {
+                GameMode::Survival => 0,
+                GameMode::Creative => 1,
+                GameMode::Adventure => 2,
+                GameMode::Spectator => 3,
+            });
+            let Some(at) = player.position else {
+                person.placed = false;
+                continue;
+            };
+            let (dim, spot) = (dim_of(at.world), (at.x as f32, at.z as f32));
+            if !person.placed || person.dim != dim {
+                self.walkers[i] = Walker::new(spot);
+            }
+            person.placed = true;
+            person.dim = dim;
+            person.height = at.y as f32;
+            self.walkers[i].head_for(spot);
+        }
+        for i in 0..self.people.len() {
+            if !here.contains(&i) && !self.gone.contains(&i) {
+                self.gone.push(i);
+            }
+        }
+    }
+
+    fn find_person(&mut self, name: &str) -> usize {
+        if let Some(i) = self.people.iter().position(|p| p.name == name) {
+            return i;
+        }
+        let i = self.people.len();
+        self.people.push(Person::stranger(name));
+        self.walkers.push(Walker::new((0.0, 0.0)));
+        self.speech.push(None);
+        self.art.faces.push(face(seed(name)));
+        self.gone.push(i);
+        i
+    }
+
+    fn hear_line(&mut self, line: Line, fresh: bool) {
+        let kind = match line.kind {
+            Kind::Info => LineKind::Info,
+            Kind::Warn | Kind::Error => LineKind::Warn,
+            Kind::Chat => LineKind::Chat,
+            Kind::Command => LineKind::Command,
+        };
+        let mut shown = line.text.clone();
+        if kind == LineKind::Chat {
+            shown = format!("{}: {}", line.who.as_deref().unwrap_or("Sunucu"), line.text);
+            let who = line.who.as_deref().map(|name| self.find_person(name));
+            let text: SharedString = line.text.into();
+            if let (Some(i), true) = (who, fresh) {
+                self.speech[i] = Some((text.clone(), self.clock + 9));
+            }
+            self.chat.push_back((who, text));
+            if self.chat.len() > 60 {
+                self.chat.pop_front();
+            }
+            if fresh && self.page != Page::Chat {
+                self.unread = (self.unread + 1).min(99);
+            }
+        }
+        self.log.push_back((clock(line.at_ms), shown.into(), kind));
+        if self.log.len() > 300 {
+            self.log.pop_front();
+        }
+    }
+
+    pub fn go_live(&mut self) {
+        self.wipe();
+        self.art = Art::new(0);
+        self.live = Some(Live::new());
+        self.page = Page::Map;
+    }
+}
+
+/// Harita ilk açıldığında üretilmiş alanın ortası.
+pub fn opening(room: Room) -> View {
+    View {
+        center: ((room[0] + room[2]) * 0.5, (room[1] + room[3]) * 0.5),
+        scale: 6.0,
+        room,
+        loose: true,
+    }
+}
+
+fn fill_bags(person: &mut Person, items: Vec<Item>) {
+    person.hotbar = Default::default();
+    person.bag = vec![None; 27];
+    person.armour = Default::default();
+    for item in items {
+        let stack = Some(Stack::from_id(&item.id, item.count));
+        match item.slot {
+            at @ 0..=8 => person.hotbar[at as usize] = stack,
+            at @ 9..=35 => person.bag[at as usize - 9] = stack,
+            // Oyunda ayaktan başa sayılır, ekranda baştan ayağa durur.
+            at @ 100..=103 => person.armour[103 - at as usize] = stack,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worlds_match_their_place_on_screen() {
+        for (i, world) in WORLDS.into_iter().enumerate() {
+            assert_eq!(dim_of(world), i);
+        }
+    }
+
+    #[test]
+    fn a_hurt_player_never_looks_dead() {
+        assert_eq!(
+            (tenth(0.4), tenth(0.0), tenth(20.0), tenth(40.0)),
+            (1, 0, 10, 10)
+        );
+    }
+
+    #[test]
+    fn items_land_in_their_slots() {
+        let mut person = Person::stranger("Ada");
+        let item = |slot| Item {
+            id: "minecraft:diamond_sword".into(),
+            count: 1,
+            slot,
+        };
+        fill_bags(
+            &mut person,
+            [0, 9, 35, 103, 100, -106, 400].map(item).into(),
+        );
+        assert!(person.hotbar[0].is_some() && person.bag[0].is_some() && person.bag[26].is_some());
+        assert!(person.armour[0].is_some() && person.armour[3].is_some());
+        assert!(person.armour[1].is_none());
+    }
+}
