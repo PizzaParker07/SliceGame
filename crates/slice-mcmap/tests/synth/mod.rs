@@ -531,7 +531,11 @@ fn house(w: &mut Synth, x: i32, z: i32, dx: i32, dz: i32, wood: &str) {
     let half = if tall { dx } else { dz };
     for j in 0..dz {
         for i in 0..dx {
-            w.column(x + i, z + j, 68, 71, "oak_planks");
+            let wall = i == 0 || j == 0 || i == dx - 1 || j == dz - 1;
+            w.set(x + i, 67, z + j, "birch_planks");
+            if wall {
+                w.column(x + i, z + j, 68, 71, "oak_planks");
+            }
             let across = if tall { i } else { j };
             let rise = across.min(half - 1 - across);
             let first = across * 2 < half;
@@ -541,12 +545,20 @@ fn house(w: &mut Synth, x: i32, z: i32, dx: i32, dz: i32, wood: &str) {
                 (false, true) => "south",
                 (false, false) => "north",
             };
-            w.column(x + i, z + j, 71, 71 + rise, "oak_planks");
+            if wall {
+                w.column(x + i, z + j, 71, 71 + rise, "oak_planks");
+            }
             let roof = format!("{wood}_stairs[facing={facing},half=bottom]");
             w.set(x + i, 71 + rise, z + j, &roof);
         }
     }
-    w.column(x + 1, z + 1, 71, 74, "cobblestone");
+    w.column(x + 1, z + 1, 68, 74, "cobblestone");
+    // Çatı kalkınca görünecek eşya.
+    w.set(x + dx - 2, 68, z + 1, "red_bed[facing=north,part=head]");
+    w.set(x + dx - 2, 68, z + 2, "red_bed[facing=north,part=foot]");
+    w.set(x + 2, 68, z + dz - 2, "crafting_table");
+    w.set(x + 1, 68, z + dz - 2, "chest[facing=north]");
+    w.set(x + dx / 2, 68, z + dz / 2, "light_blue_carpet");
 }
 
 fn tree(w: &mut Synth, x: i32, y: i32, z: i32, radius: i32, kind: &str) {
