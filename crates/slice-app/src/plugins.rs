@@ -6,11 +6,12 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, ObjectFit, SharedString, Window, div, img,
     prelude::*, px,
 };
-use slice_proto::{Ask, Channel, FoundPlugin, Plugin, PluginOffer, State, Work};
+use slice_proto::{Ask, Channel, FoundPlugin, Plugin, PluginOffer, Software, State, Work};
 
 use crate::{
     art::Picture,
     backups::weight,
+    game::modded,
     icons::icon,
     shell::{Field, Shell},
     ui::{AMBER, RED, bar, bold, c, pill, round, soft, switch, white},
@@ -194,6 +195,9 @@ impl Shell {
     }
 
     pub fn real_plugins_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.software() == Some(Software::Vanilla) {
+            return self.quiet_card("Vanilla sunucu", "Oyunun kendi sunucusu eklenti de mod da çalıştırmaz. Eklenti için Paper, mod için Fabric, Forge ya da NeoForge sunucusu kur.", None);
+        }
         let Some(live) = &self.live else {
             return div().into_any_element();
         };
@@ -529,8 +533,17 @@ impl Shell {
                     .child(icon("magnifying-glass", 22., gpui::white())),
             )
             .child(
-                self.input(Field::Plugin, "Modrinth'te eklenti ara", window, cx)
-                    .relative(),
+                self.input(
+                    Field::Plugin,
+                    if self.software().is_some_and(modded) {
+                        "Modrinth'te mod ara"
+                    } else {
+                        "Modrinth'te eklenti ara"
+                    },
+                    window,
+                    cx,
+                )
+                .relative(),
             )
             .child(div().relative().child(back));
         let cards = plugins.found.iter().enumerate().map(|(i, found)| {
@@ -585,7 +598,16 @@ impl Shell {
                         .child(
                             soft(
                                 13.5,
-                                format!("{}, {} indirme", found.author, amount(found.downloads)),
+                                format!(
+                                    "{}, {} indirme{}",
+                                    found.author,
+                                    amount(found.downloads),
+                                    if found.players_too {
+                                        ", oyuncular da kurmalı"
+                                    } else {
+                                        ""
+                                    }
+                                ),
                             )
                             .text_color(white(0.55)),
                         ),
@@ -684,6 +706,9 @@ impl Shell {
             .child(fact("Sürüm", offer.version.clone()))
             .child(fact("Boyut", weight(offer.bytes)))
             .when(!offer.needs.is_empty(), |d| d.child(words(format!("Birlikte kurulacak: {}", offer.needs.join(", ")))))
+            .when(!offer.players_too.is_empty(), |d| {
+                d.child(words(format!("Oyuncuların da bilgisayarına kurması gerekenler: {}", offer.players_too.join(", "))).text_color(c(AMBER)))
+            })
             .when(!offer.off.is_empty(), |d| {
                 d.child(words(format!("Çalışması için önce şunu aç: {}", offer.off.join(", "))).text_color(c(AMBER)))
             })
@@ -708,6 +733,7 @@ mod tests {
             author: String::new(),
             downloads: 0,
             installed: false,
+            players_too: false,
         }
     }
 

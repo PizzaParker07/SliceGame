@@ -7,6 +7,7 @@ use gpui::{
 use slice_proto::{Ask, Game, State};
 
 use crate::{
+    game::{newer, suggested},
     icons::icon,
     live::{MEMORY, Status},
     shell::{Field, Grab, Page, Shell},
@@ -122,51 +123,92 @@ impl Shell {
         let creating = live.creating;
         let door = live.draft_door;
         let some = !live.servers.is_empty();
+        let software = live.draft_software;
+        let versions = live.versions.get(&software).map(Vec::as_slice);
+        let picked = live.draft_version.as_deref();
         let games = [
-            ("Minecraft", "Paper", 0x4FAE4A, true),
-            ("Rust", "Yakında", 0xCE422B, false),
+            ("Minecraft", 0x4FAE4A, true),
+            ("Rust, yakında", 0xCE422B, false),
         ]
-        .map(|(name, about, color, on)| {
+        .map(|(name, color, on)| {
             div()
                 .flex_1()
-                .p(px(18.))
-                .rounded(px(22.))
+                .flex()
+                .justify_center()
+                .py(px(12.))
+                .rounded(px(17.))
                 .bg(c(color))
-                .when(on, |d| d.border_4().border_color(gpui::white()))
-                .when(!on, |d| {
-                    d.opacity(0.4)
-                        .border_4()
-                        .border_color(gpui::transparent_black())
+                .border_3()
+                .border_color(if on {
+                    gpui::white()
+                } else {
+                    gpui::transparent_black()
                 })
-                .child(title(22., name))
-                .child(soft(15., about))
+                .when(!on, |d| d.opacity(0.4))
+                .child(bold(17., name))
         });
         let name = div()
             .relative()
-            .h(px(60.))
-            .px(px(22.))
-            .rounded(px(19.))
+            .h(px(54.))
+            .px(px(20.))
+            .rounded(px(17.))
             .bg(white(0.13))
-            .text_size(px(19.))
+            .text_size(px(18.))
             .child(self.input(Field::Name, "Sunucunun adı", window, cx));
-        let accent = c(LIME);
-        let card = self
-            .glass(34.)
+        let pick = self.version_picker(
+            versions,
+            picked,
+            |this, id| {
+                if let Some(live) = &mut this.live {
+                    live.draft_version = Some(id)
+                }
+            },
+            cx,
+        );
+        let create = go(
+            "create",
+            if creating {
+                "Başlatılıyor"
+            } else {
+                "Sunucuyu kur"
+            },
+            c(LIME),
+        )
+        .flex_1()
+        .when(creating, |d| d.opacity(0.6))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.create_server();
+            cx.notify();
+        }));
+        let other = if some {
+            calm("back", "Vazgeç").on_click(cx.listener(|this, _, _, cx| {
+                if let Some(live) = &mut this.live {
+                    live.setup = false;
+                }
+                cx.notify();
+            }))
+        } else {
+            sample
+        };
+        let label = |text: &'static str| bold(16., text).relative().mb(px(-8.));
+        let left = div()
             .relative()
-            .w(px(560.))
-            .p(px(34.))
+            .w(px(420.))
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(20.))
-            .child(title(
-                36.,
-                if some {
-                    "Yeni sunucu"
-                } else {
-                    "İlk sunucunu kur"
-                },
-            ))
-            .child(div().relative().flex().gap(px(12.)).children(games))
+            .gap(px(16.))
+            .child(div().flex().gap(px(9.)).children(games))
+            .child(self.software_picker(software, cx));
+        let right = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(label("Sürüm"))
+            .child(pick)
             .child(name)
             .child(self.drafts(cx))
             .child(self.door(
@@ -179,31 +221,37 @@ impl Shell {
                 cx,
             ))
             .child(
-                go(
-                    "create",
-                    if creating {
-                        "Başlatılıyor"
-                    } else {
-                        "Sunucuyu kur"
-                    },
-                    accent,
-                )
-                .when(creating, |d| d.opacity(0.6))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.create_server();
-                    cx.notify();
-                })),
-            )
-            .child(if some {
-                calm("back", "Vazgeç").on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(live) = &mut this.live {
-                        live.setup = false;
-                    }
-                    cx.notify();
-                }))
-            } else {
-                sample
-            });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(create)
+                    .child(other.h(px(58.))),
+            );
+        let card = self
+            .glass(34.)
+            .relative()
+            .w(px(980.))
+            .p(px(32.))
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(title(
+                34.,
+                if some {
+                    "Yeni sunucu"
+                } else {
+                    "İlk sunucunu kur"
+                },
+            ))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .gap(px(28.))
+                    .child(left)
+                    .child(right),
+            );
         middle(card)
     }
 
@@ -468,8 +516,7 @@ impl Shell {
         let left = self
             .glass(30.)
             .relative()
-            .flex_1()
-            .p(px(30.))
+            .p(px(28.))
             .flex()
             .flex_col()
             .gap(px(24.))
@@ -520,11 +567,50 @@ impl Shell {
                     |server| Ask::Start { server },
                     cx,
                 ))
-                .child(self.act(
-                    calm("update", "Paper'ı güncelle"),
-                    |server| Ask::Update { server },
-                    cx,
-                ))
+            });
+        let versions = self
+            .live
+            .as_ref()
+            .and_then(|l| l.versions.get(&server.software));
+        let ahead = versions
+            .map(|v| newer(v, &server.minecraft))
+            .unwrap_or_default();
+        let target = self
+            .live
+            .as_ref()
+            .and_then(|l| l.upgrade.clone())
+            .or_else(|| suggested(ahead).map(|v| v.id.clone()));
+        let move_up = target
+            .filter(|_| closed && !ahead.is_empty())
+            .map(|version| {
+                let label = format!("{version} sürümüne geç");
+                self.glass(30.)
+                    .relative()
+                    .p(px(30.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(title(25., "Sürüm"))
+                    .child(self.version_picker(
+                        Some(ahead),
+                        Some(&version),
+                        |this, id| {
+                            if let Some(live) = &mut this.live {
+                                live.upgrade = Some(id)
+                            }
+                        },
+                        cx,
+                    ))
+                    .child(note(
+                        "Önce yedek alınır. Eski sürüme ancak yedekle dönülür.",
+                    ))
+                    .child(
+                        calm("upgrade", label).on_click(cx.listener(move |this, _, _, cx| {
+                            let version = Some(version.clone());
+                            this.order(|server| Ask::Update { server, version });
+                            cx.notify();
+                        })),
+                    )
             });
         let typed = self.text(Field::Erase) == server.name;
         let erase = self
@@ -578,40 +664,28 @@ impl Shell {
                         })),
                 )
             });
+        let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(16.));
         div()
+            .id("server-settings")
             .absolute()
             .top(px(112.))
-            .bottom(px(146.))
+            .bottom(px(140.))
             .left_0()
             .right_0()
+            .px(px(32.))
+            .overflow_y_scroll()
             .flex()
             .justify_center()
             .child(
                 div()
-                    .w(px(1000.))
+                    .w_full()
+                    .max_w(px(1260.))
                     .flex()
                     .items_start()
-                    .gap(px(18.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(18.))
-                            .child(left)
-                            .child(erase),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(18.))
-                            .child(power)
-                            .child(guests),
-                    ),
+                    .gap(px(16.))
+                    .child(column().child(power).children(move_up))
+                    .child(column().child(left))
+                    .child(column().child(guests).child(erase)),
             )
             .into_any_element()
     }

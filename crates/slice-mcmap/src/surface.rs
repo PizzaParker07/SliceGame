@@ -1,6 +1,9 @@
 //! Chunk NBT'sinden kuşbakışı görünen yüzey: her sütunda ne var, kaç blok yüksekte.
 //!
-//! Desteklenen biçim 1.18 ve sonrası (kökte `sections`). Sürümler arası farklar:
+//! Biçim chunk'ın kendisinden anlaşılır; güncellenmiş dünyada eski ve yeni chunk yan yana olabilir:
+//! - 1.13 – 1.15: her şey `Level` içinde; palet dizinleri bir kelimeden ötekine taşar.
+//! - 1.16 – 1.17: yine `Level`, dizinler taşmaz. Biyomlar chunk'ta tek bir sayı dizisidir.
+//! - 1.18: `Level` kalktı; bölümler `sections`, biyomlar bölüm içinde palet.
 //! - 26.3: palet alanları `Name`/`Properties` → `id`/`properties`; varsayılan durum düz metin
 //!   ya da boş adlı tek alan olabilir.
 //! - 26.4: `Status` → `status`; biyomlar 4×4×4 hücre yerine blok başına.
@@ -11,7 +14,7 @@ use slice_proto::World;
 
 use crate::biomes;
 use crate::blocks::{self, AIR, Layer, Props, Style};
-use crate::nbt::{Broken, COMPOUND, INT, LIST, LONGS, Reader, Result, STRING};
+use crate::nbt::{Broken, COMPOUND, INT, INTS, LIST, LONGS, Reader, Result, STRING};
 
 /// Bir bölümde 4096 blok var; palet bundan uzun olamaz.
 const MAX_PALETTE: usize = 4096;
@@ -61,27 +64,58 @@ pub struct Surface {
 struct Paletted<'a, T> {
     palette: Vec<T>,
     data: &'a [[u8; 8]],
+    /// 1.18 öncesi: 1.13 – 1.15'in taşan dizinleri de olabilir.
+    old: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    bits: usize,
+    cells: usize,
+    /// Dizinler kelime sınırını aşar.
+    spanning: bool,
 }
 
 impl<T> Paletted<'_, T> {
     /// Dizinlerin bit genişliği ve kaç hücre olduğu; hücre sayısı `sizes` içinden, uzunluğa bakılarak.
-    fn layout(&self, least: usize, sizes: &[usize]) -> Result<(usize, usize)> {
+    fn layout(&self, least: usize, sizes: &[usize]) -> Result<Layout> {
         let count = self.palette.len();
         let bits = (count.max(1) - 1).checked_ilog2().map_or(0, |b| b + 1) as usize;
         for bits in bits.max(least)..=16 {
             for &cells in sizes {
-                if self.data.len() == cells.div_ceil(64 / bits) {
-                    return Ok((bits, cells));
+                // Taşan ve taşmayan düzenin uzunluğu yalnızca aynı düzene denk geldiklerinde eşittir.
+                let spanning = self.old && self.data.len() == cells * bits / 64;
+                if spanning || self.data.len() == cells.div_ceil(64 / bits) {
+                    return Ok(Layout {
+                        bits,
+                        cells,
+                        spanning,
+                    });
                 }
             }
         }
         Err(Broken)
     }
 
-    fn index(&self, bits: usize, cell: usize) -> Result<usize> {
-        let per = 64 / bits;
-        let word = u64::from_be_bytes(*self.data.get(cell / per).ok_or(Broken)?);
-        let index = (word >> (cell % per * bits)) as usize & ((1 << bits) - 1);
+    fn index(&self, layout: Layout, cell: usize) -> Result<usize> {
+        let bits = layout.bits;
+        let word = |at: usize| {
+            self.data
+                .get(at)
+                .map(|w| u64::from_be_bytes(*w))
+                .ok_or(Broken)
+        };
+        let (at, shift) = if layout.spanning {
+            (cell * bits / 64, cell * bits % 64)
+        } else {
+            let per = 64 / bits;
+            (cell / per, cell % per * bits)
+        };
+        let mut value = word(at)? >> shift;
+        if shift + bits > 64 {
+            value |= word(at + 1)? << (64 - shift);
+        }
+        let index = value as usize & ((1 << bits) - 1);
         (index < self.palette.len()).then_some(index).ok_or(Broken)
     }
 }
@@ -100,13 +134,13 @@ impl Section<'_> {
         if self.biomes.palette.len() < 2 {
             return Ok(self.biomes.palette.first().copied());
         }
-        let (bits, cells) = self.biomes.layout(1, &[64, 4096])?;
-        let cell = if cells == 64 {
+        let layout = self.biomes.layout(1, &[64, 4096])?;
+        let cell = if layout.cells == 64 {
             (y / 4) * 16 + (z / 4) * 4 + x / 4
         } else {
             y * 256 + z * 16 + x
         };
-        Ok(Some(self.biomes.palette[self.biomes.index(bits, cell)?]))
+        Ok(Some(self.biomes.palette[self.biomes.index(layout, cell)?]))
     }
 }
 
@@ -114,31 +148,59 @@ impl Section<'_> {
 pub struct Chunk<'a> {
     /// Yukarıdan aşağı.
     sections: Vec<Section<'a>>,
+    /// 1.18 öncesi biyom numaraları; yenide boş.
+    biomes: &'a [[u8; 4]],
     world: World,
+}
+
+#[derive(Default)]
+struct Raw<'a> {
+    x: Option<i64>,
+    z: Option<i64>,
+    full: bool,
+    sections: Vec<Section<'a>>,
+    biomes: &'a [[u8; 4]],
+}
+
+impl<'a> Raw<'a> {
+    fn field(&mut self, r: &mut Reader<'a>, tag: u8, name: &str) -> Result<()> {
+        match (name, tag) {
+            ("xPos", INT) => self.x = Some(r.integer(tag)?),
+            ("zPos", INT) => self.z = Some(r.integer(tag)?),
+            ("Status" | "status", STRING) => {
+                let status = r.string()?;
+                let status = status.strip_prefix("minecraft:").unwrap_or(status);
+                // Son ikisi 1.13'ün adları.
+                self.full = matches!(status, "full" | "fullchunk" | "postprocessed");
+            }
+            ("sections" | "Sections", LIST) => r.list(|r, tag| {
+                if tag != COMPOUND || self.sections.len() >= MAX_SECTIONS {
+                    return Err(Broken);
+                }
+                self.sections.push(section(r)?);
+                Ok(())
+            })?,
+            ("Biomes", INTS) => self.biomes = r.ints()?,
+            _ => r.skip(tag)?,
+        }
+        Ok(())
+    }
 }
 
 /// `None`: chunk henüz tam üretilmemiş.
 pub fn read(bytes: &[u8], at: (i32, i32), world: World) -> Result<Option<Chunk<'_>>> {
-    let mut sections: Vec<Section> = Vec::new();
-    let (mut x, mut z, mut full) = (None, None, false);
-    Reader::root(bytes)?.compound(|r, tag, name| {
-        match (name, tag) {
-            ("xPos", INT) => x = Some(r.integer(tag)?),
-            ("zPos", INT) => z = Some(r.integer(tag)?),
-            ("Status" | "status", STRING) => {
-                full = matches!(r.string()?, "minecraft:full" | "full");
-            }
-            ("sections", LIST) => r.list(|r, tag| {
-                if tag != COMPOUND || sections.len() >= MAX_SECTIONS {
-                    return Err(Broken);
-                }
-                sections.push(section(r)?);
-                Ok(())
-            })?,
-            _ => r.skip(tag)?,
-        }
-        Ok(())
+    let mut raw = Raw::default();
+    Reader::root(bytes)?.compound(|r, tag, name| match (name, tag) {
+        ("Level", COMPOUND) => r.compound(|r, tag, name| raw.field(r, tag, name)),
+        _ => raw.field(r, tag, name),
     })?;
+    let Raw {
+        x,
+        z,
+        full,
+        mut sections,
+        biomes,
+    } = raw;
     // Yanlış yere yazılmış chunk haritada yalan söyler.
     if (x, z) != (Some(at.0 as i64), Some(at.1 as i64)) {
         return Err(Broken);
@@ -147,7 +209,11 @@ pub fn read(bytes: &[u8], at: (i32, i32), world: World) -> Result<Option<Chunk<'
         return Ok(None);
     }
     sections.sort_by_key(|s| std::cmp::Reverse(s.y));
-    Ok(Some(Chunk { sections, world }))
+    Ok(Some(Chunk {
+        sections,
+        biomes,
+        world,
+    }))
 }
 
 impl Chunk<'_> {
@@ -166,8 +232,32 @@ impl Chunk<'_> {
             World::Nether => under_the_roof(&layers)?,
             _ => from_the_sky(&layers)?,
         };
-        add_biomes(&mut columns, &self.sections)?;
+        if self.biomes.is_empty() {
+            add_biomes(&mut columns, &self.sections)?;
+        } else {
+            self.add_old_biomes(&mut columns);
+        }
         Ok(Surface { columns })
+    }
+
+    /// 1.13 – 1.14: sütun başına 256 sayı. 1.15 – 1.17: 4×4×4 hücre, 256 blok için 1024 sayı.
+    fn add_old_biomes(&self, columns: &mut [Column; 256]) {
+        // 24 bölümlük dizi, 1.17'nin −64'ten başlayan deneme dünyalarındandır.
+        let bottom = if self.biomes.len() == 1536 { -64 } else { 0 };
+        for (i, column) in columns.iter_mut().enumerate() {
+            let (x, z) = (i % 16, i / 16);
+            let cell = if self.biomes.len() == 256 {
+                i
+            } else {
+                let y = (column.height as i32 - bottom).max(0) as usize;
+                y / 4 * 16 + z / 4 * 4 + x / 4
+            };
+            if !column.is_void()
+                && let Some(number) = self.biomes.get(cell)
+            {
+                column.biome = biomes::from_number(i32::from_be_bytes(*number));
+            }
+        }
     }
 }
 
@@ -183,7 +273,12 @@ fn section<'a>(r: &mut Reader<'a>) -> Result<Section<'a>> {
     r.compound(|r, tag, name| {
         match (name, tag) {
             ("Y", _) => y = Some(r.integer(tag)?),
-            ("block_states", COMPOUND) => blocks = paletted(r, |r, tag| state(r, tag))?,
+            ("Palette", LIST) => {
+                blocks.palette = palette(r, state)?;
+                blocks.old = true;
+            }
+            ("BlockStates", LONGS) => blocks.data = r.longs()?,
+            ("block_states", COMPOUND) => blocks = paletted(r, state)?,
             ("biomes", COMPOUND) => {
                 biomes = paletted(r, |r, tag| match tag {
                     STRING => Ok(biomes::index(r.string()?)),
@@ -207,23 +302,35 @@ fn paletted<'a, T>(
     r: &mut Reader<'a>,
     entry: impl Fn(&mut Reader<'a>, u8) -> Result<T>,
 ) -> Result<Paletted<'a, T>> {
-    let mut palette = Vec::new();
-    let mut data: &[[u8; 8]] = &[];
+    let mut found = Paletted {
+        palette: Vec::new(),
+        data: &[],
+        old: false,
+    };
     r.compound(|r, tag, name| {
         match (name, tag) {
-            ("palette", LIST) => r.list(|r, tag| {
-                if palette.len() >= MAX_PALETTE {
-                    return Err(Broken);
-                }
-                palette.push(entry(r, tag)?);
-                Ok(())
-            })?,
-            ("data", LONGS) => data = r.longs()?,
+            ("palette", LIST) => found.palette = palette(r, &entry)?,
+            ("data", LONGS) => found.data = r.longs()?,
             _ => r.skip(tag)?,
         }
         Ok(())
     })?;
-    Ok(Paletted { palette, data })
+    Ok(found)
+}
+
+fn palette<'a, T>(
+    r: &mut Reader<'a>,
+    entry: impl Fn(&mut Reader<'a>, u8) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut palette = Vec::new();
+    r.list(|r, tag| {
+        if palette.len() >= MAX_PALETTE {
+            return Err(Broken);
+        }
+        palette.push(entry(r, tag)?);
+        Ok(())
+    })?;
+    Ok(palette)
 }
 
 fn state<'a>(r: &mut Reader<'a>, tag: u8) -> Result<(&'a str, Props)> {
@@ -272,7 +379,7 @@ fn descend(
         let uniform = styles.first().copied().unwrap_or(AIR);
         let packed = match section {
             Some(section) if styles.len() > 1 => {
-                Some((&section.blocks, section.blocks.layout(4, &[4096])?.0))
+                Some((&section.blocks, section.blocks.layout(4, &[4096])?))
             }
             _ => None,
         };
@@ -291,8 +398,8 @@ fn descend(
                 let style = match (edit, packed) {
                     (Some(style), _) => *style,
                     (None, None) => uniform,
-                    (None, Some((blocks, bits))) => {
-                        match blocks.index(bits, y as usize * 256 + column) {
+                    (None, Some((blocks, layout))) => {
+                        match blocks.index(layout, y as usize * 256 + column) {
                             Ok(index) => styles[index],
                             Err(Broken) => {
                                 error = true;

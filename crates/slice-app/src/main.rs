@@ -3,6 +3,7 @@
 mod art;
 mod backups;
 mod data;
+mod game;
 mod guests;
 mod harms;
 mod icons;

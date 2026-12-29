@@ -199,7 +199,7 @@ impl Shell {
         (format!("{} zarar görmüş", harm.victim).into(), about.into())
     }
 
-    fn quiet_card(
+    pub fn quiet_card(
         &self,
         title: &'static str,
         text: impl Into<SharedString>,
@@ -239,6 +239,7 @@ impl Shell {
         }
         match &harms.recorder {
             None => self.quiet_card("Kayıtlar okunuyor", "Kimin neyi kırdığına bakılıyor.", None),
+            Some(Recorder::Unsupported) => self.quiet_card("Bu sunucuda yok", "Kimin neyi kırdığını şimdilik yalnızca Paper sunucularında gösterebiliyoruz.", None),
             Some(Recorder::Missing) => {
                 let install = pill("recorder", "Kayıt eklentisine bak", accent, c(0x10200A)).h(px(58.)).on_click(cx.listener(|this, _, _, cx| {
                     this.page = Page::Plugins;

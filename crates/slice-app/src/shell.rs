@@ -81,6 +81,8 @@ pub enum Grab {
     Rule(usize),
     /// Kişi sayısı ve bellek, yatay.
     Draft(usize),
+    /// Oyun ayarlarındaki dikey sürgüler.
+    Game(usize),
     Split,
     Time,
 }
@@ -711,6 +713,12 @@ impl Shell {
                     live.draft.1 = least + steps * 512;
                 }
             }
+            Some(Grab::Game(i)) => {
+                let (i, part) = (*i, along(&self.tracks[*i], true));
+                if let Some(live) = &mut self.live {
+                    live.game_drag = Some((i, part));
+                }
+            }
             Some(Grab::Split) => self.split = (f32::from(at.x) / self.area.0).clamp(0.08, 0.92),
             Some(Grab::Time) => {
                 self.time = along(&self.tracks[4], false);
@@ -790,6 +798,11 @@ impl Shell {
             .iter()
             .enumerate()
             .flat_map(|(i, &(page, glyph, color, label))| {
+                let label = if page == Page::Plugins {
+                    self.addons()
+                } else {
+                    label
+                };
                 let on = page == self.page;
                 let side = if on { 70. } else { 60. };
                 let badge = match page {
@@ -1039,10 +1052,10 @@ impl Shell {
                 let list = live.plugins.list.as_deref().unwrap_or_default();
                 let on = list.iter().filter(|p| p.on).count();
                 let about = match list.len() {
-                    0 => "Kurulu eklenti yok".into(),
-                    all => format!("{all} eklentinin {on} tanesi açık"),
+                    0 => "Henüz kurulu olan yok".into(),
+                    all => format!("{all} tanenin {on} tanesi açık"),
                 };
-                ("Eklentiler".into(), about)
+                (self.addons().into(), about)
             }
             Page::Plugins => {
                 let on = self.plugins.iter().filter(|p| p.on).count();
@@ -1091,6 +1104,7 @@ impl Shell {
                             // Haritadaki tıklamayı harita kendisi sonuçlandırır.
                             if !matches!(this.grab, Some(Grab::Map { .. })) {
                                 this.grab = None;
+                                this.drop_slider();
                             }
                         });
                     }
@@ -1155,6 +1169,7 @@ impl Render for Shell {
             Page::Damage if live => self.real_damage_page(cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
+            Page::Settings if self.live.as_ref().is_some_and(|l| l.game_tab) => self.game_page(cx),
             Page::Settings if live => self.server_page(window, cx),
             Page::Map => self.map_page(cx),
             Page::Players => self.players_page(cx),
@@ -1171,6 +1186,7 @@ impl Render for Shell {
         self.frame(blurred, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
+            .children((live && self.page == Page::Settings).then(|| self.settings_tabs(cx)))
             .children(self.notice())
             .children(self.knock(cx))
             .child(self.corner(window, cx))

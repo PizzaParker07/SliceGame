@@ -80,6 +80,13 @@ impl<'a> Reader<'a> {
         Ok(bytes.as_chunks::<8>().0)
     }
 
+    /// Sayı dizisinin ham (büyük uçlu) baytları.
+    pub fn ints(&mut self) -> Result<&'a [[u8; 4]]> {
+        let length = self.length()?;
+        let bytes = self.take(length.checked_mul(4).ok_or(Broken)?)?;
+        Ok(bytes.as_chunks::<4>().0)
+    }
+
     /// Her alan için `each(okuyucu, tür, ad)`; `each` alanı okumak ya da `skip` etmek zorundadır.
     pub fn compound(
         &mut self,

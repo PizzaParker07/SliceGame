@@ -11,6 +11,10 @@ const HEIGHT: usize = 320;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Format {
+    /// 1.13 – 1.15: `Level`, dizinler kelimeler arasında taşar.
+    Spanning,
+    /// 1.16 – 1.17: `Level`, dizinler taşmaz, biyomlar sayı.
+    Level,
     /// 1.18 – 26.2: `Name`/`Properties`, `Status`, 4×4×4 biyom.
     Old,
     /// 26.4: `id`/`properties` ve düz metin, `status`, blok başına biyom.
@@ -86,6 +90,11 @@ impl Synth {
 
     /// Bütün chunk'ları `dir` içine bölge dosyaları olarak yazar.
     pub fn write(&self, dir: &Path, format: Format) {
+        self.write_mixed(dir, |_| format);
+    }
+
+    /// Her chunk'ı kendi biçiminde yazar: güncellenmiş dünya gibi.
+    pub fn write_mixed(&self, dir: &Path, format: impl Fn((i32, i32)) -> Format) {
         std::fs::create_dir_all(dir).unwrap();
         let mut regions: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
         for at in self.chunks.keys() {
@@ -96,7 +105,7 @@ impl Synth {
             for at in chunks {
                 let mut zip =
                     flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-                zip.write_all(&self.nbt(at, format)).unwrap();
+                zip.write_all(&self.nbt(at, format(at))).unwrap();
                 let packed = zip.finish().unwrap();
                 let first = file.len() / 4096;
                 file.extend((packed.len() as u32 + 1).to_be_bytes());
@@ -114,7 +123,56 @@ impl Synth {
         }
     }
 
+    /// 1.18 öncesi. Yalnızca y 0..256 yazılır; o sürümlerde altı yoktu.
+    fn old_nbt(&self, at: (i32, i32), format: Format) -> Vec<u8> {
+        let spanning = format == Format::Spanning;
+        let mut n = Nbt(vec![10, 0, 0]);
+        n.int("DataVersion", if spanning { 2230 } else { 2586 });
+        n.tag(10, "Level");
+        n.int("xPos", at.0);
+        n.int("zPos", at.1);
+        let half = self.proto.contains(&at);
+        n.string("Status", if half { "features" } else { "full" });
+        n.tag(11, "Biomes");
+        n.0.extend(1024u32.to_be_bytes());
+        for cell in 0..1024 {
+            let at = (at.0 * 4 + cell % 4, at.1 * 4 + cell / 4 % 4);
+            let number = match self.biomes.get(&at).copied().unwrap_or("plains") {
+                "plains" => 1,
+                "forest" => 4,
+                "dark_forest" => 29,
+                "swamp" => 6,
+                "snowy_slopes" => 13,
+                "crimson_forest" => 171,
+                "soul_sand_valley" => 170,
+                _ => 8i32,
+            };
+            n.0.extend(number.to_be_bytes());
+        }
+        let blocks = &self.chunks[&at].blocks[(-BOTTOM * 256) as usize..];
+        // Boş bölüm yazılmaz; en altta yalnızca ışık taşıyan bir bölüm olur.
+        let full = |section: &&[u16]| section.iter().any(|id| *id != 0);
+        n.list("Sections", 10, 1 + blocks.chunks(4096).filter(full).count());
+        n.tag(1, "Y");
+        n.0.push(-1i8 as u8);
+        n.end();
+        for (i, section) in blocks.chunks(4096).enumerate() {
+            if full(&section) {
+                n.tag(1, "Y");
+                n.0.push(i as u8);
+                self.palette(&mut n, section, format);
+                n.end();
+            }
+        }
+        n.end();
+        n.end();
+        n.0
+    }
+
     pub fn nbt(&self, at: (i32, i32), format: Format) -> Vec<u8> {
+        if matches!(format, Format::Spanning | Format::Level) {
+            return self.old_nbt(at, format);
+        }
         let new = format == Format::New;
         let mut n = Nbt(vec![10, 0, 0]);
         n.int("DataVersion", if new { 5000 } else { 2860 });
@@ -139,7 +197,7 @@ impl Synth {
             n.tag(1, "Y");
             n.0.push((i as i32 + (BOTTOM >> 4)) as u8);
             n.tag(10, "block_states");
-            self.palette(&mut n, section, new);
+            self.palette(&mut n, section, format);
             n.end();
             n.tag(10, "biomes");
             self.section_biomes(&mut n, at, new);
@@ -153,7 +211,9 @@ impl Synth {
         n.0
     }
 
-    fn palette(&self, n: &mut Nbt, section: &[u16], new: bool) {
+    fn palette(&self, n: &mut Nbt, section: &[u16], format: Format) {
+        let new = format == Format::New;
+        let old = matches!(format, Format::Spanning | Format::Level);
         let mut palette: Vec<u16> = Vec::new();
         let mut slots = vec![usize::MAX; self.states.len()];
         let cells: Vec<usize> = section
@@ -172,7 +232,8 @@ impl Synth {
             .map(|id| &*self.states[*id as usize])
             .collect();
         let plain = states.iter().all(|state| !state.contains('['));
-        n.list("palette", if new && plain { 8 } else { 10 }, states.len());
+        let field = if old { "Palette" } else { "palette" };
+        n.list(field, if new && plain { 8 } else { 10 }, states.len());
         for state in states {
             let (name, props) = state.split_once('[').unwrap_or((state, ""));
             let name = format!("minecraft:{name}");
@@ -201,7 +262,22 @@ impl Synth {
             }
             n.end();
         }
-        pack(n, &cells, palette.len(), 4);
+        if format == Format::Spanning {
+            let bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(4) as usize;
+            let mut words = vec![0u64; 64 * bits];
+            for (i, cell) in cells.iter().enumerate() {
+                for bit in 0..bits {
+                    let at = i * bits + bit;
+                    words[at / 64] |= ((cell >> bit & 1) as u64) << (at % 64);
+                }
+            }
+            n.longs("BlockStates", &words);
+        } else if old {
+            // Tek bloklu bölümün de dizisi yazılır.
+            pack_as(n, "BlockStates", &cells, palette.len().max(2), 4);
+        } else {
+            pack(n, &cells, palette.len(), 4);
+        }
     }
 
     fn section_biomes(&self, n: &mut Nbt, at: (i32, i32), new: bool) {
@@ -231,6 +307,10 @@ fn place(x: i32, y: i32, z: i32) -> usize {
 }
 
 fn pack(n: &mut Nbt, cells: &[usize], palette: usize, least: usize) {
+    pack_as(n, "data", cells, palette, least);
+}
+
+fn pack_as(n: &mut Nbt, name: &str, cells: &[usize], palette: usize, least: usize) {
     if palette < 2 {
         return;
     }
@@ -243,7 +323,7 @@ fn pack(n: &mut Nbt, cells: &[usize], palette: usize, least: usize) {
             each.fold(0, |word, (i, cell)| word | (*cell as u64) << (i * bits))
         })
         .collect();
-    n.longs("data", &words);
+    n.longs(name, &words);
 }
 
 struct Nbt(Vec<u8>);
