@@ -14,6 +14,7 @@
 //!
 //! Dünya klasörü yalnızca okunur. Bütün işler çağıran iş parçacığında ve beklemeli yapılır.
 
+mod assets;
 mod atlas;
 mod biomes;
 mod blocks;

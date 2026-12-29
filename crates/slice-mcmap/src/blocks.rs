@@ -61,6 +61,7 @@ pub struct Props {
     pub waterlogged: bool,
     /// `lit=false`; özelliği olmayan ışıklar yanıyor sayılır.
     pub unlit: bool,
+    pub lit: bool,
     pub age: u8,
     /// Gövde yan yatıyor (`axis=x|z`).
     pub lying: bool,
@@ -72,7 +73,7 @@ impl Props {
     pub fn set(&mut self, name: &str, value: &str) {
         match name {
             "waterlogged" => self.waterlogged = value == "true",
-            "lit" => self.unlit = value == "false",
+            "lit" => (self.unlit, self.lit) = (value == "false", value == "true"),
             "age" => self.age = value.parse().unwrap_or(0),
             "axis" => self.lying = value != "y",
             "half" => self.upside_down = value == "top",
@@ -405,8 +406,8 @@ fn exact(name: &str, props: Props) -> Option<Style> {
         }
         "redstone_torch" | "redstone_wall_torch" => over(0xe03a20, Torch),
         "sea_lantern" => glowing(solid(0xbfd6cc, Smooth)),
-        // `lit` özelliği yoksa da yanmıyor sayılmaz; oyun onu hep yazar.
-        "redstone_lamp" if props.unlit => solid(0x5f3a20, Bricks),
+        // 26.3 varsayılan özellikleri yazmaz: lambanın varsayılanı sönüktür.
+        "redstone_lamp" if !props.lit => solid(0x5f3a20, Bricks),
         "redstone_lamp" => glowing(solid(0xe0a860, Bricks)),
         "ochre_froglight" => glowing(solid(0xf6e8ac, Smooth)),
         "verdant_froglight" => glowing(solid(0xdcf0d2, Smooth)),

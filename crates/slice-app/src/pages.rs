@@ -12,6 +12,7 @@ use crate::{
     live::MODE_WORDS,
     map::{SAMPLE, SIZE, Spot, View},
     shell::{Field, Grab, LineKind, Page, Shell},
+    sound::Taps,
     ui::{
         RED, bar, bold, c, crop, head, ink, meter, pill, round, shade, slot, soft, switch, white,
     },
@@ -89,6 +90,7 @@ impl Shell {
                 .px(px(16.))
                 .rounded(px(18.))
                 .cursor_pointer()
+                .taps()
                 .when(p == i, |d| d.bg(white(0.15)))
                 .hover(|s| s.bg(white(0.1)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -118,6 +120,7 @@ impl Shell {
                 .py(px(9.))
                 .rounded(px(14.))
                 .cursor_pointer()
+                .taps()
                 .when(on, |d| d.bg(gpui::white()).text_color(ink()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.live.is_some() {
@@ -463,6 +466,7 @@ impl Shell {
                     .rounded(px(18.))
                     .bg(white(0.12))
                     .cursor_pointer()
+                    .taps()
                     .hover(|s| s.bg(white(0.2)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run(command);
@@ -491,6 +495,7 @@ impl Shell {
                 .gap(px(9.))
                 .w(px(172.))
                 .cursor_pointer()
+                .taps()
                 .when(!plugin.on, |d| d.opacity(0.45))
                 .hover(|s| s.opacity(0.85))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -682,7 +687,12 @@ impl Shell {
                                         .child(bold(15., state))
                                         .child(bold(15., format!("%{:.0}", part * 100.0))),
                                 )
-                                .child(bar(part, 8., c(0xA6F25C)))
+                                .child(bar(
+                                    ("page-bar", 1_usize),
+                                    part,
+                                    8.,
+                                    c(0xA6F25C),
+                                ))
                             })
                             .child(
                                 pill(
@@ -761,6 +771,7 @@ impl Shell {
                     .h(px(124.))
                     .rounded(px(25.))
                     .cursor_pointer()
+                    .taps()
                     .hover(|s| s.opacity(0.88))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.backup = i;
@@ -798,6 +809,7 @@ impl Shell {
             .justify_center()
             .gap(px(8.))
             .cursor_pointer()
+            .taps()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.say("Yedek alındı, 4,2 GB", LineKind::Info);
                 this.page = Page::Console;
@@ -851,6 +863,7 @@ impl Shell {
                         .overflow_hidden()
                         .bg(white(0.12))
                         .cursor_pointer()
+                        .taps()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -954,6 +967,7 @@ impl Shell {
                     .flex_col()
                     .justify_between()
                     .cursor_pointer()
+                    .taps()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggles[i] ^= true;
                         cx.notify();
@@ -1016,6 +1030,7 @@ impl Shell {
                     .py(px(15.))
                     .rounded(px(16.))
                     .cursor_pointer()
+                    .taps()
                     .when(on, |d| d.bg(c([0x4FAE4A, 0x3F7DF0, 0xF08A2C, 0xFF5A45][i])))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.difficulty = i;
@@ -1160,6 +1175,7 @@ impl Shell {
             .bg(gpui::white())
             .shadow_lg()
             .cursor_pointer()
+            .taps()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.grab = Some(Grab::Split)),
@@ -1183,7 +1199,7 @@ impl Shell {
                         .flex_1()
                         .child(bold(15.5, self.people[i].name.clone()))
                         .child(soft(14.5, about))
-                        .child(bar(part, 6., c(0xFF6B57)).mt(px(7.))),
+                        .child(bar(("page-bar", 2_usize), part, 6., c(0xFF6B57)).mt(px(7.))),
                 )
         };
         let lost = [
@@ -1311,6 +1327,7 @@ impl Shell {
                 .id(id)
                 .relative()
                 .cursor_pointer()
+                .taps()
                 .child(icon(id, 25., gpui::white()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.time = (this.time + by).clamp(0.0, 1.0);
@@ -1350,6 +1367,7 @@ impl Shell {
                             .rounded_full()
                             .bg(gpui::white())
                             .cursor_pointer()
+                            .taps()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.time >= 1.0 {
                                     this.time = 0.0;
@@ -1375,6 +1393,7 @@ impl Shell {
                     .rounded_full()
                     .bg(white(0.19))
                     .cursor_pointer()
+                    .taps()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {

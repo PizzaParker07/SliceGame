@@ -43,6 +43,8 @@ pub enum Paint {
     Grass,
     Foliage,
     Water,
+    /// Renk dokunun içinde: biyom başına bir doku, ilki bu yuvada.
+    Baked(u16),
 }
 
 impl Paint {
