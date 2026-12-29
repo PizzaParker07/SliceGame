@@ -104,7 +104,7 @@ pub fn moment(at: &Zoned, now: &Zoned) -> String {
     format!("{day} {:02}.{:02}", at.hour(), at.minute())
 }
 
-fn when(made_ms: u64) -> String {
+pub fn when(made_ms: u64) -> String {
     let at = jiff::Timestamp::from_millisecond(made_ms as i64).unwrap_or_default();
     moment(&at.to_zoned(jiff::tz::TimeZone::system()), &Zoned::now())
 }

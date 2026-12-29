@@ -4,14 +4,15 @@ use std::{collections::HashMap, time::SystemTime};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
-    Ask, Change, Event, Game, GameMode, Item, Line, LineKind as Kind, MapInfo, NewServer, Player,
-    Reply, Server, ServerId, State, Stats, Tile, ToClient, World,
+    Ask, Cause, Change, Event, Game, GameMode, Harm, Item, Line, LineKind as Kind, MapInfo,
+    NewServer, Player, Recorder, Reply, Server, ServerId, State, Stats, Tile, ToClient, World,
 };
 
 use crate::{
     art::{Art, face},
     backups::Backups,
     data::{Person, Stack},
+    harms::Harms,
     link::{Link, News, TileAsk},
     map::{Room, Spot, View, Walker},
     plugins::Plugins,
@@ -39,6 +40,8 @@ enum Wait {
     Create,
     Backups,
     Plugins,
+    Harms,
+    Allowed,
     Find(String, u32),
     Offer,
     Other,
@@ -56,6 +59,10 @@ pub struct Live {
     pub tiles: Tiles,
     pub backups: Backups,
     pub plugins: Plugins,
+    pub harms: Harms,
+    pub allowed: Vec<String>,
+    /// Girmek isteyip geri çevrilenler.
+    pub knocks: Vec<String>,
     focus: [Option<Spot>; 3],
     /// Haritayı kullanıcı oynattı ya da bir oyuncuya açıldı; artık kendiliğinden kaymaz.
     pub settled: [bool; 3],
@@ -64,6 +71,8 @@ pub struct Live {
     pub creating: bool,
     /// Yeni sunucunun ya da ayarların sürgüleri: kişi ve bellek (MB).
     pub draft: (u32, u32),
+    /// Yeni sunucuya yalnızca izin verilenler girsin.
+    pub draft_door: bool,
     waits: HashMap<u64, Wait>,
 }
 
@@ -76,6 +85,13 @@ fn clock(at_ms: u64) -> SharedString {
     let at = jiff::Timestamp::from_millisecond(at_ms as i64).unwrap_or_default();
     let at = at.to_zoned(jiff::tz::TimeZone::system());
     format!("{:02}.{:02}", at.hour(), at.minute()).into()
+}
+
+/// Saniyesiyle saat; kısa olaylarda dakika yetmez.
+pub fn exact(at_ms: u64) -> SharedString {
+    let at = jiff::Timestamp::from_millisecond(at_ms as i64).unwrap_or_default();
+    let at = at.to_zoned(jiff::tz::TimeZone::system());
+    format!("{:02}.{:02}.{:02}", at.hour(), at.minute(), at.second()).into()
 }
 
 fn dim_of(world: World) -> usize {
@@ -111,11 +127,15 @@ impl Live {
             tiles: Tiles::default(),
             backups: Backups::default(),
             plugins: Plugins::default(),
+            harms: Harms::default(),
+            allowed: Vec::new(),
+            knocks: Vec::new(),
             focus: [None; 3],
             settled: [false; 3],
             setup: false,
             creating: false,
             draft: (20, 4096),
+            draft_door: true,
             waits: HashMap::new(),
         }
     }
@@ -213,6 +233,14 @@ impl Shell {
         let looking = matches!(self.page, Page::Map | Page::Players);
         let shelf = self.page == Page::Backups;
         let plugins = self.page == Page::Plugins;
+        let damage = self.page == Page::Damage;
+        if damage && self.playing {
+            // Oynatma bütün olayı yaklaşık sekiz saniyede gösterir.
+            self.time = (self.time + 0.004).min(1.0);
+            self.playing = self.time < 1.0;
+            cx.notify();
+        }
+        let items = self.unseen_items();
         let text = self.text(Field::Plugin).to_owned();
         let Some(live) = &mut self.live else { return };
         if live.status == Status::Online && live.current.is_some() {
@@ -229,6 +257,23 @@ impl Shell {
             if live.area(dim).is_some() {
                 let wanted = live.tiles.want(dim, &view, area, live.most(dim));
                 live.ask_tiles(dim, wanted);
+            }
+            items.into_iter().for_each(|name| live.link.item(name));
+            if let (true, Some(server)) = (damage, live.current.clone()) {
+                // Kayıtlar gecikmeyle yazılır; ekran açıkken arada bir yeniden sorulur.
+                if frame.is_multiple_of(300)
+                    && !live.waits.values().any(|w| matches!(w, Wait::Harms))
+                {
+                    live.ask(
+                        Ask::Harms {
+                            server: server.clone(),
+                        },
+                        Wait::Harms,
+                    );
+                }
+                for shot in live.harms.unseen() {
+                    live.link.harm(server.clone(), shot);
+                }
             }
             if let (true, Some(server)) = (plugins, live.current.clone()) {
                 if live.plugins.shop
@@ -287,6 +332,16 @@ impl Shell {
                     live.tiles.arrive(dim_of(ask.world), ask.tile, got);
                 }
             }
+            News::Item(name, picture) => {
+                self.art.real.insert(name, picture);
+            }
+            News::Harm(server, shot, picture) => {
+                if Some(&server) == live.current.as_ref()
+                    && let Some(place) = live.harms.shots.get_mut(&shot)
+                {
+                    *place = picture;
+                }
+            }
             News::Icon(project, picture) => {
                 if let Some(place) = live.plugins.icons.get_mut(&project) {
                     *place = picture;
@@ -308,6 +363,11 @@ impl Shell {
                 live.creating &= !matches!(wait, Some(Wait::Create));
                 if matches!(wait, Some(Wait::Find(..))) {
                     live.plugins.looking = false;
+                }
+                if matches!(wait, Some(Wait::Harms)) {
+                    let reason = message.clone();
+                    self.take_harms(Recorder::Broken { reason }, Vec::new());
+                    return;
                 }
                 if matches!(wait, Some(Wait::Offer)) {
                     live.plugins.wanted = None;
@@ -358,6 +418,10 @@ impl Shell {
             }
             (Reply::Plugins { plugins, restart }, Some(Wait::Plugins)) => {
                 live.plugins.fill(plugins, restart)
+            }
+            (Reply::Allowed { names }, Some(Wait::Allowed)) => live.allowed = names,
+            (Reply::Harms { recorder, harms }, Some(Wait::Harms)) => {
+                self.take_harms(recorder, harms)
             }
             (Reply::FoundPlugins { found, total }, Some(Wait::Find(text, skip))) => {
                 live.plugins.arrive(&text, skip, found, total);
@@ -411,6 +475,29 @@ impl Shell {
                 plugins,
                 restart,
             } if mine(&server) => live.plugins.fill(plugins, restart),
+            Event::Allowed { server, names } if mine(&server) => live.allowed = names,
+            Event::Knock { server, name } if mine(&server) => {
+                if !live.knocks.contains(&name) {
+                    live.knocks.push(name);
+                }
+            }
+            Event::Harms {
+                server,
+                recorder,
+                harms,
+            } if mine(&server) => {
+                self.take_harms(recorder, harms);
+            }
+            Event::HarmWork {
+                server,
+                work,
+                error,
+            } if mine(&server) => {
+                live.harms.work = work;
+                if let Some(error) = error {
+                    self.tell(error);
+                }
+            }
             Event::PluginWork {
                 server,
                 work,
@@ -484,6 +571,10 @@ impl Shell {
             live.tiles.clear();
             let shots = std::mem::take(&mut live.backups).shots;
             live.tiles.discard(shots.into_values().flatten());
+            let shots = std::mem::take(&mut live.harms).shots;
+            live.tiles.discard(shots.into_values().flatten());
+            live.allowed.clear();
+            live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
             live.tiles.discard(icons.into_values().flatten());
             live.maps = [None; 3];
@@ -520,7 +611,19 @@ impl Shell {
                 },
                 Wait::Backups,
             );
-            live.ask(Ask::Plugins { server }, Wait::Plugins);
+            live.ask(
+                Ask::Plugins {
+                    server: server.clone(),
+                },
+                Wait::Plugins,
+            );
+            live.ask(
+                Ask::Allowed {
+                    server: server.clone(),
+                },
+                Wait::Allowed,
+            );
+            live.ask(Ask::Harms { server }, Wait::Harms);
         }
         (0..3).for_each(|dim| live.ask_map(dim));
     }
@@ -544,8 +647,55 @@ impl Shell {
             port: free_port(&live.servers),
             slots: live.draft.0,
             memory_mb: live.draft.1,
+            invite_only: live.draft_door,
         };
         live.ask(Ask::Create { server }, Wait::Create);
+    }
+
+    fn take_harms(&mut self, recorder: Recorder, harms: Vec<Harm>) {
+        // Yüzleri çizilebilsin diye adı geçenler tanınır.
+        let people = harms
+            .iter()
+            .flat_map(|h| &h.culprits)
+            .filter(|c| c.cause == Cause::Player);
+        let names: Vec<String> = people.map(|c| c.name.clone()).collect();
+        for name in names {
+            self.find_person(&name);
+        }
+        let Some(live) = &mut self.live else { return };
+        let old = live.harms.fill(recorder, harms);
+        live.tiles.discard(old);
+    }
+
+    /// Ekranda görünecek ama simgesi hiç istenmemiş eşyalar. İstenmiş sayılırlar.
+    fn unseen_items(&mut self) -> Vec<SharedString> {
+        let person = self
+            .selected
+            .filter(|_| matches!(self.page, Page::Map | Page::Players));
+        let person = person.map(|i| &self.people[i]);
+        let mut names: Vec<SharedString> = person
+            .into_iter()
+            .flat_map(|p| p.hotbar.iter().chain(&p.bag).chain(&p.armour))
+            .flatten()
+            .map(|stack| stack.key.clone())
+            .collect();
+        if self.page == Page::Damage
+            && let Some(harm) = self.live.as_ref().and_then(|l| l.harms.chosen())
+        {
+            names.extend(
+                harm.lost
+                    .iter()
+                    .take(5)
+                    .map(|g| Stack::from_id(&g.id, 1).key),
+            );
+        }
+        names.retain(|name| !name.is_empty() && !self.art.real.contains_key(name));
+        names.sort();
+        names.dedup();
+        self.art
+            .real
+            .extend(names.iter().map(|name| (name.clone(), None)));
+        names
     }
 
     pub fn want_offer(&mut self, project: String) {

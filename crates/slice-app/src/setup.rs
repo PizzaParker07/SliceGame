@@ -120,6 +120,7 @@ impl Shell {
             return middle(card);
         }
         let creating = live.creating;
+        let door = live.draft_door;
         let some = !live.servers.is_empty();
         let games = [
             ("Minecraft", "Paper", 0x4FAE4A, true),
@@ -168,6 +169,15 @@ impl Shell {
             .child(div().relative().flex().gap(px(12.)).children(games))
             .child(name)
             .child(self.drafts(cx))
+            .child(self.door(
+                door,
+                |this, value| {
+                    if let Some(live) = &mut this.live {
+                        live.draft_door = value
+                    }
+                },
+                cx,
+            ))
             .child(
                 go(
                     "create",
@@ -445,24 +455,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Servisin henüz desteklemediği ekranlar uydurma veri göstermez.
-    pub fn soon_page(&self) -> AnyElement {
-        let text =
-            "Kimin hangi bloğu kırdığını görmek için sunucuya bir kayıt eklentisi bağlayacağız.";
-        middle(
-            self.glass(30.)
-                .relative()
-                .w(px(460.))
-                .p(px(34.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(title(30., "Yakında"))
-                .child(note(text))
-                .child(note("Nasıl görüneceğini örnekte gezebilirsin.")),
-        )
-    }
-
     pub fn server_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(server) = self.live.as_ref().and_then(|l| l.server()) else {
             return div().into_any_element();
@@ -492,6 +484,7 @@ impl Shell {
             .child(note(
                 "Açık sunucuda değişiklik yeniden başlatınca geçerli olur.",
             ));
+        let guests = self.guests_card(server.invite_only, window, cx);
         let power = self
             .glass(30.)
             .relative()
@@ -599,15 +592,25 @@ impl Shell {
                     .flex()
                     .items_start()
                     .gap(px(18.))
-                    .child(left)
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.))
+                            .child(left)
+                            .child(erase),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(18.))
                             .child(power)
-                            .child(erase),
+                            .child(guests),
                     ),
             )
             .into_any_element()

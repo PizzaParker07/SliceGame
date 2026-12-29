@@ -160,6 +160,13 @@ pub fn meter(full: &Picture, empty: &Picture, value: Option<usize>, side: f32) -
             .size(px(side))
         }))
 }
+fn tally(count: u32) -> Div {
+    div()
+        .absolute()
+        .right(px(6.))
+        .bottom(px(2.))
+        .child(bold(13., count.to_string()))
+}
 pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
     div()
         .relative()
@@ -172,6 +179,14 @@ pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
         .bg(white(tone))
         .when_some(item, |d, item| {
             let count = item.count;
+            if let Some(Some(real)) = art.real.get(&item.key) {
+                let real = img(real.clone())
+                    .size(px(side * 0.74))
+                    .object_fit(ObjectFit::Contain);
+                return d
+                    .child(real)
+                    .when(count > 1 && side > 45.0, |d| d.child(tally(count)));
+            }
             match item.thing {
                 Some(thing) => d.child(
                     img(art.thing(thing).clone())
@@ -191,15 +206,7 @@ pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
                     d.child(bold(11., short))
                 }
             }
-            .when(count > 1 && side > 45.0, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(px(6.))
-                        .bottom(px(2.))
-                        .child(bold(13., count.to_string())),
-                )
-            })
+            .when(count > 1 && side > 45.0, |d| d.child(tally(count)))
         })
 }
 

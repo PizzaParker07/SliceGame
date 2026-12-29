@@ -66,6 +66,8 @@ pub enum Field {
     Erase,
     /// Modrinth araması.
     Plugin,
+    /// İzin listesine eklenecek ad.
+    Guest,
 }
 
 /// Fareyle sürüklenen şey.
@@ -127,8 +129,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    texts: [String; 6],
-    focus: [FocusHandle; 6],
+    texts: [String; 7],
+    focus: [FocusHandle; 7],
     pub clock: u32,
     pub searching: bool,
 }
@@ -466,6 +468,10 @@ impl Shell {
                         self.texts[Field::Name as usize] = text;
                         self.create_server();
                     }
+                    Field::Guest => {
+                        self.texts[Field::Guest as usize] = text;
+                        self.allow_typed();
+                    }
                     Field::Search => {
                         let found = self.found(&text);
                         if let Some(i) = found.first() {
@@ -779,7 +785,11 @@ impl Shell {
                 let side = if on { 70. } else { 60. };
                 let badge = match page {
                     Page::Chat if self.unread > 0 && !on => Some(self.unread),
-                    Page::Damage if self.live.is_none() && !self.restored && !on => Some(1),
+                    Page::Damage if on => None,
+                    Page::Damage => match &self.live {
+                        Some(live) => Some(live.harms.open()).filter(|n| *n > 0),
+                        None => (!self.restored).then_some(1),
+                    },
                     _ => None,
                 };
                 let dark = page == Page::Chat;
@@ -824,6 +834,10 @@ impl Shell {
                         {
                             live.plugins.shop |=
                                 live.plugins.list.as_ref().is_some_and(Vec::is_empty);
+                        }
+                        if page == Page::Damage && this.live.is_some() {
+                            this.time = 1.0;
+                            this.playing = false;
                         }
                         if page == Page::Damage {
                             this.dim = 0;
@@ -983,7 +997,6 @@ impl Shell {
         let server = live.and_then(|l| l.server());
         let name: SharedString = server.map_or("Köy SMP".into(), |s| s.name.clone().into());
         let port = server.map_or(25565, |s| s.port);
-        let soon = "Gerçek sunucular için henüz hazır değil";
         let (title, about): (SharedString, String) = match self.page {
             Page::Map if let Some(server) = server => {
                 let state = state_word(&server.state);
@@ -1007,7 +1020,7 @@ impl Shell {
                 format!("{count} kişi oyunda, {away} kişi Nether'da"),
             ),
             Page::Chat => ("Sohbet".into(), "Yazdığını oyundaki herkes görür".into()),
-            Page::Damage if live.is_some() => ("Zararlar".into(), soon.into()),
+            Page::Damage if live.is_some() => return self.harm_titles(),
             Page::Damage => (
                 "Baran'ın evini kim yıktı?".into(),
                 "Dün gece 23.12, 214 blok eksik".into(),
@@ -1130,7 +1143,7 @@ impl Render for Shell {
         let (title, about) = self.titles();
         let live = self.live.is_some();
         let body: AnyElement = match self.page {
-            Page::Damage if live => self.soon_page(),
+            Page::Damage if live => self.real_damage_page(cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
             Page::Settings if live => self.server_page(window, cx),
@@ -1145,11 +1158,12 @@ impl Render for Shell {
             Page::Settings => self.settings_page(cx),
         };
         let blurred =
-            !self.charted() || self.page != Page::Map && (live || self.page != Page::Damage);
+            self.page != Page::Map && (live || self.page != Page::Damage) || !self.charted();
         self.frame(blurred, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
             .children(self.notice())
+            .children(self.knock(cx))
             .child(self.corner(window, cx))
             .children((self.picker && self.page == Page::Map).then(|| self.server_menu(cx)))
     }

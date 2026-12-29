@@ -1216,6 +1216,7 @@ impl Shell {
                             &self.art,
                             Some(&Stack {
                                 thing: Some(t),
+                                key: "".into(),
                                 name: "".into(),
                                 count: n,
                             }),
