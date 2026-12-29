@@ -44,6 +44,15 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Olmayan dosya boş sayılır, okunamayan hatadır.
+pub fn read_or_empty(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{} okunamadı: {e}", path.display())),
+    }
+}
+
 /// Yarım dosya bırakmadan yazar: önce yanına yazar, sonra yerine taşır.
 /// Unix'te dosyayı yalnızca sahibi okuyabilir.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

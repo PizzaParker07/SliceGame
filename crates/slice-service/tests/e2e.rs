@@ -120,6 +120,8 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
             "/mc/game/version_manifest_v2.json" => serde_json::json!({"versions": [
                 {"id": "26.3", "url": format!("{base}/26.3.json")},
                 {"id": "1.21", "url": format!("{base}/26.3.json")}]}),
+            "/minecraft/profile/lookup/name/notch" => serde_json::json!({
+                "id": "069a79f444e94726a5befca90e38aaf5", "name": "Notch"}),
             "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25}}),
             "/assets/latest/25/hotspot" => serde_json::json!([{"binary": {"package": {
                 "name": java_name, "link": format!("{base}/java"),
@@ -154,8 +156,9 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
     Sources {
         paper: root.clone(),
         mojang: root.clone(),
-        adoptium: root,
+        adoptium: root.clone(),
         // Eklenti testleri kendi sahte Modrinth'ini kurar; ötekiler ağa çıkmasın.
+        profiles: root.clone(),
         modrinth: "http://127.0.0.1:9".into(),
         modrinth_files: "http://127.0.0.1:9".into(),
     }
@@ -312,6 +315,7 @@ fn new_server() -> NewServer {
         port: free_port(),
         slots: 12,
         memory_mb: 512,
+        invite_only: true,
     }
 }
 
@@ -337,7 +341,8 @@ async fn start(client: &mut Client, id: &ServerId) {
     let ask = Ask::Start { server: id.clone() };
     assert_eq!(client.ask(ask).await, Ok(Reply::Done));
     let seen = client.states(|s| matches!(s, State::Running { .. })).await;
-    assert_eq!(seen[0], State::Starting);
+    // Önceki isteğin haberi yanıtından sonra gelmiş olabilir.
+    assert!(seen.contains(&State::Starting), "{seen:?}");
 }
 
 #[tokio::test]
@@ -586,11 +591,7 @@ async fn a_corrupt_download_is_deleted_and_can_be_retried() {
         "{seen:?}"
     );
     let folder = w.home.0.join("servers").join(&server.id.0);
-    let left: Vec<_> = fs::read_dir(folder)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(left, ["slice.json"]);
+    assert_eq!(names(&folder), ["server.properties", "slice.json"]);
 
     w.corrupt.store(false, Ordering::SeqCst);
     let again = Ask::Start { server: server.id };
@@ -620,7 +621,10 @@ async fn an_install_can_be_cancelled() {
     let folder = w.home.0.join("servers").join(&id.0);
     c.states(|s| matches!(s, State::Installing { step, .. } if step == "Paper indiriliyor"))
         .await;
-    assert_eq!(names(&folder), ["server.indiriliyor", "slice.json"]);
+    assert_eq!(
+        names(&folder),
+        ["server.indiriliyor", "server.properties", "slice.json"]
+    );
     let delete = Ask::Delete {
         server: id.clone(),
         name: "Köy SMP".into(),
@@ -633,7 +637,7 @@ async fn an_install_can_be_cancelled() {
         matches!(seen.last(), Some(State::Failed { reason }) if reason.contains("iptal")),
         "{seen:?}"
     );
-    assert_eq!(names(&folder), ["slice.json"]);
+    assert_eq!(names(&folder), ["server.properties", "slice.json"]);
     assert!(c.ask(cancel).await.is_err());
 }
 
@@ -1932,4 +1936,97 @@ async fn icons_are_small_and_cached() {
     assert_eq!(image::load_from_memory(&png).unwrap().width(), 128);
     shop.offline.store(true, Ordering::SeqCst);
     assert_eq!(get("ana.png").await.status(), 200);
+}
+
+// ---- İzin listesi ----
+
+#[tokio::test]
+async fn only_the_invited_may_enter() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let properties = || fs::read_to_string(folder.join("server.properties")).unwrap();
+    assert!(properties().contains("white-list=true\n"));
+    assert!(w.service.servers()[0].invite_only);
+
+    let allow = |name: &str, on| Ask::Allow {
+        server: id.clone(),
+        name: name.into(),
+        on,
+    };
+    let allowed = Ask::Allowed { server: id.clone() };
+    let names = |names: &[&str]| {
+        Ok(Reply::Allowed {
+            names: names.iter().map(|n| n.to_string()).collect(),
+        })
+    };
+    assert_eq!(c.ask(allowed.clone()).await, names(&[]));
+    for bad in ["", "a b", "Ali\nstop", "@a"] {
+        assert!(c.ask(allow(bad, true)).await.is_err(), "{bad:?}");
+    }
+    // Kapalıyken kimlik Mojang'dan gelir, ad doğru yazımıyla kaydedilir.
+    assert!(c.ask(allow("yok", true)).await.unwrap_err().contains("yok"));
+    c.done(allow("notch", true)).await;
+    assert_eq!(c.ask(allowed.clone()).await, names(&["Notch"]));
+    let list = fs::read_to_string(folder.join("whitelist.json")).unwrap();
+    assert!(list.contains("069a79f4-44e9-4726-a5be-fca90e38aaf5"));
+    c.done(allow("NOTCH", false)).await;
+    assert_eq!(c.ask(allowed.clone()).await, names(&[]));
+
+    let open_door = |on| Ask::Configure {
+        server: id.clone(),
+        change: Change {
+            invite_only: Some(on),
+            ..Change::default()
+        },
+    };
+    c.done(open_door(false)).await;
+    assert!(properties().contains("white-list=false\n"));
+    c.done(open_door(true)).await;
+    c.events.clear();
+
+    start(c, &id).await;
+    assert!(properties().contains("white-list=true\n"));
+    c.console(&id, "kapi").await;
+    c.console(&id, "kapi").await;
+    let knocked = |e: &Event| match e {
+        Event::Knock { name, .. } => Some(name.clone()),
+        _ => None,
+    };
+    assert_eq!(c.event(knocked).await, "Baran");
+    c.done(allow("Ali", true)).await;
+    let listed = |e: &Event| match e {
+        Event::Allowed { names, .. } => Some(names.clone()),
+        _ => None,
+    };
+    assert_eq!(c.event(listed).await, ["Ali"]);
+    assert!(c.ask(allow("yok", true)).await.unwrap_err().contains("yok"));
+    c.done(allow("Ali", false)).await;
+    assert_eq!(c.event(listed).await, [""; 0]);
+    c.done(open_door(false)).await;
+    let opened = |e: &Event| match e {
+        Event::Server { server } => (!server.invite_only).then_some(()),
+        _ => None,
+    };
+    c.event(opened).await;
+    assert!(!c.events.iter().any(|e| knocked(e).is_some()));
+
+    let history = Ask::History {
+        server: id.clone(),
+        limit: 1000,
+    };
+    let Ok(Reply::History { lines }) = c.ask(history).await else {
+        panic!()
+    };
+    // Kapıdan dönen konsolda görünür, bizim komutların yanıtı görünmez.
+    let count = |text: &str| lines.iter().filter(|l| l.text.contains(text)).count();
+    assert_eq!(
+        (
+            count("not whitelisted"),
+            count("the whitelist"),
+            count("turned")
+        ),
+        (2, 0, 0)
+    );
 }

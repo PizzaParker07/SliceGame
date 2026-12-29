@@ -87,6 +87,7 @@ async fn play(service: Service) {
         port,
         slots: 5,
         memory_mb: 2048,
+        invite_only: true,
     };
     let Ok(Reply::Created { server }) = service.answer(Ask::Create { server }).await else {
         panic!("oluşturulamadı")

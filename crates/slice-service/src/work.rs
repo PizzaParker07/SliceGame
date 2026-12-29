@@ -591,6 +591,7 @@ impl Service {
             let mut data = server.lock();
             data.record = record;
             data.state = server.resting();
+            server.read_invite_only(&mut data);
             drop(data);
             settle(&root, &id);
             Ok(())

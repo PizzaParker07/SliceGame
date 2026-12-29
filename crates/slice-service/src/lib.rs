@@ -1,6 +1,7 @@
 //! SliceGame arka plan servisi: oyun sunucularını kurar, çalıştırır, izler ve
 //! arayüze `slice-proto` diliyle anlatır. Ayrıntılar: docs/mimari.md
 
+mod allow;
 pub mod api;
 pub mod backup;
 pub mod console;

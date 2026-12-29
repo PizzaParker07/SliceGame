@@ -60,6 +60,14 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 `flush` kullanılmaz, çünkü sunucuyu bütün yazma bitene kadar durdurur. Gerçek sunucuda TPS etkisi ölçülmedi.
 
+## İzin listesi
+
+`src/allow.rs`. Doğrusu oyunun kendi dosyalarındadır: `server.properties` içindeki `white-list` ve `whitelist.json`.
+
+- Kurulumda `white-list` açıkça yazılır. Satır yoksa oyunun varsayılanı bildirilir: Minecraft 26.3 ve sonrasında açık, öncesinde kapalı. Var olan sunucunun ayarı kendiliğinden değiştirilmez.
+- Açık sunucuda `whitelist` komutları kullanılır. Kapalıda dosya değişir; oyuncunun kimliği Mojang'dan sorulur ve yalnızca ad gönderilir. `online-mode=false` ise kimlik oyunun yaptığı gibi addan hesaplanır.
+- Kapıdan dönen oyuncu `Event::Knock` ile duyurulur, aynı ad için 30 saniyede en çok bir kez. Red iletisi `spigot.yml`'de değiştirilmişse tanınmaz.
+
 ## Yedekler
 
 Dosya işleri `src/backup.rs`, iş akışı `src/work.rs`, kaydı durdurma `src/hold.rs` içindedir.

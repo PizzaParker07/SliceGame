@@ -148,6 +148,14 @@ fn player_chat(text: &str) -> Option<(&str, &str)> {
     valid_name(name).then_some((name, said))
 }
 
+/// Oyun içinden verilen komutun sonucu konsola `[Ad: ...]` biçiminde düşer; içini verir.
+pub fn said(text: &str) -> &str {
+    text.strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .and_then(|t| t.split_once(": "))
+        .map_or(text, |(_, said)| said)
+}
+
 /// Sunucunun kendi durumuyla ilgili haberler.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News<'a> {

@@ -14,6 +14,8 @@ pub struct Sources {
     pub paper: String,
     pub mojang: String,
     pub adoptium: String,
+    /// Oyuncu adından kimlik.
+    pub profiles: String,
     pub modrinth: String,
     /// Eklentiler ve simgeler yalnızca buradan iner.
     pub modrinth_files: String,
@@ -25,6 +27,7 @@ impl Default for Sources {
             paper: "https://fill.papermc.io/v3".into(),
             mojang: "https://piston-meta.mojang.com".into(),
             adoptium: "https://api.adoptium.net/v3".into(),
+            profiles: "https://api.minecraftservices.com".into(),
             modrinth: "https://api.modrinth.com/v2".into(),
             modrinth_files: "https://cdn.modrinth.com".into(),
         }
@@ -76,6 +79,28 @@ impl Web {
         let get = async {
             let reply = self.client.get(url).send().await?;
             reply.error_for_status()?.json().await
+        };
+        get.await.map_err(|e| web_error(&e))
+    }
+
+    /// Mojang'daki (kimlik, doğru yazılmış ad). Yalnızca ad gönderilir.
+    pub async fn profile(&self, name: &str) -> Result<Option<(String, String)>> {
+        #[derive(Deserialize)]
+        struct Profile {
+            id: String,
+            name: String,
+        }
+        let url = format!(
+            "{}/minecraft/profile/lookup/name/{name}",
+            self.sources.profiles
+        );
+        let get = async {
+            let reply = self.client.get(url).send().await?;
+            if reply.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            let profile: Profile = reply.error_for_status()?.json().await?;
+            Ok(Some((profile.id, profile.name)))
         };
         get.await.map_err(|e| web_error(&e))
     }
