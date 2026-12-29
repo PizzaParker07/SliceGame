@@ -134,6 +134,8 @@ pub enum Thing {
 }
 
 pub struct Art {
+    /// Gerçek eşya simgeleri. `None` değer: istendi ama yok ya da henüz gelmedi.
+    pub real: std::collections::HashMap<gpui::SharedString, Option<Picture>>,
     pub faces: Vec<Picture>,
     pub things: Vec<Picture>,
     pub heart: [Picture; 2],
@@ -279,6 +281,7 @@ impl Art {
             block(0xF0DDC8, 0xD8392B, 0xA82318),
         ];
         Self {
+            real: Default::default(),
             faces: (0..faces).map(face).collect(),
             things,
             heart: [

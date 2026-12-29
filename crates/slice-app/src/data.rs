@@ -12,6 +12,8 @@ pub const MODES: [&str; 4] = ["Hayatta kalma", "Yaratıcı", "Macera", "İzleyic
 #[derive(Clone, PartialEq, Debug)]
 pub struct Stack {
     pub thing: Option<Thing>,
+    /// Oyundaki adı, örneğin "diamond_sword". Örnekte boştur.
+    pub key: SharedString,
     pub name: SharedString,
     pub count: u32,
 }
@@ -41,6 +43,7 @@ impl Stack {
         };
         Self {
             thing,
+            key: name.to_owned().into(),
             name: name.replace('_', " ").into(),
             count,
         }
@@ -90,6 +93,7 @@ impl Person {
 fn stack(item: Option<(Thing, u32)>) -> Option<Stack> {
     item.map(|(thing, count)| Stack {
         thing: Some(thing),
+        key: "".into(),
         name: "".into(),
         count,
     })

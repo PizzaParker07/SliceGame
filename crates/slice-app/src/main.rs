@@ -3,6 +3,8 @@
 mod art;
 mod backups;
 mod data;
+mod guests;
+mod harms;
 mod icons;
 mod link;
 mod live;

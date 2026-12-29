@@ -14,11 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gpui::SharedString;
 use image::{RgbaImage, imageops};
 use slice_proto::{Ask, PROTOCOL, ServerId, Tile, ToClient, ToService, World};
 use tungstenite::{Message, WebSocket};
 
-use crate::art::{Picture, picture};
+use crate::{
+    art::{Picture, picture},
+    harms::Shot,
+};
 
 /// Bulanık kopya için küçültülmüş karonun kenarı.
 pub const SMALL: u32 = 32;
@@ -39,6 +43,8 @@ enum Want {
     Tile(TileAsk),
     Shot(ServerId, String),
     Icon(String),
+    Item(SharedString),
+    Harm(ServerId, Shot),
 }
 
 pub enum News {
@@ -51,6 +57,10 @@ pub enum News {
     Shot(ServerId, String, Option<Picture>),
     /// Eklentinin simgesi.
     Icon(String, Option<Picture>),
+    /// Eşyanın simgesi.
+    Item(SharedString, Option<Picture>),
+    /// Zararın resmi.
+    Harm(ServerId, Shot, Option<Picture>),
 }
 
 pub struct Link {
@@ -84,6 +94,18 @@ impl Link {
                         Want::Tile(ask) => {
                             let got = door.and_then(|door| tile(&door, &ask));
                             News::Tile(ask, got)
+                        }
+                        Want::Item(name) => {
+                            let path = format!("/v1/items/{name}.png");
+                            let got = door.and_then(|door| fetch(&door, &path));
+                            News::Item(name, got.ok().flatten().map(picture))
+                        }
+                        Want::Harm(server, shot) => {
+                            let step = shot.1.map_or("now".into(), |s| s.to_string());
+                            let path =
+                                format!("/v1/servers/{}/harms/{}/{step}.png", server.0, shot.0);
+                            let got = door.and_then(|door| fetch(&door, &path));
+                            News::Harm(server, shot, got.ok().flatten().map(picture))
                         }
                         Want::Icon(project) => {
                             let path = format!("/v1/plugins/{project}.png");
@@ -130,6 +152,14 @@ impl Link {
 
     pub fn tile(&self, ask: TileAsk) {
         let _ = self.wants.send(Want::Tile(ask));
+    }
+
+    pub fn item(&self, name: SharedString) {
+        let _ = self.wants.send(Want::Item(name));
+    }
+
+    pub fn harm(&self, server: ServerId, shot: Shot) {
+        let _ = self.wants.send(Want::Harm(server, shot));
     }
 
     pub fn icon(&self, project: String) {
