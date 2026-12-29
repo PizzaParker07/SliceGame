@@ -228,6 +228,10 @@ impl Shell {
             walker.glide(0.033);
         }
         let (area, dim, view) = (self.area, self.dim, self.views[self.dim]);
+        // Oyuncular ekranı kimse seçilmemişken en uzun oynayanı gösterir; çantası da sorulsun.
+        if self.page == Page::Players && self.selected.is_none_or(|i| self.gone.contains(&i)) {
+            self.selected = self.longest();
+        }
         let picked = self.selected.filter(|i| !self.gone.contains(i));
         let picked = picked.map(|i| self.people[i].name.clone());
         let looking = matches!(self.page, Page::Map | Page::Players);

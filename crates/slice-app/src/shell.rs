@@ -340,6 +340,11 @@ impl Shell {
     pub fn online(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.people.len()).filter(|i| !self.gone.contains(i))
     }
+    /// En uzun süredir oynayan; eşitse listede önce gelen.
+    pub fn longest(&self) -> Option<usize> {
+        self.online()
+            .min_by_key(|i| std::cmp::Reverse(self.people[*i].minutes))
+    }
     pub fn here(&self) -> Vec<usize> {
         self.online()
             .filter(|i| self.people[*i].placed && self.people[*i].dim == self.dim)
@@ -769,7 +774,11 @@ impl Shell {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(168.))
+                .bottom(px(if self.page == Page::Damage {
+                    278.
+                } else {
+                    168.
+                }))
                 .flex()
                 .justify_center()
                 .child(card),

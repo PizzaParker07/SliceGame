@@ -51,6 +51,17 @@ pub const MAX_PIXELS: u64 = 1 << 23;
 pub const MAX_FRAMES: usize = 64;
 pub const MAX_CHANGES: usize = 200_000;
 
+/// Dünyanın bölge dosyalarından en son yazılanın zamanı ve toplam boyutları. Oyun kaydı
+/// bitirdi mi anlamak için art arda karşılaştırılır.
+pub fn last_write(world: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let worlds = [World::Overworld, World::Nether, World::End];
+    let dirs = worlds.map(|kind| world::region_dir(world, kind));
+    let files = dirs.iter().filter_map(|dir| std::fs::read_dir(dir).ok());
+    let stats = files.flatten().flatten().filter_map(|e| e.metadata().ok());
+    let stats = stats.filter_map(|m| Some((m.modified().ok()?, m.len())));
+    stats.reduce(|a, b| (a.0.max(b.0), a.1 + b.1))
+}
+
 /// Diskteki dünyanın üstüne konan tek blok.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockChange {

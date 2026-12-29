@@ -13,6 +13,11 @@
 - `u:` içinde veritabanında hiç geçmeyen bir ad varsa komut bütünüyle reddedilir: `User "#tnt" not found.`
 - Biterken `Rollback completed for "yaman".` ve `Modified 21 items, 24 blocks, 1 chunk.` yazar.
 
+- Nether'da `r:#world_nether` eklenince `c:` ve `r:3x1x3` sınırı korunur; 200 blok ötedeki yapıya dokunulmadı.
+- `save-all` sonrası "Saved the game" yazısı bölge dosyaları tam yazılmadan gelir. Resim, dosyalar durulunca çizilir.
+- Yalnızca `database-type: sqlite` yazan `config.yml` ile ilk açılışta SQLite seçilir, kalan ayarlar tamamlanır.
+- Arayüzden denendi: geri alma, yalnız eşyalar, bozma. Denenmedi: patlayan TNT, büyük sunucu, Windows.
+
 ## Kurallar
 
 - Zarar, bir oyuncunun koyduğu bloğu başkasının kırması ya da onun sandığından almasıdır. Kendi evini yıkan ve doğal arazi olay sayılmaz.

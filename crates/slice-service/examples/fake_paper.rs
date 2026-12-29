@@ -28,6 +28,8 @@ fn undo(command: &str, mode: &str) {
         return reply("CoreProtect - User \"#tnt\" not found.");
     }
     reply(&format!("CoreProtect - {word} started on \"yaman\"."));
+    reply("CoreProtect - Found 1 chunk to modify.");
+    reply("CoreProtect - Modified 1/1 chunk.");
     if mode == "yarida" {
         exit(1);
     }

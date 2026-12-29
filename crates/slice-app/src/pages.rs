@@ -74,7 +74,7 @@ impl Shell {
         let i = self
             .selected
             .filter(|i| online.contains(i))
-            .or(online.first().copied())
+            .or(self.longest())
             .unwrap_or(0);
         let rows = online.into_iter().map(|p| {
             let person = &self.people[p];

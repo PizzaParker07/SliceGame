@@ -93,7 +93,7 @@ pub fn roots(world: &Path) -> [PathBuf; 3] {
 }
 
 /// Bölge klasörü. Sunucu yükseltilince dünya taşındığı için her yenilemede yeniden aranır.
-fn region_dir(world: &Path, kind: World) -> PathBuf {
+pub fn region_dir(world: &Path, kind: World) -> PathBuf {
     let (new, old, paper) = match kind {
         World::Overworld => ("overworld", "", ""),
         World::Nether => ("the_nether", "DIM-1", "_nether"),

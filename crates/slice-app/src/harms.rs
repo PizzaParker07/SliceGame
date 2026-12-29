@@ -98,7 +98,13 @@ impl Harms {
     fn right(&self, harm: &Harm, time: f32) -> Option<Picture> {
         let get = |step| self.shots.get(&(harm.id.clone(), step)).cloned().flatten();
         if time >= 0.999 {
-            return get(None).or_else(|| get(Some(harm.steps)));
+            // Güncel resim gelene kadar en yakın hâli: geri alındıysa zarardan öncesi.
+            let near = if harm.state == HarmState::Undone {
+                0
+            } else {
+                harm.steps
+            };
+            return get(None).or_else(|| get(Some(near)));
         }
         let step = step_at(time, harm.steps);
         (0..=step).rev().find_map(|step| get(Some(step)))

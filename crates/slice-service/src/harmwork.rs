@@ -37,7 +37,14 @@ pub struct Harms {
     reading: tokio::sync::Mutex<()>,
     /// Son bakılan olayların kareleri. Kareler büyük, o yüzden birkaç tane.
     frames: tokio::sync::Mutex<Vec<(String, Frames)>>,
+    /// Resimler için dünyanın en son ne zaman diske yazdırıldığı.
+    saved: tokio::sync::Mutex<Option<Instant>>,
 }
+
+/// Bu kadar yeni kayıt, yeniden yazdırmadan kullanılır.
+const FRESH: Duration = Duration::from_secs(10);
+/// Bölge dosyaları bu kadar süre değişmezse yazma bitmiş sayılır.
+const CALM: Duration = Duration::from_millis(1200);
 
 impl Harms {
     fn events(&self) -> MutexGuard<'_, Vec<Event>> {
@@ -125,8 +132,23 @@ impl Wait {
             let _ = self.reply.send(Ok(()));
             return None;
         }
-        let progress = ["started on", "wait", "Time ", "Modif", "-----"];
-        if ours && progress.iter().any(|word| said.contains(word)) {
+        // CoreProtect'in dil dosyasındaki ilerleme ve özet satırları.
+        let progress = [
+            "Rollback started",
+            "Restore started",
+            "Found ",
+            "Modif",
+            "Processed ",
+            "Skipped ",
+            "Time ",
+            "Radius",
+            "Restricted to ",
+            "Included ",
+            "Excluded ",
+            "-----",
+        ];
+        let progress = progress.iter().any(|start| said.starts_with(start));
+        if ours && (progress || said.contains("wait")) {
             self.heard = now;
             return Some(self);
         }
@@ -308,7 +330,7 @@ impl Service {
         let (world, view) = (event.harm.world, event.harm.view);
         let server = server.clone();
         if step == "now" {
-            self.save_world(&instance).await;
+            self.save_world(&instance, true).await;
             let draw = move || maps.scenes(&server, &folder, world, view, &[Vec::new()]);
             return tokio::task::spawn_blocking(draw).await.ok()??.pop();
         }
@@ -318,6 +340,8 @@ impl Service {
         if let Some((_, frames)) = frames.iter().find(|(known, _)| known == id) {
             return frames.get(usize::from(step)).cloned();
         }
+        // Değişmeyen bloklar diskten gelir; onlar da güncel olsun.
+        self.save_world(&instance, false).await;
         let steps: Vec<_> = (0..=event.harm.steps)
             .map(|step| event.at_step(step))
             .collect();
@@ -331,7 +355,17 @@ impl Service {
     }
 
     /// Açık sunucunun dünyasını diske yazdırır. Olmazsa diskteki hâliyle yetinilir.
-    async fn save_world(&self, instance: &Arc<Instance>) {
+    ///
+    /// Oyun "Saved the game" dediğinde dosyalar henüz yazılmamış olabilir. `flush` bunu
+    /// beklerdi ama oyunu da durdururdu; onun yerine dosyaların durulması beklenir.
+    async fn save_world(&self, instance: &Arc<Instance>, again: bool) {
+        // Aynı anda gelen resim istekleri tek kaydı paylaşır.
+        let asked = Instant::now();
+        let mut last = instance.harms.saved.lock().await;
+        let enough = |at: Instant| at >= asked || !again && at.elapsed() < FRESH;
+        if last.is_some_and(enough) {
+            return;
+        }
         let input = {
             let data = instance.lock();
             let open = matches!(data.state, State::Running { .. });
@@ -342,13 +376,57 @@ impl Service {
             && input.try_send(Input::Save(reply)).is_ok()
         {
             let _ = tokio::time::timeout(Duration::from_secs(15), saved).await;
+            let world = instance.folder().join("world");
+            let calm = tokio::task::spawn_blocking(move || {
+                let (start, mut seen, mut since) = (Instant::now(), None, Instant::now());
+                while since.elapsed() < CALM && start.elapsed() < Duration::from_secs(8) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let now = slice_mcmap::last_write(&world);
+                    if now != seen {
+                        (seen, since) = (now, Instant::now());
+                    }
+                }
+            });
+            let _ = calm.await;
         }
+        *last = Some(Instant::now());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_not_a_refusal() {
+        // Gerçek Paper 26.3 ve CoreProtect 25.0 çıktısı.
+        let (reply, mut answer) = oneshot::channel();
+        let now = Instant::now();
+        let mut wait = Some(Wait::new(reply, now));
+        for line in [
+            "CoreProtect - Rollback started on \"yaman\".",
+            "CoreProtect - Found 2 chunks to modify.",
+            "CoreProtect - Modified 1/2 chunks.",
+            "CoreProtect - Modified 2/2 chunks.",
+            "-----",
+        ] {
+            wait = wait.and_then(|w| w.line(line, now));
+            assert!(answer.try_recv().is_err(), "{line}");
+        }
+        let end = "CoreProtect - Rollback completed for \"yaman\".";
+        assert!(wait.and_then(|w| w.line(end, now)).is_none());
+        assert_eq!(answer.try_recv(), Ok(Ok(())));
+    }
+
+    #[test]
+    fn a_missing_name_is_a_refusal() {
+        let (reply, mut answer) = oneshot::channel();
+        let now = Instant::now();
+        let line = "CoreProtect - User \"#tnt\" not found.";
+        assert!(Wait::new(reply, now).line(line, now).is_none());
+        assert!(answer.try_recv().unwrap().is_err());
+    }
+
     use crate::files;
 
     #[test]
