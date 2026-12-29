@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -34,6 +34,66 @@ impl ServerId {
 pub enum Game {
     Minecraft,
     Rust,
+}
+
+/// Minecraft sunucusunun türü.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Software {
+    /// Eklenti (plugin) çalıştırır.
+    Paper,
+    /// Mojang'ın kendi sunucusu; eklenti de mod da çalıştırmaz.
+    Vanilla,
+    /// Mod çalıştıranlar.
+    Fabric,
+    Forge,
+    NeoForge,
+}
+
+/// Bir sunucu türünün desteklediği Minecraft sürümü.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameVersion {
+    /// "26.3"
+    pub id: String,
+    /// Bu tür için kararlı bir yapısı var mı? Yoksa deneme yapısı kurulur.
+    pub stable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Difficulty {
+    Peaceful,
+    Easy,
+    Normal,
+    Hard,
+}
+
+/// Oyun ayarları. Okurken `None`: bu sürümde yok ya da bilinmiyor. Değiştirirken `None`:
+/// dokunma.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameSettings {
+    pub difficulty: Option<Difficulty>,
+    /// Yeni gelenlerin oyun kipi.
+    pub mode: Option<GameMode>,
+    pub pvp: Option<bool>,
+    /// Ölünce eşyalar kalsın.
+    pub keep_inventory: Option<bool>,
+    /// Creeper ve benzerleri blok kırabilsin.
+    pub mob_griefing: Option<bool>,
+    pub fire_spreads: Option<bool>,
+    pub monsters: Option<bool>,
+    pub fall_damage: Option<bool>,
+    /// Gece gündüz işlesin.
+    pub time_passes: Option<bool>,
+    pub weather_changes: Option<bool>,
+    /// Hayatta kalma kipinde uçan atılmasın (bazı modlar ister).
+    pub allow_flight: Option<bool>,
+    /// Görüş uzaklığı, chunk: 2..=32.
+    pub view_distance: Option<u32>,
+    /// Büyüme hızı (random tick speed). Oyunun varsayılanı 3.
+    pub growth: Option<u32>,
+    /// Geceyi geçmek için uyuması gerekenlerin yüzdesi, 0..=100.
+    pub sleepers: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,8 +127,11 @@ pub struct Server {
     pub id: ServerId,
     pub name: String,
     pub game: Game,
-    /// Örneğin "Paper 26.4.1".
+    pub software: Software,
+    /// Gösterilecek ad, örneğin "Paper 26.3".
     pub version: String,
+    /// Yalnızca Minecraft sürümü, örneğin "26.3". Kurulum bitmeden boş olabilir.
+    pub minecraft: String,
     pub port: u16,
     pub slots: u32,
     pub memory_mb: u32,
@@ -82,7 +145,8 @@ pub struct Server {
 pub struct NewServer {
     pub name: String,
     pub game: Game,
-    /// Boşsa en yeni kararlı sürüm.
+    pub software: Software,
+    /// Minecraft sürümü. Boşsa bu türün en yeni kararlı sürümü.
     pub version: Option<String>,
     pub port: u16,
     pub slots: u32,
@@ -268,6 +332,8 @@ pub struct Harm {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "recorder", rename_all = "snake_case")]
 pub enum Recorder {
+    /// Bu sunucu türünde blok kaydı desteklenmiyor.
+    Unsupported,
     Missing,
     /// Kurulu ama sunucu yeniden başlayınca kaydetmeye başlayacak.
     Waits,
@@ -305,6 +371,8 @@ pub struct FoundPlugin {
     pub author: String,
     pub downloads: u64,
     pub installed: bool,
+    /// Mod oyuncuların bilgisayarında da kurulu olmalı.
+    pub players_too: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -333,6 +401,8 @@ pub struct PluginOffer {
     pub needs: Vec<String>,
     /// Kurulu ama kapalı duran zorunlu eklentiler. Açılmazlarsa bu da yüklenmez.
     pub off: Vec<String>,
+    /// Bunlar oyuncuların bilgisayarında da kurulu olmalı (kendisi dahil olabilir).
+    pub players_too: Vec<String>,
 }
 
 /// Süren iş. `done` 0..=1.
@@ -391,10 +461,24 @@ pub enum Ask {
         server: ServerId,
         change: Change,
     },
-    /// En yeni kararlı sürüme geçer. Yalnızca kapalı sunucuda. Önce yedek alır; yedek
-    /// alınamazsa güncellemez.
+    /// Bu türün desteklediği Minecraft sürümleri, yeniden eskiye.
+    Versions {
+        software: Software,
+    },
+    GameSettings {
+        server: ServerId,
+    },
+    /// Yalnızca dolu alanları değiştirir.
+    SetGame {
+        server: ServerId,
+        change: GameSettings,
+    },
+    /// Verilen Minecraft sürümüne, boşsa en yeni kararlıya geçer. Yalnızca kapalı sunucuda ve
+    /// yalnızca ileriye: eski sürüm yeni dünyayı açamaz. Önce yedek alır; yedek alınamazsa
+    /// güncellemez.
     Update {
         server: ServerId,
+        version: Option<String>,
     },
     /// Süren kurulumu durdurur.
     CancelInstall {
@@ -581,6 +665,14 @@ pub enum Reply {
     PluginOffer {
         offer: PluginOffer,
     },
+    Versions {
+        versions: Vec<GameVersion>,
+    },
+    GameSettings {
+        settings: GameSettings,
+        /// Değişenlerden bazıları yeniden başlatınca geçerli olacak.
+        restart: bool,
+    },
     Allowed {
         names: Vec<String>,
     },
@@ -619,6 +711,11 @@ pub enum Event {
         server: ServerId,
         backups: Vec<Backup>,
         plan: BackupPlan,
+    },
+    GameSettings {
+        server: ServerId,
+        settings: GameSettings,
+        restart: bool,
     },
     /// İzin listesinin son hâli.
     Allowed {
@@ -697,7 +794,9 @@ mod tests {
             id,
             name: "Köy SMP".into(),
             game: Game::Minecraft,
-            version: "Paper 26.4.1".into(),
+            software: Software::NeoForge,
+            version: "NeoForge 26.4.1".into(),
+            minecraft: "26.4.1".into(),
             port: 25565,
             slots: 40,
             memory_mb: 4096,
