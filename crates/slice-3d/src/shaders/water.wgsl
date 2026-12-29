@@ -14,7 +14,7 @@ struct ClearOut {
     @location(3) @interpolate(perspective, centroid) light: vec3<f32>,
     @location(4) @interpolate(flat, either) face: u32,
     @location(5) @interpolate(flat, either) water: u32,
-    @location(6) fade: f32,
+    @location(6) @interpolate(flat, either) fade: f32,
 };
 
 @vertex
@@ -47,20 +47,21 @@ fn screen_uv(clip: vec4<f32>) -> vec2<f32> {
 }
 
 // 256 blokta bir yinelenen dalgalar: çapa değişince sıçramaz.
-fn ripple(p: vec2<f32>, k: vec2<f32>, speed: f32, height: f32) -> vec2<f32> {
+// `blur`: bir pikselin su üstündeki boyu. Dalga birkaç pikselden darsa söner, yoksa uzakta
+// çizgi deseni (moire) olur.
+fn ripple(p: vec2<f32>, k: vec2<f32>, speed: f32, height: f32, blur: f32) -> vec2<f32> {
     let w = k * 0.0245436926;
-    return w * cos(dot(p, w) + g.eye.w * speed) * height;
+    let kept = 1.0 - smoothstep(0.10, 0.34, blur * length(k) / 256.0);
+    return w * cos(dot(p, w) + g.eye.w * speed) * height * kept;
 }
 
-fn slope(p: vec2<f32>, away: f32) -> vec2<f32> {
-    var s = ripple(p, vec2(19.0, 8.0), 0.9, 0.050);
-    s += ripple(p, vec2(-13.0, 27.0), 1.2, 0.036);
-    let near = clamp(1.0 - away / 220.0, 0.0, 1.0);
-    s += ripple(p, vec2(47.0, -31.0), 1.7, 0.017) * near;
-    s += ripple(p, vec2(-39.0, -66.0), 2.1, 0.0125) * near;
-    let close = clamp(1.0 - away / 90.0, 0.0, 1.0);
-    s += ripple(p, vec2(108.0, 61.0), 2.9, 0.0060) * close;
-    s += ripple(p, vec2(-91.0, 117.0), 3.3, 0.0050) * close;
+fn slope(p: vec2<f32>, blur: f32) -> vec2<f32> {
+    var s = ripple(p, vec2(19.0, 8.0), 0.9, 0.050, blur);
+    s += ripple(p, vec2(-13.0, 27.0), 1.2, 0.036, blur);
+    s += ripple(p, vec2(47.0, -31.0), 1.7, 0.017, blur);
+    s += ripple(p, vec2(-39.0, -66.0), 2.1, 0.0125, blur);
+    s += ripple(p, vec2(108.0, 61.0), 2.9, 0.0060, blur);
+    s += ripple(p, vec2(-91.0, 117.0), 3.3, 0.0050, blur);
     return s;
 }
 
@@ -114,13 +115,17 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
     var v = in;
     v.light = clamp(v.light, vec3(0.0), vec3(1.0));
     let texel = textureSampleBias(atlas, atlas_sampler, v.uv / vec2<f32>(textureDimensions(atlas)), -0.6);
-    if v.at.y > g.offset.w {
+    if v.at.y > g.offset.w || dissolved(v.fade, v.clip.xy) {
         discard;
     }
     let to_eye = g.eye.xyz - v.at;
     let away = length(to_eye);
     let view = to_eye / away;
     let flat_n = normal_of(v.face);
+    // Uzaktaki saydam yüzler sıralanmaz; arkası dönük olanlar öndekinin üstüne boyanmasın.
+    if away > 60.0 && dot(flat_n, view) < 0.0 && v.face != 6u {
+        discard;
+    }
     let sky = v.light.x * v.light.x;
     let flame = v.light.y * v.light.y * v.light.y;
     let lamp = vec3(1.0, 0.60, 0.30) * flame * 1.8 * g.light_color.w;
@@ -138,13 +143,14 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
         let shine = air(reflect(-view, flat_n)) * sky * edge * 0.55;
         let color = albedo * light * texel.a + shine;
         let through = (1.0 - texel.a) * (1.0 - edge * 0.5);
-        let hazy = hazed(color + back * through * mix(vec3(1.0), albedo, texel.a * 0.6), v.at, 1.0 - v.fade);
+        let hazy = hazed(color + back * through * mix(vec3(1.0), albedo, texel.a * 0.6), v.at, 1.0 - shown(v.fade));
         return vec4(hazy, 1.0);
     }
 
     var n = flat_n;
     if v.face == 3u || v.face == 2u {
-        let s = slope(v.at.xz + g.offset.xz, away * g.base.w);
+        let pixel = away * g.base.w * 1.042 * g.screen.w;
+        let s = slope(v.at.xz + g.offset.xz, pixel / max(abs(view.y), 0.02));
         n = normalize(vec3(-s.x, flat_n.y, -s.y));
     }
     // Kırılma: dalga ne kadar eğikse arkası o kadar kayar; öndeki nesneler suya bulaşmaz.
@@ -159,14 +165,17 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
     }
     // Işın boyunca suyun kalınlığı; tepeden bakışta dibin derinliğidir.
     let slant = away / max(here, 0.001);
-    let thick = min(depth * slant, 60.0);
-    let bed = textureSampleLevel(behind, smooth_sampler, through_uv, 0.0).rgb;
+    // Uzak parçanın tabanı suyun hemen altındadır; derin su gibi görünsün.
+    let distant = v.fade >= 4.0;
+    let thick = select(min(depth * slant, 60.0), 12.0, distant);
 
     let hue = v.tint / max(max(v.tint.r, v.tint.g), max(v.tint.b, 0.01));
     let absorb = (vec3(1.06, 1.02, 1.03) - hue * vec3(0.80, 0.90, 0.95)) * 0.21 + 0.010;
     let clear = exp(-absorb * thick);
     let day = g.light_color.rgb * max(g.light.y, 0.0) * mix(0.45, 1.0, lit) + g.ambient.rgb;
     let body = (hue * vec3(0.16, 0.30, 0.22) + vec3(0.004, 0.066, 0.050)) * (day * sky * 0.42 + g.base.rgb + lamp * 0.35);
+    let seen = textureSampleLevel(behind, smooth_sampler, through_uv, 0.0).rgb;
+    let bed = select(seen, day * sky * vec3(0.018, 0.040, 0.085), distant);
     var color = bed * clear + body * (1.0 - clear);
 
     let grazing = 1.0 - max(dot(n, view), 0.0);
@@ -180,6 +189,6 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
     color += g.light_color.rgb * glint * lit * g.light.w;
     // Kıyıda ince, açık bir çizgi.
     let shore = (1.0 - smoothstep(0.0, 0.55, plain * slant * abs(view.y))) * smoothstep(0.0, 1.0, flat_n.y);
-    color += day * sky * 0.075 * shore;
-    return vec4(hazed(color, v.at, 1.0 - v.fade), 1.0);
+    color += day * sky * 0.075 * select(shore, 0.0, distant);
+    return vec4(hazed(color, v.at, 1.0 - shown(v.fade)), 1.0);
 }

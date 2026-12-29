@@ -78,6 +78,99 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Sütunun yüksekliği, kuzeyliği ve köy düzlüğünden uzaklığı.
+fn ground(p: f32, q: f32) -> (f32, f32, f32) {
+    let hills = fbm(p * 0.011, q * 0.011, 5, 3);
+    let ridge = 1.0 - (fbm(p * 0.008 + 40.0, q * 0.008, 4, 71) * 2.0 - 1.0).abs();
+    let north = smooth(-10.0, -170.0, q + p * 0.25);
+    let river = (fbm(p * 0.0062 + 9.0, q * 0.0062, 3, 131) - 0.47).abs();
+    let carve = smooth(0.012, 0.075, river);
+    // Köyün yeri düz.
+    let home = smooth(26.0, 58.0, ((p - 6.0).powi(2) + (q - 8.0).powi(2)).sqrt());
+    let land = 47.0 + hills * 22.0 + ridge.powi(4) * north * 44.0;
+    let ground = 57.0 + (land - 57.0) * home;
+    let h = 40.0 + (ground - 40.0) * (0.12 + 0.88 * carve.max(1.0 - home));
+    (h, north, home)
+}
+
+/// Aynı arazinin sonsuz, kaba hâli: `slice-mcmap`'in uzak parçası biçiminde.
+pub fn far(tx: i32, tz: i32) -> Piece {
+    let cell = |i: i32, j: i32| {
+        let (x, z) = (tx * 128 + i * 4 + 2, tz * 128 + j * 4 + 2);
+        let (p, q) = (x as f32, z as f32);
+        let (h, _, home) = ground(p, q);
+        let h = (h as i32).clamp(4, HEIGHT - 12);
+        let rough = fbm(p * 0.05, q * 0.05, 3, 17);
+        let wood = fbm(p * 0.02, q * 0.02, 2, 900);
+        let snowy = h as f32 + rough * 16.0 > 92.0;
+        let trees = home > 0.9 && hash(x, z, 77) > 1.0 - 0.5 * smooth(0.42, 0.62, wood);
+        match h {
+            _ if h < SEA => (SEA, [63, 118, 228], true),
+            _ if snowy => (h, [240, 244, 250], false),
+            _ if h > 78 => (h, [126, 127, 130], false),
+            _ if h <= SEA + 1 => (h, [219, 206, 160], false),
+            _ if trees => (h + 6, [50, 88, 34], false),
+            _ => (h, [78, 118, 52], false),
+        }
+    };
+    let mut piece = Piece::default();
+    for zone in 0..16 {
+        for n in 0..64 {
+            let (i, j) = (zone % 4 * 8 + n % 8, zone / 4 * 8 + n / 8);
+            let (h, tint, wet) = cell(i, j);
+            let up = |h: i32, drop: i32| {
+                [(0, 0), (0, 4), (4, 4), (4, 0)]
+                    .map(|(a, b)| [(i * 4 + a) * 16, h * 16 - drop, (j * 4 + b) * 16])
+            };
+            let mut add = |at: [[i32; 3]; 4], face: u8, tint: [u8; 3], clear: bool| {
+                let list = if clear {
+                    &mut piece.clear
+                } else {
+                    &mut piece.solid
+                };
+                list.extend(at.map(|at| Vertex {
+                    at: at.map(|v| v as i16),
+                    // Boş kareler mor; kar karosu düz beyaza en yakın olanı.
+                    uv: [u16::from(SNOW) * 16 + 8, 8],
+                    tint,
+                    face: face | 3 << 3,
+                    light: 0xF0,
+                    spare: u8::from(clear),
+                }));
+            };
+            let bed = tint.map(|v: u8| (u32::from(v) * 4 / 5) as u8);
+            add(
+                up(h - i32::from(wet), 0),
+                3,
+                if wet { bed } else { tint },
+                false,
+            );
+            if wet {
+                add(up(h, 2), 3, tint, true);
+            }
+            for (di, dj, face) in [(-1, 0, 0), (1, 0, 1), (0, -1, 4), (0, 1, 5)] {
+                let edge = (i + di).rem_euclid(8) != (i % 8 + di)
+                    || (j + dj).rem_euclid(8) != (j % 8 + dj);
+                let low = cell(i + di, j + dj).0.min(if edge { h - 20 } else { h });
+                // Suyun yanı tabanından başlar, yüzeyi delmesin.
+                let h = h - i32::from(wet);
+                if low < h {
+                    let (a, b) = (i + i32::from(di > 0), j + i32::from(dj > 0));
+                    let (c, d) = (a + i32::from(di == 0), b + i32::from(dj == 0));
+                    let side = [[a, low, b], [a, h, b], [c, h, d], [c, low, d]];
+                    add(
+                        side.map(|p| [p[0] * 64, p[1] * 16, p[2] * 64]),
+                        face,
+                        tint,
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    piece
+}
+
 /// Kare biçiminde, ortası (0, 0) olan bir dünya.
 pub struct Demo {
     side: i32,
@@ -150,16 +243,7 @@ impl Demo {
     fn overworld(&mut self) {
         for (x, z) in self.each_column() {
             let (p, q) = (x as f32, z as f32);
-            let hills = fbm(p * 0.011, q * 0.011, 5, 3);
-            let ridge = 1.0 - (fbm(p * 0.008 + 40.0, q * 0.008, 4, 71) * 2.0 - 1.0).abs();
-            let north = smooth(-10.0, -170.0, q + p * 0.25);
-            let river = (fbm(p * 0.0062 + 9.0, q * 0.0062, 3, 131) - 0.47).abs();
-            let carve = smooth(0.012, 0.075, river);
-            // Köyün yeri düz.
-            let home = smooth(26.0, 58.0, ((p - 6.0).powi(2) + (q - 8.0).powi(2)).sqrt());
-            let land = 47.0 + hills * 22.0 + ridge.powi(4) * north * 44.0;
-            let ground = 57.0 + (land - 57.0) * home;
-            let h = 40.0 + (ground - 40.0) * (0.12 + 0.88 * carve.max(1.0 - home));
+            let (h, north, home) = ground(p, q);
             let h = (h as i32).clamp(4, HEIGHT - 12);
             let rough = fbm(p * 0.05, q * 0.05, 3, 17);
             for y in 0..=h {

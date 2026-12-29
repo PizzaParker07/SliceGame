@@ -245,7 +245,114 @@ pub struct Hit {
 
 /// Yüklü parçalar. `None`: yolda (ekran kartına henüz geçmedi).
 #[derive(Default)]
-pub struct Loaded(pub HashMap<Place, Option<Arc<Cells>>>);
+pub struct Loaded {
+    pub near: HashMap<Place, Option<Arc<Cells>>>,
+    /// Uzak parçaların yüzey yüksekliği; yakını yüklü olmayan yerde kullanılır.
+    pub far: HashMap<Place, Option<Arc<Heights>>>,
+}
+
+/// Uzak parçanın kenarı, blok; bir karesi yakın parça kadardır.
+pub const FAR_SIDE: i32 = 128;
+const ZONES: i32 = FAR_SIDE / SIDE;
+const CELL: i32 = 4;
+
+/// 4×4 blokluk hücrelerin üst yüksekliği.
+pub struct Heights(Vec<i16>);
+
+impl Heights {
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    fn top(&self, x: i32, z: i32) -> Option<i32> {
+        let cells = FAR_SIDE / CELL;
+        let at = z.rem_euclid(FAR_SIDE) / CELL * cells + x.rem_euclid(FAR_SIDE) / CELL;
+        let top = self.0[at as usize];
+        (top != i16::MIN).then_some(i32::from(top))
+    }
+}
+
+/// Uzak parça: kare kare sıralı köşeler, yakını gelen kare tek başına gizlenir.
+pub struct Distant {
+    pub vertices: Vec<Packed>,
+    /// Karelerin (z * 4 + x) dörtgenleri: katı ve saydam. Saydamlar katıların ardındadır,
+    /// numaraları kendi içindedir.
+    pub zones: [[Range<u32>; 2]; (ZONES * ZONES) as usize],
+    pub solid_quads: u32,
+    pub low: f32,
+    pub high: f32,
+    pub heights: Heights,
+}
+
+impl Distant {
+    pub fn new(piece: &Piece) -> Self {
+        let mut vertices = Vec::with_capacity(piece.solid.len() + piece.clear.len());
+        let mut zones: [[Range<u32>; 2]; (ZONES * ZONES) as usize] = Default::default();
+        let cells = FAR_SIDE / CELL;
+        let mut heights = vec![i16::MIN; (cells * cells) as usize];
+        for (which, list) in [&piece.solid, &piece.clear].into_iter().enumerate() {
+            let quads = list.as_chunks::<4>().0;
+            let mut order: Vec<(usize, usize)> = quads
+                .iter()
+                .enumerate()
+                .map(|(i, quad)| (zone_of(quad), i))
+                .collect();
+            order.sort_unstable();
+            for (zone, own) in zones.iter_mut().enumerate() {
+                let start = order.partition_point(|(z, _)| *z < zone) as u32;
+                own[which] = start..order.partition_point(|(z, _)| *z <= zone) as u32;
+            }
+            for (_, i) in order {
+                let quad = &quads[i];
+                vertices.extend(pack_quad(quad));
+                if quad[0].face & 7 == 3 {
+                    raise_heights(&mut heights, quad);
+                }
+            }
+        }
+        let (low, high) = span(piece);
+        Self {
+            vertices,
+            zones,
+            solid_quads: piece.solid.len() as u32 / 4,
+            low: low as f32,
+            high: high as f32,
+            heights: Heights(heights),
+        }
+    }
+}
+
+/// Dörtgenin iki eksendeki en küçük ve en büyük yeri, blok.
+fn reach_of(quad: &[Vertex; 4], axis: usize) -> (i32, i32) {
+    let all = quad.map(|v| i32::from(v.at[axis]).div_euclid(i32::from(UNIT)));
+    let low = all.into_iter().min().unwrap_or(0);
+    (low, all.into_iter().max().unwrap_or(0))
+}
+
+/// Kare sınırındaki yan yüz, baktığı yönün tersindeki kareye aittir.
+fn zone_of(quad: &[Vertex; 4]) -> usize {
+    let zone = |axis: usize, outward: u8| {
+        let (low, high) = reach_of(quad, axis);
+        let shift = i32::from(low == high && quad[0].face & 7 == outward);
+        ((low - shift).div_euclid(SIDE)).clamp(0, ZONES - 1)
+    };
+    (zone(2, 5) * ZONES + zone(0, 1)) as usize
+}
+
+fn raise_heights(heights: &mut [i16], quad: &[Vertex; 4]) {
+    let cells = FAR_SIDE / CELL;
+    let part = |axis| {
+        let (low, high) = reach_of(quad, axis);
+        (low / CELL).max(0)..(high / CELL).min(cells)
+    };
+    let top = reach_of(quad, 1).1 as i16;
+    for z in part(2) {
+        for x in part(0) {
+            let height = &mut heights[(z * cells + x) as usize];
+            *height = (*height).max(top);
+        }
+    }
+}
 
 pub fn place_of(x: f64, z: f64) -> Place {
     let side = f64::from(SIDE);
@@ -255,11 +362,19 @@ pub fn place_of(x: f64, z: f64) -> Place {
 impl Loaded {
     /// Sütunun üst yüksekliği. Parça yoksa ya da sütun boşsa `None`.
     pub fn top(&self, x: f64, z: f64) -> Option<i32> {
-        let cells = self.0.get(&place_of(x, z))?.as_ref()?;
+        let near = self.near.get(&place_of(x, z)).and_then(|c| c.as_ref());
         let (x, z) = (x.floor() as i32, z.floor() as i32);
+        let Some(cells) = near.filter(|c| !c.solid.is_empty()) else {
+            return self.far_at(x, z)?.top(x, z);
+        };
         let at = z.rem_euclid(SIDE) * SIDE + x.rem_euclid(SIDE);
         let top = cells.tops[at as usize];
         (top != i16::MIN).then_some(i32::from(top))
+    }
+
+    fn far_at(&self, x: i32, z: i32) -> Option<&Heights> {
+        let place = (x.div_euclid(FAR_SIDE), z.div_euclid(FAR_SIDE));
+        self.far.get(&place)?.as_deref()
     }
 
     /// Zemin: çevredeki 5×5 sütunun en alçağı. Tek ağaç ve direk zemini yükseltmez.
@@ -271,7 +386,10 @@ impl Loaded {
 
     /// Blok yüzeyde ve dolu mu.
     pub fn solid(&self, at: DVec3) -> bool {
-        let cells = self.0.get(&place_of(at.x, at.z)).and_then(|c| c.as_ref());
+        let cells = self
+            .near
+            .get(&place_of(at.x, at.z))
+            .and_then(|c| c.as_ref());
         let [x, y, z] = at.floor().as_ivec3().into();
         cells.is_some_and(|c| c.has(x.rem_euclid(SIDE), y, z.rem_euclid(SIDE), false))
     }
@@ -314,13 +432,21 @@ impl Loaded {
             let cells = match near {
                 Some((have, cells)) if have == place => cells,
                 _ => {
-                    let cells = self.0.get(&place).and_then(|c| c.as_deref());
+                    let cells = self.near.get(&place).and_then(|c| c.as_deref());
                     near = Some((place, cells));
                     cells
                 }
             };
             let (x, z) = (cell.x.rem_euclid(SIDE), cell.z.rem_euclid(SIDE));
-            if cells.is_some_and(|c| c.has(x, cell.y, z, clear)) {
+            let full = match cells {
+                Some(cells) => cells.has(x, cell.y, z, clear),
+                // Uzak parçada yalnızca yüzey bilinir; altı doludur.
+                None => self
+                    .far_at(cell.x, cell.z)
+                    .and_then(|far| far.top(cell.x, cell.z))
+                    .is_some_and(|top| cell.y < top),
+            };
+            if full {
                 return Some(Hit {
                     block: cell.into(),
                     face: (axis * 2) as u8 + u8::from(step[axis] < 0),
@@ -390,7 +516,7 @@ mod tests {
     fn rays_find_blocks_also_in_negative_pieces() {
         let mut loaded = Loaded::default();
         let cells = Arc::new(Prepared::new(&piece()).cells);
-        loaded.0.insert((-1, 2), Some(cells));
+        loaded.near.insert((-1, 2), Some(cells));
         let (x, z) = (-32.0 + 3.5, 64.0 + 5.5);
         let down =
             |x, z, clear| loaded.cast(DVec3::new(x, 100.0, z), DVec3::NEG_Y, 500.0, clear, None);
@@ -413,6 +539,38 @@ mod tests {
         assert_eq!(loaded.top(x, z), Some(65));
         assert_eq!(loaded.top(500.0, 0.0), None);
         assert!(down(200.0, 0.0, true).is_none());
+    }
+
+    #[test]
+    fn far_quads_go_to_the_zone_they_belong_to() {
+        // (32..64, 0..32) karesinin üstü, doğu sınırındaki duvarı ve komşunun batı duvarı.
+        let top = quad(
+            [[32, 70, 0], [32, 70, 32], [64, 70, 32], [64, 70, 0]],
+            3,
+            0xF0,
+        );
+        let wall = [[64, 50, 0], [64, 70, 0], [64, 70, 32], [64, 50, 32]];
+        let water = quad(
+            [[96, 62, 96], [96, 62, 128], [128, 62, 128], [128, 62, 96]],
+            3,
+            0xF0,
+        );
+        let far = Distant::new(&Piece {
+            solid: [quad(wall, 0, 0xF0), quad(wall, 1, 0xF0), top].concat(),
+            clear: water.to_vec(),
+        });
+        assert_eq!(far.zones[1], [0..2, 0..0]);
+        assert_eq!(far.zones[2], [2..3, 0..0]);
+        assert_eq!(far.zones[15], [3..3, 0..1]);
+
+        let mut loaded = Loaded::default();
+        loaded.far.insert((-1, 0), Some(Arc::new(far.heights)));
+        assert_eq!(loaded.top(-128.0 + 40.0, 5.0), Some(70));
+        assert_eq!(loaded.top(-128.0 + 100.0, 100.0), Some(62));
+        assert_eq!(loaded.top(-100.0, 5.0), None);
+        let from = DVec3::new(-88.0, 200.0, 5.0);
+        let hit = loaded.cast(from, DVec3::NEG_Y, 500.0, true, None);
+        assert_eq!(hit.unwrap().block, [-88, 69, 5]);
     }
 
     #[test]
