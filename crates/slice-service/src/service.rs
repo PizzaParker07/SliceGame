@@ -93,6 +93,9 @@ pub struct Record {
     /// Dünyanın tohumu; dünya kurulunca öğrenilir.
     #[serde(default)]
     seed: Option<String>,
+    /// Doğuş çevresinin üretilmiş olup olmadığına bakıldı.
+    #[serde(default)]
+    surroundings: bool,
 }
 
 fn paper() -> Software {
@@ -155,6 +158,16 @@ impl Instance {
     pub fn read_invite_only(&self, data: &mut Data) {
         let version = data.record.installed.as_ref().map(|i| i.version.as_str());
         data.invite_only = allow::invite_only(&self.folder, version);
+    }
+
+    /// Daha önce bakılmış mıydı? Artık bakılmış sayılır.
+    pub fn see_surroundings(&self) -> bool {
+        let mut data = self.lock();
+        let before = std::mem::replace(&mut data.record.surroundings, true);
+        if !before && let Err(e) = self.save(&data.record) {
+            eprintln!("{e}");
+        }
+        before
     }
 
     pub fn set_seed(&self, seed: Option<String>) {
@@ -765,6 +778,7 @@ impl Service {
             installed: None,
             played_ms: None,
             seed: None,
+            surroundings: false,
         };
         let instance = Arc::new(Instance {
             id: id.clone(),

@@ -292,17 +292,6 @@ fn forced_line(text: &str) -> bool {
     starts.iter().any(|start| text.starts_with(start)) || text.contains("force loaded chunk")
 }
 
-/// `execute if block` yüklü yerde sonucu söyler, yüklü olmayanda reddeder.
-fn loaded_line(text: &str) -> Option<&'static str> {
-    if text.starts_with("Test passed") || text.starts_with("Test failed") {
-        Some("yes")
-    } else if text.starts_with("That position is not loaded") {
-        Some("no")
-    } else {
-        None
-    }
-}
-
 fn difficulty_line(text: &str) -> Option<Difficulty> {
     const STARTS: [&str; 3] = [
         "The difficulty is ",
@@ -322,8 +311,6 @@ pub enum Expect {
     Difficulty,
     /// `forceload`'un herhangi bir yanıtı; metnin kendisi döner.
     Forced,
-    /// Bir yer yüklü mü: "yes" ya da "no".
-    Loaded,
     /// Dünyanın tohumu.
     Seed,
 }
@@ -383,7 +370,6 @@ impl Dialog {
             Expect::Difficulty => difficulty_line(text).map(word),
             Expect::Forced => forced_line(text).then(|| text.to_owned()),
             Expect::Seed => seed_line(text).map(str::to_owned),
-            Expect::Loaded => loaded_line(text).map(str::to_owned),
         };
         if answer.is_none() && !unknown {
             return false;

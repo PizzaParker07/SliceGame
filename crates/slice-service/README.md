@@ -73,14 +73,27 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 ### Arazi üretimi
 
-`src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, hepsi bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
+`src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
 
-- Ortadan dışa, 8×8 chunk'lık hücrelerle ilerler; aynı anda en çok 256 chunk yüklüdür. Bittiği, her chunk için `execute if block` ile oyuna sorularak anlaşılır.
-- Kimse yokken hiç beklemez, TPS'e bakmaz.
-- Oyuncu varken hücreler 4×4 chunk'a bölünür. Her turda oyunun adım süresi art arda on soruyla ölçülür (sağlıklısı 50 ms): rahatsa aynı anda 16'dan 64 chunk'a kadar çıkar, 58 ms'yi geçince 16'ya iner ve 1 sn, 100 ms'yi geçince 5 sn dinlenir. Oyunun söylediği TPS dakikalık ortalama olduğu için kullanılmaz.
+**Oyunu bekletme kuralı.** Bir adımı 60 saniye sürerse Vanilla kendini kapatır. Bu gerçekten yaşandı, şunlar bu yüzden böyledir (26.3'ün kodundan doğrulandı):
+
+- `forceload add`, hazır olmayan chunk'ı ana iş parçacığında bekler; iki chunk çevresi (5×5) arka planda üretilir. Bu yüzden her seferinde tek chunk, o da önceki adımda bitmiş ve hâlâ yüklü olanlardan zorlanır. Bekleten yalnızca en baştaki chunk'tır.
+- Konsolda biriken komutlar tek adımda çalışır. Yanıtı gelmeden ikinci `forceload add` yazılmaz.
+- `execute if block` da üretilmekte olan chunk'ı bekler, kullanılmaz. Bittiği `save-all` sonrası bölge dosyasından anlaşılır (`src/region.rs`).
+- `forceload` ve `save-all` yanıtı ölçülür: 1 sn'yi geçince genişlik yarıya iner ve iki katı kadar beklenir, 5 sn'yi geçince tek chunk'a inilir, 20 sn'yi geçince üretim durur ve nedeni konsola yazılır.
+- Üretim sürerken sunucu çöktüyse sonraki açılışta kendiliğinden sürmez.
+- Yavaşlık yüzünden durdurulduktan sonraki bir dakika içinde gelen `Explore`, nedeni söylenerek reddedilir.
+
+Hız:
+
+- Kimse yokken aynı anda en çok 16 chunk'ın çevresi üretilir, saniyede bir kaydedilir.
+- Oyuncu varken en çok 4, kayıt 5 saniyede bir. Oyunun adım süresi art arda on `seed` sorusuyla ölçülür (sağlıklısı 50 ms): 58 ms'yi geçince 1 chunk ve 10 sn, 100 ms'yi geçince 15 sn. Oyunun söylediği TPS dakikalık ortalama olduğu için kullanılmaz.
+- Zaten üretilmiş yerler atlanır.
+
 - Kullanıcının kendi `forceload`'ları baştan sorulur ve kaldırılmaz. Üretim sürerken eklenenler bilinmez; aynı yere denk gelirse kaldırılabilir.
 - Bizimkiler `slice-uretim.json`'da durur. Sunucu kapanırken `stop`'tan önce bırakılır, çökmüşse sonraki açılışta temizlenir.
 - Yeni dünyada doğuş çevresinin 128 bloku kendiliğinden üretilir; doğuş noktası `level.dat`'tan okunur. Yedek yüzünden yarıda kalırsa sonraki açılışta sürer.
+- Bu özellikten önce kurulmuş sunucuda ilk açılışta bir kez bakılır: doğuş çevresindeki chunk'ların yarısından azı bitmişse çevre yine üretilir.
 - Yedek üretimi durdurur ve üretim kendiliğinden devam etmez.
 - Chunk başına 16 KB boş yer aranır, yarıçap en çok 2048 bloktur.
 - Komutlar bizim konsolda görünmez, ama oyundaki yetkililerin sohbetine düşer (`sendCommandFeedback` açıksa) ve `logs/latest.log`'a yazılır.
@@ -186,7 +199,7 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 
 - Yalnızca `assets/<ad alanı>/` altındaki `textures/block`, `blockstates` ve `models` (`models/item` dışında) çıkarılır. Yeri `dokular/mod-<jar'ın SHA-1'i>/`; bir jar bir kez açılır, aynı mod sunucular arasında paylaşılır.
 - Dosya başına 4 MB (aşan atlanır), jar başına çıkarılan 64 MB ve 20.000 dosya (aşan jar hiç kullanılmaz). `..`, büyük harf ve Windows'un aygıt adları alınmaz.
-- `Ask::Map` gelince ve harita tazelenirken jar'ların zamanına ve boyutuna bakılır; değiştiyse karolar yeniden duyurulur.
+- `Ask::Map` gelince ve harita tazelenirken jar'ların zamanına ve boyutuna bakılır; değiştiyse karolar ve `Textures::Ready` yeniden duyurulur.
 - Jar içindeki jar'lara bakılmaz. Silinen modların klasörü kendiliğinden temizlenmez.
 
 ## Testler
