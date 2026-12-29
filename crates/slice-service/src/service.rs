@@ -344,9 +344,10 @@ impl Service {
         if !(1..=10_000).contains(&new.slots) {
             return Err("Oyuncu sayısı 1 ile 10000 arasında olmalı.".into());
         }
-        let mut system = sysinfo::System::new();
-        system.refresh_memory();
-        let total = system.total_memory() / (1024 * 1024);
+        let total = sysinfo::System::new().map_or(0, |mut system| {
+            system.refresh_memory();
+            system.total_memory() / (1024 * 1024)
+        });
         if new.memory_mb < 512 {
             return Err("Bellek en az 512 MB olmalı.".into());
         }

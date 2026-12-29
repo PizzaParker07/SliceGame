@@ -16,7 +16,8 @@ getrandom = "0.3"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+# gpui'nin çektiği 0.31, Linux'ta tek sürecin işlemci kullanımını hep 0 veriyor.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

@@ -79,7 +79,7 @@ impl Tracker {
 
     pub fn joined(&mut self, name: &str, now_ms: u64) {
         let player = Player {
-            uuid: self.uuids.remove(name).unwrap_or_default(),
+            uuid: self.uuids.remove(name),
             name: name.into(),
             position: None,
             health: None,
@@ -313,10 +313,8 @@ fn fill(player: &mut Player, data: &Value) {
         Some(3) => Some(GameMode::Spectator),
         _ => None,
     };
-    if player.uuid.is_empty()
-        && let Some(uuid) = data.get("UUID").and_then(uuid)
-    {
-        player.uuid = uuid;
+    if player.uuid.is_none() {
+        player.uuid = data.get("UUID").and_then(uuid);
     }
 }
 
@@ -390,7 +388,10 @@ mod tests {
         assert_eq!(t.questions(now, true), ["data get entity Ali", "tps"]);
         assert!(t.swallow(FULL_REPLY, now));
         let p = &t.players()[0];
-        assert_eq!(p.uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        assert_eq!(
+            p.uuid.as_deref(),
+            Some("069a79f4-44e9-4726-a5be-fca90e38aaf5")
+        );
         let at = p.position.unwrap();
         assert_eq!((at.world, at.x, at.z), (World::Nether, 1.5, -3.25));
         assert_eq!((p.health, p.food, p.level), (Some(18.5), Some(17), Some(5)));
@@ -418,7 +419,7 @@ mod tests {
             (p.position, p.health, p.food, p.mode),
             (None, None, None, None)
         );
-        assert_eq!(p.uuid, "");
+        assert_eq!(p.uuid, None);
     }
 
     #[test]

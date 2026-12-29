@@ -361,7 +361,10 @@ async fn install_start_play_and_stop() {
             _ => None,
         })
         .await;
-    assert_eq!(ali.uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+    assert_eq!(
+        ali.uuid.as_deref(),
+        Some("069a79f4-44e9-4726-a5be-fca90e38aaf5")
+    );
     assert_eq!(
         (ali.health, ali.food, ali.level),
         (Some(20.0), Some(18), Some(3))
@@ -451,6 +454,33 @@ async fn install_start_play_and_stop() {
         c.ask(Ask::Players { server: id }).await,
         Ok(Reply::Players { players: vec![] })
     );
+}
+
+/// Bir çekirdeği dolduran süreç, payına düşen yüzdeyi göstermeli.
+#[tokio::test]
+async fn cpu_is_measured_under_load() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    start(c, &id).await;
+    c.console(&id, "yuk").await;
+    let one_core = 100.0 / std::thread::available_parallelism().unwrap().get() as f32;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let read = c.event(|e| match e {
+            Event::Stats { stats, .. } => Some(stats.cpu),
+            _ => None,
+        });
+        seen.push(read.await);
+    }
+    // Makine başka testlerle doluyken payı düşebilir.
+    let best = seen.iter().copied().fold(0.0, f32::max);
+    assert!(
+        (one_core * 0.3..=one_core * 1.3).contains(&best),
+        "{seen:?} / {one_core}"
+    );
+    let _ = c.ask(Ask::Stop { server: id }).await;
+    c.states(|s| *s == State::Stopped).await;
 }
 
 #[tokio::test]
@@ -625,5 +655,11 @@ async fn tiles_are_missing_for_now() {
         w.address
     );
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    assert_eq!(client.get(url).send().await.unwrap().status(), 404);
+    let status = async |header: &str| {
+        let request = client.get(&url).header("authorization", header);
+        request.send().await.unwrap().status().as_u16()
+    };
+    assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+    assert_eq!(status("Bearer yanlis-anahtar").await, 401);
+    assert_eq!(status(&format!("Bearer {TOKEN}")).await, 404);
 }

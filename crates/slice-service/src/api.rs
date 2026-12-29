@@ -206,8 +206,16 @@ fn same(a: &str, b: &str) -> bool {
 
 async fn tile(
     State(api): State<Arc<Api>>,
+    headers: HeaderMap,
     Path((server, world, zoom, x, file)): Path<(String, String, u8, i32, String)>,
 ) -> Response {
+    let sent = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok());
+    let sent = sent.and_then(|text| text.strip_prefix("Bearer "));
+    if !sent.is_some_and(|token| same(token.trim(), &api.token)) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let request = || {
         Some(TileRequest {
             folder: api.service.folder(&ServerId::parse(&server)?)?,

@@ -49,12 +49,12 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 
 ## Bilinen eksikler
 
-- **Gerçek Paper ile çalıştırılmadı.** Yukarıdaki elle deneme yazıldı ama henüz koşturulmadı. Konsol biçimi, `data get entity` ve `tps` yanıtları sahte sunucuya göre denendi.
+- **Gerçek Paper'da oyuncu bağlıyken denenmedi.** Paper 26.3 ile kurulum, başlatma, konsol, TPS ve durdurma denendi. Oyuncu girişi, konumu ve envanteri yalnızca sahte sunucuya göre doğrulandı. `gercek_paper` testinin kendisi henüz koşturulmadı.
 - **Windows'ta çalıştırılmadı,** yalnızca derlemesi ve clippy'si denetlendi. Windows'ta arkada açık kalan süreç dünya kaydedilmeden kapatılır.
 - Sorduğumuz komutlar arayüzün konsolunda görünmez ama Paper'ın kendi `logs/latest.log` dosyasına yazılır.
 - Adı `[A-Za-z0-9_]{1,16}` dışında olan oyuncular (örneğin Geyser'ın `.Ad` biçimi) listeye girmez.
 - Eklentilerin açtığı ek dünyalarda konum `None` kalır. Sohbet biçimini değiştiren eklentilerde sohbet satırı `Info` görünür.
 - Konsol geçmişi bellektedir (son 2000 satır), servis kapanınca silinir.
 - Sunucu silme, ayar değiştirme, Paper güncelleme ve kurulumu iptal etme yok; sözleşmede de yok.
-- Harita karoları 404 döner. Bağlamak için `TileSource` uygulanıp `main.rs`'teki `NoTiles` yerine verilir, değişen karo `Service::publish` ile duyurulur.
+- Harita karoları `Authorization: Bearer <token>` ister, şimdilik 404 döner. Bağlamak için `TileSource` uygulanıp `main.rs`'teki `NoTiles` yerine verilir, değişen karo `Service::publish` ile duyurulur.
 - macOS'ta Java indirilmez.

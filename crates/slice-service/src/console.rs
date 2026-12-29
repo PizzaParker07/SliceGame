@@ -30,6 +30,8 @@ pub struct Parsed {
     pub text: String,
     /// Satırın kendi `[saat DÜZEY]` başlığı vardı; yani sunucunun günlüğünden geldi.
     pub logged: bool,
+    /// `System chat:` ile geldi: komut yanıtı ya da duyuru.
+    pub system: bool,
 }
 
 /// Başlıksız satırlar (yığın izi gibi) önceki uyarı ya da hatanın devamıdır.
@@ -58,12 +60,17 @@ impl Reader {
                 who: None,
                 text: line.to_owned(),
                 logged: false,
+                system: false,
             });
         };
         self.last = (kind != LineKind::Info).then_some(kind);
+        let (text, system) = match text.strip_prefix("System chat: ") {
+            Some(rest) if kind == LineKind::Info => (rest, true),
+            _ => (text, false),
+        };
         let (kind, who, text) = match chat(text) {
             Some((who, said)) if kind == LineKind::Info => {
-                (LineKind::Chat, Some(who.to_owned()), said)
+                (LineKind::Chat, who.map(str::to_owned), said)
             }
             _ => (kind, None, text),
         };
@@ -72,6 +79,7 @@ impl Reader {
             who,
             text: text.to_owned(),
             logged: true,
+            system,
         })
     }
 }
@@ -121,9 +129,20 @@ fn header(line: &str) -> Option<(LineKind, &str)> {
     Some((kind, text))
 }
 
-/// `<Ad> söz`, `[Not Secure] <Ad> söz` ve takım ön ekli `<[VIP] Ad> söz`
-fn chat(text: &str) -> Option<(&str, &str)> {
-    let text = text.strip_prefix("[Not Secure] ").unwrap_or(text);
+/// `<Ad> söz`, `[Not Secure] <Ad> söz` ve takım ön ekli `<[VIP] Ad> söz`.
+/// `[Not Secure] [Server] söz` (`say`) ve `[Not Secure] * Ad ...` (`me`) da sohbettir
+/// ama konuşan oyuncu olarak gösterilmez.
+fn chat(text: &str) -> Option<(Option<&str>, &str)> {
+    match text.strip_prefix("[Not Secure] ") {
+        Some(rest) => Some(match player_chat(rest) {
+            Some((name, said)) => (Some(name), said),
+            None => (None, rest),
+        }),
+        None => player_chat(text).map(|(name, said)| (Some(name), said)),
+    }
+}
+
+fn player_chat(text: &str) -> Option<(&str, &str)> {
     let (name, said) = text.strip_prefix('<')?.split_once("> ")?;
     let name = name.rsplit(' ').next()?;
     valid_name(name).then_some((name, said))
@@ -139,7 +158,8 @@ pub enum News<'a> {
     Left(&'a str),
 }
 
-/// Yalnızca sunucunun yazdığı `Info`/`Warn` satırları için; sohbet buraya gelmez.
+/// Yalnızca sunucunun kendi günlük satırları için. Sohbet ve `System chat` buraya
+/// gelmez, yoksa bir duyuru oyuncuyu çıkmış gösterebilirdi.
 pub fn news(text: &str) -> Option<News<'_>> {
     if text.starts_with("Done (") && text.contains(")! For help") {
         return Some(News::Ready);
@@ -231,6 +251,17 @@ mod tests {
             assert_eq!(chat.text, "selam <b> x");
         }
         assert_eq!(read("[12:34:56 INFO]: <--[HERE]").kind, LineKind::Info);
+    }
+
+    #[test]
+    fn real_paper_prefixes_are_removed() {
+        let list = read("[12:34:56 INFO]: System chat: There are 0 of a max of 5 players online:");
+        assert_eq!(list.text, "There are 0 of a max of 5 players online:");
+        assert!(list.system && list.kind == LineKind::Info);
+        let say = read("[12:34:56 INFO]: [Not Secure] [Server] merhaba koy");
+        assert_eq!((say.kind, say.who), (LineKind::Chat, None));
+        assert_eq!(say.text, "[Server] merhaba koy");
+        assert!(!read("[12:34:56 INFO]: <Ali> System chat: x").system);
     }
 
     #[test]

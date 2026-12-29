@@ -44,13 +44,14 @@ pub struct Running {
 
 impl Running {
     pub fn of(pid: u32) -> Option<Self> {
-        let started = system_with(pid).process(Pid::from_u32(pid))?.start_time();
+        let started = system_with(pid)?.process(Pid::from_u32(pid))?.start_time();
         Some(Self { pid, started })
     }
 
     pub fn alive(self) -> bool {
         system_with(self.pid)
-            .process(Pid::from_u32(self.pid))
+            .as_ref()
+            .and_then(|system| system.process(Pid::from_u32(self.pid)))
             .is_some_and(|p| {
                 p.start_time() == self.started && p.status() != sysinfo::ProcessStatus::Zombie
             })
@@ -60,7 +61,7 @@ impl Running {
     pub async fn close(self, patience: Duration) {
         let kill = |signal| {
             let system = system_with(self.pid);
-            let process = system.process(Pid::from_u32(self.pid));
+            let process = (system.as_ref()).and_then(|s| s.process(Pid::from_u32(self.pid)));
             process.and_then(|p| p.kill_with(signal)).unwrap_or(false)
         };
         if self.alive() && kill(sysinfo::Signal::Term) {
@@ -76,16 +77,17 @@ impl Running {
     }
 }
 
-fn system_with(pid: u32) -> System {
-    let mut system = System::new();
+fn system_with(pid: u32) -> Option<System> {
+    let mut system = System::new().ok()?;
     refresh(&mut system, pid);
-    system
+    Some(system)
 }
 
 fn refresh(system: &mut System, pid: u32) {
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
-        ProcessRefreshKind::new().with_cpu().with_memory(),
+        true,
+        ProcessRefreshKind::nothing().with_cpu().with_memory(),
     );
 }
 
@@ -168,7 +170,7 @@ pub async fn supervise(
         eula: false,
         errors: VecDeque::new(),
     };
-    let mut meter = pid.map(Meter::new);
+    let mut meter = pid.and_then(Meter::new);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut deadline: Option<Instant> = None;
@@ -318,7 +320,7 @@ impl Watch<'_> {
         if line.kind == LineKind::Warn && line.text.contains("FAILED TO BIND TO PORT") {
             self.errors.push_back(line.text.clone());
         }
-        if line.kind == LineKind::Chat {
+        if line.kind == LineKind::Chat || line.system {
             return;
         }
         match console::news(&line.text) {
@@ -354,33 +356,34 @@ async fn read_lines(
 struct Meter {
     system: System,
     pid: u32,
-    cores: f32,
-    last: Option<Instant>,
+    cores: f64,
+    /// Son okumanın anı ve o ana kadar harcanan işlemci süresi (ms).
+    last: Option<(Instant, u64)>,
 }
 
 impl Meter {
-    fn new(pid: u32) -> Self {
-        Self {
-            system: System::new(),
+    fn new(pid: u32) -> Option<Self> {
+        Some(Self {
+            system: System::new().ok()?,
             pid,
-            cores: std::thread::available_parallelism().map_or(1.0, |n| n.get() as f32),
+            cores: std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64),
             last: None,
-        }
+        })
     }
 
-    /// İki saniyede bir. İlk okuma yalnızca başlangıç noktasıdır, işlemci yüzdesi vermez.
+    /// İki saniyede bir. İlk okuma yalnızca başlangıç noktasıdır, yüzde vermez.
     fn read(&mut self, tps: Option<f32>) -> Option<Stats> {
-        if self
-            .last
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-        {
+        if (self.last).is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(2)) {
             return None;
         }
-        let first = self.last.replace(Instant::now()).is_none();
         refresh(&mut self.system, self.pid);
         let process = self.system.process(Pid::from_u32(self.pid))?;
-        (!first).then(|| Stats {
-            cpu: (process.cpu_usage() / self.cores).clamp(0.0, 100.0),
+        let (now, spent) = (Instant::now(), process.accumulated_cpu_time());
+        let (before, spent_before) = self.last.replace((now, spent))?;
+        let elapsed = now.duration_since(before).as_secs_f64() * 1000.0;
+        let share = spent.saturating_sub(spent_before) as f64 / elapsed / self.cores;
+        Some(Stats {
+            cpu: (share * 100.0).clamp(0.0, 100.0) as f32,
             memory_mb: (process.memory() / (1024 * 1024)) as u32,
             tps,
         })

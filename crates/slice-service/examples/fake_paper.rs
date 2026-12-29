@@ -9,6 +9,12 @@ fn info(text: &str) {
     println!("[12:00:00 INFO]: {text}");
 }
 
+/// Gerçek Paper 26.3 komut yanıtlarının başına bunu koyar, eskiler koymaz.
+fn reply(text: &str) {
+    let old = fs::exists("eski.txt").unwrap_or(false);
+    info(&format!("{}{text}", if old { "" } else { "System chat: " }));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-version") {
@@ -49,24 +55,31 @@ fn main() {
                 info("Ali lost connection: Disconnected");
                 info("Ali left the game");
             }
+            "yuk" => {
+                std::thread::spawn(|| {
+                    loop {
+                        std::hint::spin_loop();
+                    }
+                });
+            }
             "cok" => {
                 println!("[12:00:00 ERROR]: Encountered an unexpected exception");
                 println!("java.lang.IllegalStateException: bozuldu");
                 println!("\tat net.minecraft.Server.run(Server.java:1)");
                 exit(1);
             }
-            "tps" => info("TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0"),
+            "tps" => reply("TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0"),
             "data get entity Ali Dimension" => {
-                info("Ali has the following entity data: \"minecraft:overworld\"");
+                reply("Ali has the following entity data: \"minecraft:overworld\"");
             }
             "data get entity Ali Pos" => {
-                info("Ali has the following entity data: [10.5d, 70.0d, -20.5d]");
+                reply("Ali has the following entity data: [10.5d, 70.0d, -20.5d]");
             }
-            "data get entity Ali Health" => info("Ali has the following entity data: 12.0f"),
-            "data get entity Ali" => info(
+            "data get entity Ali Health" => reply("Ali has the following entity data: 12.0f"),
+            "data get entity Ali" => reply(
                 r#"Ali has the following entity data: {Pos: [1.5d, 64.0d, 2.5d], Dimension: "minecraft:overworld", Health: 20.0f, foodLevel: 18, XpLevel: 3, XpP: 0.5f, playerGameType: 0, Inventory: [{Slot: 0b, id: "minecraft:bread", count: 5}]}"#,
             ),
-            other => info(&format!("komut: {other}")),
+            other => reply(&format!("komut: {other}")),
         }
     }
     // Paper, konsolu kapanınca da çalışmayı sürdürür.
