@@ -78,6 +78,11 @@ fn middle(card: impl IntoElement) -> AnyElement {
 }
 
 impl Shell {
+    pub fn running(&self) -> bool {
+        let server = self.live.as_ref().and_then(|l| l.server());
+        server.is_some_and(|s| matches!(s.state, State::Running { .. }))
+    }
+
     /// Bu sunucunun süren arazi üretimi, 0..=1.
     pub fn exploring(&self) -> Option<f32> {
         Some(self.live.as_ref()?.explore?.done)

@@ -22,6 +22,7 @@ icons!(
     "archive",
     "arrow-clockwise",
     "arrow-up",
+    "arrows-out",
     "backpack",
     "bomb",
     "caret-down",

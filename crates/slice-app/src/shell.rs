@@ -137,6 +137,9 @@ pub struct Shell {
     pub picker: bool,
     /// Her ekran değişiminde artar; giriş hareketleri baştan oynar.
     pub visit: usize,
+    /// Haritanın kalan yakınlaşması ve ekrandaki yeri; her karede biraz erir.
+    rush: (f32, Spot, Option<Instant>),
+    pub explorer: bool,
     seen: Page,
     islands: Rc<Islands>,
     stage: Stage,
@@ -229,6 +232,8 @@ impl Shell {
             live: None,
             picker: false,
             visit: 0,
+            rush: (0.0, (0.0, 0.0), None),
+            explorer: false,
             seen: Page::Map,
             islands: Islands::new(),
             stage: Stage::default(),
@@ -613,7 +618,11 @@ impl Shell {
     /// Bu boyutun haritası çıkmış mı?
     pub fn charted(&self) -> bool {
         let area = |l: &Live| l.area(self.dim).is_some();
-        self.live.as_ref().is_none_or(|l| self.real() && area(l))
+        // Yeni dünyanın ilk çevresi üretilirken boş harita yerine ada görünür.
+        let born = |l: &Live| l.newborn.is_none();
+        self.live
+            .as_ref()
+            .is_none_or(|l| self.real() && area(l) && born(l))
     }
 
     fn on_screen(&self, room: Room) -> Bounds<Pixels> {
@@ -768,6 +777,29 @@ impl Shell {
             turn: stage.turn,
             middle: (0.345, 0.45),
         })
+    }
+
+    /// Haritayı `at` noktasına doğru yumuşakça yakınlaştırır.
+    pub fn rush(&mut self, amount: f32, at: Spot) {
+        self.rush.0 = (self.rush.0 + amount).clamp(-2.5, 2.5);
+        self.rush.1 = at;
+    }
+
+    /// Kalan yakınlaşmanın bir kısmını uygular; bitmediyse `true`.
+    fn glide(&mut self) -> bool {
+        let (left, at, last) = self.rush;
+        if left == 0.0 {
+            return false;
+        }
+        let step = last.map_or(0.016, |t| t.elapsed().as_secs_f32().min(0.05));
+        let mut part = left * (1.0 - (-step * 15.0).exp());
+        if left.abs() < 0.004 {
+            part = left;
+        }
+        self.views[self.dim].zoom(part, at, self.area);
+        let rest = left - part;
+        self.rush = (rest, at, (rest != 0.0).then(Instant::now));
+        rest != 0.0
     }
 
     /// Sürgü bir çentik atlayınca tıkırdar; yukarı çıktıkça incelir.
@@ -1311,6 +1343,9 @@ impl Render for Shell {
         self.area = (f32::from(viewport.width), f32::from(viewport.height));
         let area = self.area;
         self.views[self.dim].fit(area);
+        if self.glide() {
+            window.request_animation_frame();
+        }
 
         let scene = self.scene();
         if !self.ready() {

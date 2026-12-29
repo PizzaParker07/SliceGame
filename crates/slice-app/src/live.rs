@@ -1,6 +1,9 @@
 //! Gerçek sunucu: servisten gelen haberleri ekranın durumuna çevirir.
 
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant, SystemTime},
+};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
@@ -89,6 +92,8 @@ pub struct Live {
     /// Sürüklenen sürgü ve yeri.
     pub game_drag: Option<(usize, f32)>,
     pub explore: Option<Explore>,
+    /// Dünyası ilk kez açılan sunucu: bu ana kadar ilk çevrenin üretilmesi beklenir.
+    pub newborn: Option<Instant>,
     /// Geçilmek istenen sürüm.
     pub upgrade: Option<String>,
     waits: HashMap<u64, Wait>,
@@ -162,6 +167,7 @@ impl Live {
             game_restart: false,
             game_drag: None,
             explore: None,
+            newborn: None,
             upgrade: None,
             waits: HashMap::new(),
         }
@@ -284,6 +290,10 @@ impl Shell {
                     .into_iter()
                     .for_each(|s| self.ask_versions(s));
             }
+        }
+        if let Some(live) = &mut self.live {
+            let late = live.newborn.is_some_and(|end| end < Instant::now());
+            live.newborn.take_if(|_| late);
         }
         let items = self.unseen_items();
         let text = self.text(Field::Plugin).to_owned();
@@ -540,7 +550,12 @@ impl Shell {
                 live.game = Some(settings);
                 live.game_restart = restart;
             }
-            Event::Explore { server, work } if mine(&server) => live.explore = work,
+            Event::Explore { server, work } if mine(&server) => {
+                live.explore = work;
+                if work.is_none() {
+                    live.newborn = None;
+                }
+            }
             Event::Allowed { server, names } if mine(&server) => live.allowed = names,
             Event::Knock { server, name } if mine(&server) => {
                 if !live.knocks.contains(&name) {
@@ -624,6 +639,9 @@ impl Shell {
                 // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
                 if opened {
                     sound::play(Sound::Ready);
+                    // Üretim başlamazsa ya da takılırsa harita yine de açılır.
+                    let wait = Instant::now() + Duration::from_secs(90);
+                    live.newborn = live.area(0).is_none().then_some(wait);
                     live.ask(Ask::GameSettings { server: id }, Wait::Game);
                 }
             }
@@ -656,6 +674,7 @@ impl Shell {
             live.game_drag = None;
             live.upgrade = None;
             live.explore = None;
+            live.newborn = None;
             live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
             live.tiles.discard(icons.into_values().flatten());
