@@ -98,6 +98,8 @@ pub struct Model {
     pub group: u32,
     /// Işık yayar: kendi yüzleri hep aydınlıktır.
     pub glows: bool,
+    /// Yalnızca bu yandan ışık çıkar (fırın ağzı); `None` her yandan.
+    pub mouth: Option<u8>,
     /// Bloğun kendisi sıvıdır ya da içinde su vardır.
     pub fluid: Fluid,
     /// Sıvının yüzeyi, 1/16 blok: kaynakta 14.
@@ -113,6 +115,7 @@ impl Model {
             clear: false,
             group: 0,
             glows: false,
+            mouth: None,
             fluid: Fluid::None,
             level: 14,
         }
@@ -246,7 +249,7 @@ pub enum Shape {
 }
 
 /// "north" gibi bir yön adı.
-fn facing(name: &str) -> Option<usize> {
+pub fn facing(name: &str) -> Option<usize> {
     Some(match name {
         "west" => WEST,
         "east" => EAST,

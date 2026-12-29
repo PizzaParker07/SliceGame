@@ -19,6 +19,7 @@ mod atlas;
 mod biomes;
 mod blocks;
 mod draw;
+mod far;
 mod model;
 mod nbt;
 mod places;
@@ -252,6 +253,21 @@ impl Map {
     /// Diski her çağrıda yeniden okur, sonucu saklamaz; saklayan [`Map::stamp`] kullanmalı.
     pub fn solid(&self, world: World, x: i32, z: i32) -> Option<Piece> {
         self.dimension(world).solid(&self.atlas(), x, z)
+    }
+
+    /// Ufuk için kaba 3B parça: 128×128 blok, 4 blokluk hücreler, yalnızca yüzey. `x` ve `z` zoom 0
+    /// karosununkiyle aynıdır (blok / 128); o karo değişince bu da eskir. Birim [`Map::solid`] ile
+    /// aynı: bloğun 1/16'sı.
+    ///
+    /// Doku yoktur, renk `tint`'tedir. Dörtgenler 32 blokluk kareleri aşmaz: yakın parçası olan
+    /// karenin dörtgenleri çizilmeyebilir.
+    pub fn far(&self, world: World, x: i32, z: i32) -> Option<Piece> {
+        self.dimension(world).far(&self.atlas(), (x, z))
+    }
+
+    /// [`Map::far`] için [`Map::stamp`]. Yalnızca görünen yüzey değişince değişir.
+    pub fn far_stamp(&self, world: World, x: i32, z: i32) -> Option<u64> {
+        self.dimension(world).far_stamp(&self.atlas(), (x, z))
     }
 
     /// Oyunun yerleştirdiği yapılar (köy, tapınak, kale...), ada ve yere göre sıralı, tekrarsız.

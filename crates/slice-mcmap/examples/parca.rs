@@ -10,7 +10,8 @@ use slice_proto::solid::Vertex;
 
 const USAGE: &str = "Kullanım: parca <dünya klasörü> <çıktı.png> [--dunya overworld|nether|end]
              [--merkez X Z] [--yaricap PARÇA] [--uzaklik BLOK] [--don DERECE] [--egim DERECE]
-             [--dokular KLASÖR]";
+             [--dokular KLASÖR] [--uzak KARO]
+--uzak: çevreyi 128×128 blokluk kaba parçalarla doldurur.";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -25,7 +26,7 @@ fn main() -> Result<(), Failure> {
     let mut args = std::env::args().skip(1);
     let (world, target) = (args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?);
     let mut kind = World::Overworld;
-    let mut textures = None;
+    let (mut textures, mut far) = (None, 0);
     let (mut centre, mut radius) = ([0i32, 0], 3);
     let (mut distance, mut turn, mut tilt) = (110.0f32, 35.0f32, 38.0f32);
     while let Some(option) = args.next() {
@@ -43,6 +44,7 @@ fn main() -> Result<(), Failure> {
             "--yaricap" => radius = value()?.parse::<i32>()?.clamp(0, 16),
             "--uzaklik" => distance = value()?.parse()?,
             "--don" => turn = value()?.parse()?,
+            "--uzak" => far = value()?.parse::<i32>()?.clamp(0, 32),
             "--dokular" => textures = Some(value()?),
             "--egim" => tilt = value()?.parse()?,
             _ => return Err(USAGE.into()),
@@ -83,6 +85,47 @@ fn main() -> Result<(), Failure> {
         times[times.len() - 1],
         sizes.iter().max().unwrap_or(&0) / 1024
     );
+
+    if far > 0 {
+        let near: Vec<[i32; 2]> = pieces.iter().map(|(corner, _)| *corner).collect();
+        let (tx, tz) = (centre[0].div_euclid(128), centre[1].div_euclid(128));
+        let (mut times, mut size) = (Vec::new(), 0);
+        for z in tz - far..=tz + far {
+            for x in tx - far..=tx + far {
+                let start = Instant::now();
+                if let Some(mut piece) = map.far(kind, x, z) {
+                    times.push(start.elapsed());
+                    size += piece.write().len();
+                    // Yakın parçası olan 32 blokluk karelerin kabası çizilmez.
+                    let hide = |list: &mut Vec<Vertex>| {
+                        let quads = list.as_chunks::<4>().0.iter();
+                        let kept = quads.filter(|q| {
+                            let low = |k: usize| q.iter().map(|v| v.at[k]).min().unwrap_or(0);
+                            let high = |k: usize| q.iter().map(|v| v.at[k]).max().unwrap_or(0);
+                            // Kare sınırındaki yan yüz, baktığı yönün tersindeki kareye aittir.
+                            let zone = |k: usize, east: u8| {
+                                let shift = (q[0].face & 7 == east) as i32;
+                                (low(k) as i32 / 16 - (low(k) == high(k)) as i32 * shift) & !31
+                            };
+                            !near.contains(&[x * 128 + zone(0, 1), z * 128 + zone(2, 5)])
+                        });
+                        *list = kept.flatten().copied().collect();
+                    };
+                    hide(&mut piece.solid);
+                    hide(&mut piece.clear);
+                    pieces.push(([x * 128, z * 128], piece));
+                }
+            }
+        }
+        times.sort();
+        if let (Some(middle), Some(worst)) = (times.get(times.len() / 2), times.last()) {
+            let mean = size / times.len() / 1024;
+            println!(
+                "{} uzak parça: ortanca {middle:.1?}, en kötü {worst:.1?}; ortalama {mean} KB",
+                times.len()
+            );
+        }
+    }
 
     // Bakılan yer: ortadaki en yüksek zemin yerine kabaca ortalama yükseklik.
     let tops = pieces.iter().flat_map(|(_, p)| p.solid.iter());

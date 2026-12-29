@@ -489,6 +489,67 @@ impl Original<'_> {
     }
 }
 
+/// Gölgesiz, dokusuz ortalama renkler: uzak 3B parça için.
+pub struct Colours<'a> {
+    atlas: &'a Atlas,
+    tops: HashMap<String, Option<Arc<Top>>>,
+    water: Option<Arc<Top>>,
+}
+
+impl<'a> Colours<'a> {
+    pub fn new(atlas: &'a Atlas) -> Self {
+        Self {
+            atlas,
+            tops: HashMap::new(),
+            water: atlas.fluid_top(Fluid::Water),
+        }
+    }
+
+    pub fn water(&self, column: &Column) -> Rgb {
+        let biome = self.atlas.biome(column.biome).map(float);
+        match &self.water {
+            Some(top) => mean(top, &biome).0,
+            None => biome[2],
+        }
+    }
+
+    pub fn ground(&mut self, surface: &Surface, column: &Column) -> Rgb {
+        let biome = self.atlas.biome(column.biome).map(float);
+        let mut look = |at: u32| -> Option<Arc<Top>> {
+            let look = surface.looks.get(at as usize)?;
+            if !self.tops.contains_key(look) {
+                self.tops.insert(look.clone(), self.atlas.top(look));
+            }
+            self.tops[look].clone()
+        };
+        let style = &column.ground;
+        let own = match style.tint {
+            Tint::None => float(style.rgb),
+            Tint::Grass => scale(biome[0], 0.95),
+            Tint::Foliage => scale(biome[1], 0.8),
+        };
+        let mut c = match look(column.ground_look) {
+            Some(top) if top.mean.alpha > 0.0 => mean(&top, &biome).0,
+            _ => own,
+        };
+        if column.over.layer == Layer::Over {
+            if let Some(top) = look(column.over_look) {
+                let (rgb, alpha) = mean(&top, &biome);
+                c = mix(c, rgb, alpha);
+            } else if column.over.texture == Texture::Cover {
+                c = float(column.over.rgb);
+            }
+        }
+        if column.buried { scale(c, 0.6) } else { c }
+    }
+}
+
+fn mean(top: &Top, biome: &[Rgb; 3]) -> (Rgb, f32) {
+    let (texel, tint) = (&top.mean, biome[top.tint]);
+    let rgb = std::array::from_fn(|c| texel.plain[c] + texel.tinted[c] * tint[c] / 255.0);
+    (rgb, texel.alpha)
+}
+
 /// Zeminin üstündeki ince şeyin bu pikseli; boşsa `None`.
 fn covered(style: &Style, c: Rgb, below: Rgb, light: f32, p: &Pixel) -> Option<Rgb> {
     let square = |size: i32, salt: u32| {

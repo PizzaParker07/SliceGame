@@ -65,7 +65,19 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 - Nether'da tavan kaldırılır: her sütunda en az 8 blokluk ilk salonun üstü, salon yoksa y 96'dan yukarısı.
 - `map.stamp(world, x, z)` parçanın kimliğidir; saklanan parça onunla geçerli sayılır. 2B karoyu
   değiştirmeyen yer altı değişikliklerini de yakalar. Son `refresh()`'teki hâli söyler.
-- `spare` su yüzeyinde 1, başka her yerde 0'dır. Işık yayan blokların kendi yüzlerinde blok ışığı 15'tir.
+- `spare` su yüzeyinde 1, ışık yayan yüzde 2, başka her yerde 0'dır. Işık yayan blokların kendi
+  yüzlerinde blok ışığı 15'tir; fırın ve balkabağı fenerinin yalnızca ağzı 2 olur.
+
+### Uzak parça
+
+`map.far(world, x, z)` ufku doldurmak içindir: 128×128 blok, 4×4 blokluk hücreler, yalnızca yüzey.
+`x` ve `z` zoom 0 karosununkidir; o karo `refresh()` listesinde gelince bu da eskir. `far_stamp` kimliğidir.
+
+- Biçim ve birim yakın parçayla aynıdır (bloğun 1/16'sı). Doku yoktur, renk `tint`'tedir.
+- Dörtgenler 32 blokluk kareleri aşmaz. Yakın parçası çizilen karenin kaba dörtgenleri atlanmalı;
+  nasıl yapılacağı `examples/parca.rs` içindedir. Kare kenarındaki yanlar aradaki farkı kapatmak
+  için aşağı uzanır.
+- Su, `clear` içinde tek yüzey ve altında koyu bir tabandır; deniz dibi örülmez.
 
 ### Özgün dokular
 
@@ -74,6 +86,9 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 map.set_atlas(Arc::new(Atlas::from_folder(klasor)));
 ```
 
+- `Atlas::from_folders(&[oyun, mod1, mod2])` modların `assets/<ad alanı>` klasörlerini de okur. Önce
+  gelen klasör kazanır. En çok 4000 doku; fazlası alınmaz, o bloklar düz renge düşer. Jar açmak
+  servisin işidir. Kendi yükleyicisiyle (OBJ gibi) çizilen mod modelleri kaba biçimde kalır.
 - Dokular Mojang'ındır: repoda, testte ya da pakette yoktur. Servis kullanıcı isteyince indirir.
 - `models/block` ve `blockstates` JSON'ları olduğu gibi, dokular `.png` olarak gerekir. Modeller
   gerektikçe okunur; klasör atlas kullanıldığı sürece durmalıdır.
@@ -103,7 +118,7 @@ cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # b
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
-cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR]  # 3B parçaların basit görüntüsü
+cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3]  # 3B parçaların basit görüntüsü
 ```
 
 ## Okunan biçimler

@@ -25,6 +25,11 @@ const SIDE: usize = 32;
 const LAYER: usize = WIDE * WIDE;
 /// Işığın gökten içeri sızdığı adım.
 const REACH: u8 = 15;
+/// `Vertex::spare`: çizenin ayrı işlediği yüzler.
+pub type Mark = u8;
+pub const PLAIN: Mark = 0;
+pub const WATER: Mark = 1;
+pub const GLOWING: Mark = 2;
 /// Nether'da ancak bu kadar yüksek boşluk salon sayılır; salonu olmayan sütun `CUT`'ta kesilir.
 const ROOM: usize = 8;
 const CUT: i32 = 96;
@@ -93,7 +98,7 @@ struct Face {
     /// Üst yüz bu kadar alçaktadır (su).
     drop: i16,
     clear: bool,
-    water: bool,
+    mark: Mark,
 }
 
 impl Face {
@@ -380,11 +385,16 @@ impl<'a> Grid<'a> {
     fn cube_face(&self, at: usize, dir: usize, atlas: &Atlas, tints: &mut Tints) -> Option<Face> {
         let flags = self.flag(at);
         let model = &self.models[self.cells[at] as usize];
-        let (side, drop, clear, water) = match &model.cube {
-            Some(sides) => (sides[dir], 0, model.clear, false),
+        let (side, drop, clear, mark) = match &model.cube {
+            Some(sides) => (sides[dir], 0, model.clear, mark(model, dir as u8)),
             None if flags & OTHER != 0 && dir == UP && self.flat_fluid(at, model.fluid) => {
                 let water = model.fluid == Fluid::Water;
-                (atlas.fluid(model.fluid), 2, water, water)
+                (
+                    atlas.fluid(model.fluid),
+                    2,
+                    water,
+                    if water { WATER } else { GLOWING },
+                )
             }
             None => return None,
         };
@@ -404,7 +414,7 @@ impl<'a> Grid<'a> {
             light: lit(model, light),
             drop,
             clear,
-            water,
+            mark,
         })
     }
 
@@ -462,8 +472,7 @@ impl<'a> Grid<'a> {
                 let (right, low) = (u + w as u16 * 16, v + h as u16 * 16);
                 let uv = [[u, v], [u, low], [right, low], [right, v]];
                 push(
-                    piece, face.clear, face.water, at, uv, dir as u8, face.tint, face.ao,
-                    face.light,
+                    piece, face.clear, face.mark, at, uv, dir as u8, face.tint, face.ao, face.light,
                 );
             }
         }
@@ -575,7 +584,7 @@ impl<'a> Grid<'a> {
             push(
                 piece,
                 model.clear,
-                false,
+                mark(model, quad.dir),
                 place,
                 quad.uv,
                 quad.dir,
@@ -673,7 +682,15 @@ impl<'a> Grid<'a> {
                 light = light.map(|v| v | 15);
             }
             push(
-                piece, water, water, place, uv, dir as u8, tint, [3; 4], light,
+                piece,
+                water,
+                if water { WATER } else { GLOWING },
+                place,
+                uv,
+                dir as u8,
+                tint,
+                [3; 4],
+                light,
             );
         }
     }
@@ -714,11 +731,16 @@ fn lit(model: &Model, light: [u8; 4]) -> [u8; 4] {
     }
 }
 
+fn mark(model: &Model, dir: u8) -> Mark {
+    let shines = model.glows && model.mouth.is_none_or(|mouth| mouth == dir);
+    if shines { GLOWING } else { PLAIN }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn push(
+pub fn push(
     piece: &mut Piece,
     clear: bool,
-    water: bool,
+    mark: Mark,
     at: [[i16; 3]; 4],
     uv: [[u16; 2]; 4],
     dir: u8,
@@ -734,7 +756,7 @@ fn push(
             tint,
             face: dir | ao << 3,
             light: light[i],
-            spare: water as u8,
+            spare: mark,
         }
     });
     let list = if clear {
