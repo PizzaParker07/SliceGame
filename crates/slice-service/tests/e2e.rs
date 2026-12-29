@@ -93,8 +93,8 @@ async fn serve(router: Router) -> SocketAddr {
 /// Adında bu geçen indirme hiç bitmez.
 const STUCK: &str = "takilan-indirme";
 
-/// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz.
-async fn upstream(corrupt: Arc<AtomicBool>) -> Sources {
+/// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz, `newer` açıkken 10. yapı da vardır.
+async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
     let (java_name, java) = java_archive();
     let java = Bytes::from(java);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -110,6 +110,10 @@ async fn upstream(corrupt: Arc<AtomicBool>) -> Sources {
             "/projects/paper" => serde_json::json!({"versions": {
                 "1.21": ["1.21.11", "1.21"], "26.4": ["26.4.1", "26.4-rc-1"], "26.3": ["26.3"]}}),
             "/projects/paper/versions/26.4.1/builds" => serde_json::json!([build(94, "BETA")]),
+            "/projects/paper/versions/26.3/builds/7" => build(7, "STABLE"),
+            "/projects/paper/versions/26.3/builds" if newer.load(Ordering::SeqCst) => {
+                serde_json::json!([build(8, "STABLE"), build(10, "STABLE")])
+            }
             "/projects/paper/versions/26.3/builds" => {
                 serde_json::json!([build(9, "ALPHA"), build(7, "STABLE"), build(8, "STABLE")])
             }
@@ -252,22 +256,31 @@ impl Client {
 struct World1 {
     home: Home,
     corrupt: Arc<AtomicBool>,
+    newer: Arc<AtomicBool>,
     service: Service,
     address: SocketAddr,
     client: Client,
 }
 
 async fn world() -> World1 {
+    world_with(|_| {}).await
+}
+
+async fn world_with(change: impl FnOnce(&mut Config)) -> World1 {
     let home = Home::new();
     let corrupt = Arc::new(AtomicBool::new(false));
-    let sources = upstream(corrupt.clone()).await;
-    let service = Service::open(config(&home.0, sources)).unwrap();
+    let newer = Arc::new(AtomicBool::new(false));
+    let sources = upstream(corrupt.clone(), newer.clone()).await;
+    let mut config = config(&home.0, sources);
+    change(&mut config);
+    let service = Service::open(config).unwrap();
     tokio::spawn(service.clone().keep_maps_fresh());
     let address = serve(api::router(service.clone(), TOKEN.into(), service.maps())).await;
     let client = Client::hello(address).await;
     World1 {
         home,
         corrupt,
+        newer,
         service,
         address,
         client,
@@ -762,7 +775,7 @@ async fn servers_survive_a_service_restart() {
     start(&mut w.client, &id).await;
 
     // İlk servis bırakmadan ikincisi açılırsa süreç "arkada açık" görünür.
-    let sources = upstream(w.corrupt.clone()).await;
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
     let second = Service::open(config(&w.home.0, sources.clone())).unwrap();
     let state = &second.servers()[0].state;
     assert!(
@@ -919,4 +932,435 @@ async fn the_map_opens_when_the_world_appears() {
     assert_eq!(c.ask(delete).await, Ok(Reply::Done));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!folder.exists());
+}
+
+// ---- Yedekler ----
+
+impl Client {
+    /// Süren yedekleme işi bitene kadar bekler.
+    async fn work(&mut self) -> Result<(), String> {
+        self.event(|e| match e {
+            Event::BackupWork {
+                work: None, error, ..
+            } => Some(error.clone().map_or(Ok(()), Err)),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn step(&mut self, wanted: &str) {
+        self.event(|e| match e {
+            Event::BackupWork { work: Some(w), .. } if w.step == wanted => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+
+    async fn done(&mut self, ask: Ask) {
+        assert_eq!(self.ask(ask).await, Ok(Reply::Done));
+    }
+
+    async fn backups(&mut self, server: &ServerId) -> Vec<Backup> {
+        let ask = Ask::Backups {
+            server: server.clone(),
+        };
+        match self.ask(ask).await {
+            Ok(Reply::Backups { backups, .. }) => backups,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn stop(&mut self, server: &ServerId) {
+        self.events.clear();
+        self.done(Ask::Stop {
+            server: server.clone(),
+        })
+        .await;
+        self.states(|s| *s == State::Stopped).await;
+    }
+}
+
+fn back_up(server: &ServerId) -> Ask {
+    Ask::BackUp {
+        server: server.clone(),
+    }
+}
+
+fn restore(server: &ServerId, backup: &str) -> Ask {
+    Ask::Restore {
+        server: server.clone(),
+        backup: backup.into(),
+    }
+}
+
+/// Sahte sunucunun aldığı kayıt komutları.
+fn saves(folder: &Path) -> Vec<String> {
+    let text = fs::read_to_string(folder.join("komutlar.txt")).unwrap_or_default();
+    let ours = |l: &&str| l.starts_with("save-") || *l == "stop";
+    text.lines().filter(ours).map(str::to_owned).collect()
+}
+
+fn small_world(folder: &Path) {
+    let mut land = synth::Synth::new();
+    for (x, z) in (-32..32).flat_map(|x| (-32..32).map(move |z| (x, z))) {
+        land.set(x, 64, z, "minecraft:grass_block");
+    }
+    let region = folder.join("world/dimensions/minecraft/overworld/region");
+    land.write(&region, synth::Format::New);
+}
+
+/// Kopyası bir süre alan seyrek dosya; yer kaplamaz.
+fn slow_world(folder: &Path) {
+    fs::create_dir_all(folder.join("world")).unwrap();
+    let file = fs::File::create(folder.join("world/buyuk.mca")).unwrap();
+    file.set_len(600 * 1024 * 1024).unwrap();
+}
+
+fn reasons(backups: &[Backup]) -> Vec<BackupReason> {
+    backups.iter().map(|b| b.reason).collect()
+}
+
+#[tokio::test]
+async fn an_open_server_is_backed_up_and_restored() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    start(c, &id).await;
+    small_world(&folder);
+    fs::write(folder.join("world/not.txt"), "eski").unwrap();
+    c.console(&id, "gir").await;
+    let placed = |e: &Event| match e {
+        Event::Players { players, .. } => players.iter().find(|p| p.position.is_some()).map(|_| ()),
+        _ => None,
+    };
+    c.event(placed).await;
+
+    c.done(back_up(&id)).await;
+    c.work().await.unwrap();
+    assert_eq!(saves(&folder), ["save-off", "save-all flush", "save-on"]);
+    assert!(!folder.join("slice-kayit-kapali").exists());
+    let backups = c.backups(&id).await;
+    let [backup] = backups.as_slice() else {
+        panic!("{backups:?}")
+    };
+    assert_eq!((backup.reason, backup.players), (BackupReason::Manual, 1));
+    assert_eq!(backup.version, "Paper 26.3");
+    let history = Ask::History {
+        server: id.clone(),
+        limit: 1000,
+    };
+    let Ok(Reply::History { lines }) = c.ask(history).await else {
+        panic!()
+    };
+    let noise = |l: &Line| l.text.contains("saving") || l.text.starts_with("Sav");
+    assert!(!lines.iter().any(noise), "{lines:?}");
+
+    // Resim
+    let base = format!("http://{}/v1/servers/{}/backups", w.address, id.0);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("{base}/{}.png", backup.id);
+    assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+    let get = async |url: &str| client.get(url).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(get(&format!("{base}/baska.png")).await.status(), 404);
+    assert_eq!(get(&format!("{base}/..%2Fplan.png")).await.status(), 404);
+    let png = get(&url).await.bytes().await.unwrap();
+    let size: Vec<_> = [16, 20]
+        .map(|at| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()))
+        .into();
+    assert_eq!(size, [1536, 1024]);
+
+    // Geri dönüş
+    assert!(c.ask(restore(&id, &backup.id)).await.is_err());
+    c.stop(&id).await;
+    for bad in ["", "../x", "yok"] {
+        assert!(c.ask(restore(&id, bad)).await.is_err(), "{bad}");
+    }
+    fs::write(folder.join("world/not.txt"), "yeni").unwrap();
+    fs::write(folder.join("world/sonradan.txt"), "x").unwrap();
+    fs::create_dir_all(folder.join("logs")).unwrap();
+    fs::write(folder.join("logs/latest.log"), "x").unwrap();
+    c.events.clear();
+    c.done(restore(&id, &backup.id)).await;
+    c.work().await.unwrap();
+    let text = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+    assert_eq!(text("world/not.txt"), "eski");
+    assert!(!folder.join("world/sonradan.txt").exists());
+    assert_eq!(text("eula.txt"), "eula=true\n");
+    assert!(folder.join("logs/latest.log").exists());
+    assert_eq!(names(&w.home.0.join("servers")), [id.0.as_str()]);
+    let backups = c.backups(&id).await;
+    assert_eq!(
+        reasons(&backups),
+        [BackupReason::Manual, BackupReason::BeforeRestore]
+    );
+
+    // Geri dönüşün de geri dönüşü var, sunucu da açılıyor.
+    c.done(restore(&id, &backups[1].id)).await;
+    c.work().await.unwrap();
+    assert_eq!(text("world/not.txt"), "yeni");
+    c.events.clear();
+    start(c, &id).await;
+    c.stop(&id).await;
+}
+
+#[tokio::test]
+async fn a_broken_or_foreign_backup_changes_nothing() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    small_world(&folder);
+    let record = folder.join("slice.json");
+    let mine = fs::read_to_string(&record).unwrap();
+    let mut made = Vec::new();
+    // 7. yapı indirilebilir, 6. yapı kaynakta yok.
+    for build in ["8", "7", "6"] {
+        let text = mine.replace("\"build\": 8", &format!("\"build\": {build}"));
+        fs::write(&record, text).unwrap();
+        c.done(back_up(&id)).await;
+        c.work().await.unwrap();
+        made = c.backups(&id).await;
+    }
+    fs::write(&record, &mine).unwrap();
+    fs::write(folder.join("simdiki"), "x").unwrap();
+
+    let zip = w
+        .home
+        .0
+        .join("backups")
+        .join(&id.0)
+        .join(format!("{}.zip", made[0].id));
+    let mut bytes = fs::read(&zip).unwrap();
+    let middle = bytes.len() / 3;
+    bytes[middle] ^= 0xff;
+    fs::write(&zip, bytes).unwrap();
+    c.done(restore(&id, &made[0].id)).await;
+    let error = c.work().await.unwrap_err();
+    assert!(error.contains("bozuk"), "{error}");
+
+    c.done(restore(&id, &made[2].id)).await;
+    let error = c.work().await.unwrap_err();
+    assert!(error.contains("indirilemedi"), "{error}");
+    assert!(folder.join("simdiki").exists());
+    assert_eq!(c.backups(&id).await.len(), 3, "boşuna yedek alındı");
+    assert_eq!(names(&w.home.0.join("servers")), [id.0.as_str()]);
+
+    c.done(restore(&id, &made[1].id)).await;
+    c.work().await.unwrap();
+    assert!(!folder.join("simdiki").exists());
+    assert!(
+        fs::read_to_string(&record)
+            .unwrap()
+            .contains("\"build\": 7")
+    );
+    assert_eq!(fs::read(folder.join("server.jar")).unwrap(), JAR);
+}
+
+#[tokio::test]
+async fn stopping_mid_copy_turns_saving_on_and_leaves_no_half_backup() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    slow_world(&folder);
+    start(c, &id).await;
+    c.done(back_up(&id)).await;
+    c.step("Kopyalanıyor").await;
+    assert!(folder.join("slice-kayit-kapali").exists());
+    assert!(c.ask(back_up(&id)).await.unwrap_err().contains("sürüyor"));
+    // Yeniden başlatma yedeğin bırakılmasını bekler, sonra açar.
+    c.done(Ask::Restart { server: id.clone() }).await;
+    assert!(c.work().await.unwrap_err().contains("kapandı"));
+    let running = |e: &Event| match e {
+        Event::Server { server } => matches!(server.state, State::Running { .. }).then_some(()),
+        _ => None,
+    };
+    c.event(running).await;
+    assert_eq!(
+        saves(&folder),
+        ["save-off", "save-all flush", "save-on", "stop"]
+    );
+    let shelf = w.home.0.join("backups").join(&id.0);
+    assert_eq!(names(&shelf), [""; 0]);
+
+    // Kullanıcının kapattığı kayıt kapalı kalır.
+    fs::remove_file(folder.join("world/buyuk.mca")).unwrap();
+    c.console(&id, "save-off").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.done(back_up(&id)).await;
+    c.work().await.unwrap();
+    assert_eq!(saves(&folder).last().unwrap(), "save-all flush");
+
+    // Servis kapanırken yarım yedek kalmaz.
+    slow_world(&folder);
+    c.done(back_up(&id)).await;
+    c.step("Kopyalanıyor").await;
+    w.service.shutdown().await;
+    assert_eq!(w.service.shelf(&id).list().len(), 1);
+    assert_eq!(names(&shelf).len(), 2, "zip ve bilgisi");
+}
+
+#[tokio::test]
+async fn one_job_at_a_time() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    c.done(back_up(&id)).await;
+    c.work().await.unwrap();
+    let first = c.backups(&id).await.remove(0);
+    slow_world(&w.home.0.join("servers").join(&id.0));
+    c.done(back_up(&id)).await;
+    c.step("Kopyalanıyor").await;
+    let server = id.clone();
+    for ask in [
+        Ask::Start { server: id.clone() },
+        Ask::Update { server: id.clone() },
+        Ask::Delete {
+            server: id.clone(),
+            name: "Köy SMP".into(),
+        },
+        Ask::DeleteBackup {
+            server,
+            backup: first.id.clone(),
+        },
+        restore(&id, &first.id),
+        back_up(&id),
+    ] {
+        let error = c.ask(ask.clone()).await.unwrap_err();
+        assert!(error.contains("sürüyor"), "{ask:?}: {error}");
+    }
+    c.work().await.unwrap();
+    c.done(Ask::DeleteBackup {
+        server: id.clone(),
+        backup: first.id,
+    })
+    .await;
+    assert_eq!(c.backups(&id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_full_disk_stops_backups_and_updates() {
+    let mut w = world_with(|config| config.free_space = |_| Some(1024)).await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    start(c, &id).await;
+    c.done(back_up(&id)).await;
+    let error = c.work().await.unwrap_err();
+    assert!(error.contains("yeterli yer yok"), "{error}");
+    assert_eq!(saves(&folder), [""; 0], "yer yokken oyuna dokunuldu");
+    c.stop(&id).await;
+
+    w.newer.store(true, Ordering::SeqCst);
+    c.done(Ask::Update { server: id.clone() }).await;
+    let error = c.work().await.unwrap_err();
+    assert!(error.starts_with("Güncellenmedi"), "{error}");
+    let record = fs::read_to_string(folder.join("slice.json")).unwrap();
+    assert!(record.contains("\"build\": 8"), "{record}");
+}
+
+#[tokio::test]
+async fn updating_backs_up_first() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    w.newer.store(true, Ordering::SeqCst);
+    c.done(Ask::Update { server: id.clone() }).await;
+    c.work().await.unwrap();
+    let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
+    assert_eq!(seen.last(), Some(&State::Stopped));
+    let record = w.home.0.join("servers").join(&id.0).join("slice.json");
+    assert!(
+        fs::read_to_string(record)
+            .unwrap()
+            .contains("\"build\": 10")
+    );
+    assert_eq!(reasons(&c.backups(&id).await), [BackupReason::BeforeUpdate]);
+
+    // Silinen sunucunun yedekleri durur, kimliği yenisine verilmez.
+    c.done(Ask::Delete {
+        server: id.clone(),
+        name: "Köy SMP".into(),
+    })
+    .await;
+    assert_eq!(w.service.shelf(&id).list().len(), 1);
+    let create = Ask::Create {
+        server: new_server(),
+    };
+    let Ok(Reply::Created { server }) = c.ask(create).await else {
+        panic!()
+    };
+    assert_eq!(server.id.0, "koy-smp-2");
+}
+
+#[tokio::test]
+async fn the_plan_backs_up_only_when_someone_played() {
+    const HOUR: u64 = 3_600_000;
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let plan = |every_hours, keep| Ask::PlanBackups {
+        server: id.clone(),
+        plan: BackupPlan { every_hours, keep },
+    };
+    assert!(c.ask(plan(Some(0), 2)).await.is_err());
+    assert!(c.ask(plan(Some(1), 0)).await.is_err());
+    c.done(plan(Some(6), 2)).await;
+    let shelf = w.service.shelf(&id);
+    let now = files::now_ms();
+
+    w.service.back_up_due(now + HOUR).await;
+    assert_eq!(shelf.list().len(), 0, "kapalı sunucu");
+    start(c, &id).await;
+    w.service.back_up_due(now + HOUR).await;
+    assert_eq!(shelf.list().len(), 0, "kimse oynamadı");
+    c.done(back_up(&id)).await;
+    c.work().await.unwrap();
+
+    c.console(&id, "gir").await;
+    c.event(|e| matches!(e, Event::Players { players, .. } if !players.is_empty()).then_some(()))
+        .await;
+    w.service.back_up_due(now + HOUR).await;
+    assert_eq!(shelf.list().len(), 1, "zamanı gelmedi");
+    // Bilgisayar günlerce uyumuş olsa da tek yedek.
+    w.service.back_up_due(now + 100 * HOUR).await;
+    assert_eq!(shelf.list().len(), 2);
+    w.service.back_up_due(files::now_ms() + HOUR).await;
+    assert_eq!(shelf.list().len(), 2);
+    for _ in 0..2 {
+        w.service.back_up_due(files::now_ms() + 7 * HOUR).await;
+    }
+    // Üç zamanlıdan ikisi kalır, elle alınana dokunulmaz.
+    let kept = reasons(&shelf.list());
+    let two = [
+        BackupReason::Manual,
+        BackupReason::Scheduled,
+        BackupReason::Scheduled,
+    ];
+    assert_eq!(kept, two);
+
+    c.done(plan(None, 2)).await;
+    w.service.back_up_due(files::now_ms() + 7 * HOUR).await;
+    assert_eq!(shelf.list().len(), 3);
+}
+
+/// Servis yedeğin ortasında çöktüyse yenisi kaydın kapalı kaldığını söyler.
+#[tokio::test]
+async fn a_crash_during_a_backup_is_reported() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    slow_world(&w.home.0.join("servers").join(&id.0));
+    start(c, &id).await;
+    c.done(back_up(&id)).await;
+    c.step("Kopyalanıyor").await;
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let second = Service::open(config(&w.home.0, sources)).unwrap();
+    let state = &second.servers()[0].state;
+    assert!(
+        matches!(state, State::Crashed { reason } if reason.contains("kaydetmiyor")),
+        "{state:?}"
+    );
+    w.service.shutdown().await;
 }

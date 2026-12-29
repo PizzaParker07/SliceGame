@@ -140,12 +140,12 @@ impl Tracker {
     /// Yedek alınırken (`save-off`) dünyaya yazdırmamak için.
     pub fn saving(&mut self, text: &str, kind: LineKind) {
         if kind == LineKind::Info {
-            match text {
-                "Automatic saving is now disabled" => self.saving_off = true,
-                "Automatic saving is now enabled" => self.saving_off = false,
-                _ => {}
-            }
+            self.saving_off = !crate::hold::saving(text).unwrap_or(!self.saving_off);
         }
+    }
+
+    pub fn is_saving_off(&self) -> bool {
+        self.saving_off
     }
 
     /// Zamanı gelen soruların komutları. `watched`: açık bir arayüz var, `map`: haritaya

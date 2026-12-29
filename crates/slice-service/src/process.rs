@@ -21,12 +21,15 @@ use crate::{
     Result,
     console::{self, News, Parsed},
     files,
+    hold::{self, Hold},
     service::Instance,
     track::Tracker,
 };
 
 pub enum Input {
     Console(String),
+    /// Yedek için dünyayı diske yazdırıp kaydı durdurur.
+    Hold(hold::Asker),
     Stop,
     Inventory {
         player: String,
@@ -169,6 +172,8 @@ pub async fn supervise(
         ready: false,
         eula: false,
         errors: VecDeque::new(),
+        hold: None,
+        commands: stdin.clone(),
     };
     let mut meter = pid.and_then(Meter::new);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -183,6 +188,9 @@ pub async fn supervise(
             Some(message) = input.recv() => match message {
                 Input::Console(line) => {
                     watch.tracker.user_typed(Instant::now());
+                    if let Some(hold) = &mut watch.hold {
+                        hold.typed(&line);
+                    }
                     if stdin.try_send(line.clone()).is_ok() {
                         instance.say(LineKind::Command, line);
                     } else {
@@ -191,16 +199,43 @@ pub async fn supervise(
                     }
                 }
                 Input::Stop => if deadline.is_none() {
+                    if let Some(command) = watch.hold.take().and_then(Hold::stop) {
+                        watch.send(command);
+                    }
                     // Yer yoksa süre dolunca zorla kapatılır.
                     let _ = stdin.try_send("stop".into());
                     deadline = Some(Instant::now() + stop_after);
                 },
+                Input::Hold(asker) => {
+                    let refusal = if !watch.ready || deadline.is_some() {
+                        Some("Sunucu şu an yedeklenemez.")
+                    } else if watch.hold.is_some() {
+                        Some("Önceki yedeğin kaydı henüz açılmadı. Biraz sonra yeniden deneyin.")
+                    } else {
+                        None
+                    };
+                    if let Some(refusal) = refusal {
+                        let _ = asker.send(Err(refusal.into()));
+                        continue;
+                    }
+                    let users = watch.tracker.is_saving_off();
+                    // Servis bu arada çökerse yenisi kaydın kapalı kaldığını bilsin.
+                    instance.mark_saving_off(true);
+                    watch.hold = Some(Hold::new(asker, users, Instant::now()));
+                    watch.send("save-off");
+                }
                 Input::Inventory { player, reply } => {
                     watch.tracker.want_inventory(player, reply);
                     ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
                 }
             },
+            () = released(&mut watch.hold) => {
+                let command = watch.hold.as_mut().and_then(|h| h.turn_on(Instant::now()));
+                watch.after_hold(command);
+            },
             _ = tick.tick() => {
+                let command = watch.hold.as_mut().and_then(|h| h.tick(Instant::now()));
+                watch.after_hold(command);
                 ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
                 if watch.tracker.take_changed() {
                     instance.set_players(watch.tracker.players());
@@ -228,8 +263,16 @@ pub async fn supervise(
         }
     })
     .await;
+    instance.mark_saving_off(false);
     instance.set_players(Vec::new());
     end_state(&watch, status.ok(), deadline.is_some())
+}
+
+async fn released(hold: &mut Option<Hold>) {
+    match hold {
+        Some(hold) => hold.released().await,
+        None => std::future::pending().await,
+    }
 }
 
 fn ask(tracker: &mut Tracker, instance: &Instance, stdin: &mpsc::Sender<String>, allowed: bool) {
@@ -283,14 +326,40 @@ struct Watch<'a> {
     ready: bool,
     eula: bool,
     errors: VecDeque<String>,
+    hold: Option<Hold>,
+    commands: mpsc::Sender<String>,
 }
 
 impl Watch<'_> {
+    fn send(&self, command: &str) {
+        // Sığmazsa: `save-on` yanıt gelene kadar yinelenir, ötekiler süre dolunca bırakılır.
+        let _ = self.commands.try_send(command.into());
+    }
+
+    fn after_hold(&mut self, command: Option<&str>) {
+        if let Some(command) = command {
+            self.send(command);
+        }
+        if self.hold.as_ref().is_some_and(Hold::is_done) {
+            self.hold = None;
+            self.instance.mark_saving_off(false);
+        }
+    }
+
     fn line(&mut self, raw: &str, stderr: bool) {
         let Some(line) = self.reader.read(raw, stderr) else {
             return;
         };
         self.tracker.saving(&line.text, line.kind);
+        if line.kind == LineKind::Info
+            && let Some(hold) = &mut self.hold
+        {
+            let next = hold.line(&line.text, Instant::now());
+            self.after_hold(next.command);
+            if next.ours {
+                return;
+            }
+        }
         if line.kind == LineKind::Info && self.tracker.swallow(&line.text, Instant::now()) {
             return;
         }

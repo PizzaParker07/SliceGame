@@ -43,6 +43,14 @@ struct Api {
     far: Arc<Semaphore>,
 }
 
+impl Api {
+    fn trusts(&self, headers: &HeaderMap) -> bool {
+        let sent = headers.get(header::AUTHORIZATION);
+        let sent = sent.and_then(|h| h.to_str().ok()?.strip_prefix("Bearer "));
+        sent.is_some_and(|token| same(token.trim(), &self.token))
+    }
+}
+
 pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Router {
     let api = Arc::new(Api {
         service,
@@ -57,6 +65,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
             "/v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{file}",
             get(tile),
         )
+        .route("/v1/servers/{server}/backups/{file}", get(backup_picture))
         .with_state(api)
         .layer(middleware::from_fn(refuse_browsers))
 }
@@ -205,16 +214,36 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+async fn backup_picture(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path((server, file)): Path<(String, String)>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let path = || {
+        let server = ServerId::parse(&server)?;
+        api.service.folder(&server)?;
+        let shelf = api.service.shelf(&server);
+        let backup = shelf.find(file.strip_suffix(".png")?).ok()?;
+        shelf.file(&backup.id, "png")
+    };
+    let Some(path) = path() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match tokio::fs::read(path).await {
+        Ok(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn tile(
     State(api): State<Arc<Api>>,
     headers: HeaderMap,
     Path((server, world, zoom, x, file)): Path<(String, String, u8, i32, String)>,
 ) -> Response {
-    let sent = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok());
-    let sent = sent.and_then(|text| text.strip_prefix("Bearer "));
-    if !sent.is_some_and(|token| same(token.trim(), &api.token)) {
+    if !api.trusts(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let request = || {

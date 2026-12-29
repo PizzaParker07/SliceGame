@@ -1,7 +1,7 @@
 //! Haritayı `slice-mcmap`'e çizdirir: ne zaman açılır, yenilenir ve önceden hazırlanır.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     sync::{
@@ -12,7 +12,7 @@ use std::{
 };
 
 use slice_mcmap::{MAX_ZOOM, Map};
-use slice_proto::{Event, MapInfo, ServerId, Tile, World};
+use slice_proto::{Event, MapInfo, Position, ServerId, Tile, World};
 use tokio::sync::broadcast;
 
 use crate::{Result, TileRequest, TileSource};
@@ -22,12 +22,16 @@ const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 
 /// Zoom 0'da karonun kenarı, blok.
 const BLOCKS: i32 = 128;
+/// Karonun kenarı, piksel.
+const SIDE: i32 = 512;
 
 #[derive(Default)]
 struct Slot {
     map: Mutex<Option<(PathBuf, Arc<Map>)>>,
     /// Dünya yokken harita soruldu; oluşunca haber verilmeli.
     missed: AtomicBool,
+    /// Kapatılmadan önceki karolar: yeniden açılınca kaybolanlar da duyurulsun.
+    before: Mutex<[Vec<Tile>; 3]>,
     /// Sunucu siliniyor: yeni iş alma.
     closed: AtomicBool,
     /// Dosyaya dokunan her iş okur olarak tutar; silme hepsinin bitmesini bekler.
@@ -71,12 +75,12 @@ impl Maps {
                 let map = Arc::new(map);
                 *open = Some((world, map.clone()));
                 if slot.missed.swap(false, Ordering::SeqCst) {
-                    for world in WORLDS {
-                        let all = (0..=MAX_ZOOM).flat_map(|zoom| {
-                            let tiles = map.tiles(world, zoom);
-                            tiles.into_iter().map(move |(x, z)| Tile { zoom, x, z })
-                        });
-                        self.announce(server, world, all.collect());
+                    let before = std::mem::take(&mut *lock(&slot.before));
+                    for (world, before) in WORLDS.into_iter().zip(before) {
+                        let mut all = every_tile(&map, world);
+                        let new: HashSet<Tile> = all.iter().copied().collect();
+                        all.extend(before.into_iter().filter(|tile| !new.contains(tile)));
+                        self.announce(server, world, all);
                     }
                 }
                 Some(map)
@@ -174,13 +178,82 @@ impl Maps {
         for _ in 0..100 {
             let free = !matches!(slot.busy.try_write(), Err(TryLockError::WouldBlock));
             if free {
-                *lock(&slot.map) = None;
+                if let Some((_, map)) = lock(&slot.map).take() {
+                    *lock(&slot.before) = WORLDS.map(|world| every_tile(&map, world));
+                    slot.missed.store(true, Ordering::SeqCst);
+                }
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         slot.closed.store(false, Ordering::SeqCst);
         Err("Harita çiziliyor. Biraz sonra yeniden deneyin.".into())
+    }
+
+    /// `close`'dan sonra: dünya klasörü değişmiş olabilir, ilk işte baştan açılır.
+    pub fn reopen(&self, server: &ServerId) {
+        self.slot(server).closed.store(false, Ordering::SeqCst);
+    }
+
+    /// Yedeğin resmi: 384×256 blok, 1536×1024 PNG. Ortası `spot`, o yoksa dünyanın
+    /// başlangıcına en yakın çizilmiş yer. Orada hiç karo yoksa `None`.
+    pub fn picture(
+        &self,
+        server: &ServerId,
+        folder: &Path,
+        spot: Option<Position>,
+    ) -> Option<Vec<u8>> {
+        const WIDE: i32 = 1536;
+        const HIGH: i32 = 1024;
+        // Az önce diske yazılanlar da görünsün.
+        self.refresh(server, folder);
+        let slot = self.slot(server);
+        let mut out = vec![0; (WIDE * HIGH * 4) as usize];
+        let mut any = false;
+        slot.work(|| {
+            let map = self.open(server, &slot, folder)?;
+            let world = spot.map_or(World::Overworld, |p| p.world);
+            let (x, z) = match spot {
+                Some(p) => (p.x as i32, p.z as i32),
+                None => {
+                    let tiles = map.tiles(world, 0);
+                    let far = |t: &(i32, i32)| i64::from(t.0).pow(2) + i64::from(t.1).pow(2);
+                    if tiles.contains(&(0, 0)) {
+                        (0, 0)
+                    } else {
+                        let (x, z) = tiles.into_iter().min_by_key(far)?;
+                        (x * BLOCKS + BLOCKS / 2, z * BLOCKS + BLOCKS / 2)
+                    }
+                }
+            };
+            // Resmin sol üst köşesi, haritanın pikseli olarak.
+            let left = x.checked_mul(4)?.checked_sub(WIDE / 2)?;
+            let top = z.checked_mul(4)?.checked_sub(HIGH / 2)?;
+            for tz in top.div_euclid(SIDE)..=(top + HIGH - 1).div_euclid(SIDE) {
+                for tx in left.div_euclid(SIDE)..=(left + WIDE - 1).div_euclid(SIDE) {
+                    let Some(tile) = map.tile(world, 0, tx, tz).and_then(|png| decode(&png)) else {
+                        continue;
+                    };
+                    any = true;
+                    for y in 0..SIDE {
+                        let to = tz * SIDE + y - top;
+                        let (from, until) = (
+                            (left - tx * SIDE).max(0),
+                            (left + WIDE - tx * SIDE).min(SIDE),
+                        );
+                        if !(0..HIGH).contains(&to) || from >= until {
+                            continue;
+                        }
+                        let source =
+                            (((y * SIDE + from) * 4) as usize)..(((y * SIDE + until) * 4) as usize);
+                        let start = ((to * WIDE + tx * SIDE + from - left) * 4) as usize;
+                        out[start..start + source.len()].copy_from_slice(&tile[source]);
+                    }
+                }
+            }
+            Some(())
+        })??;
+        any.then(|| encode(&out, WIDE as u32, HIGH as u32))?
     }
 
     /// Kapatılan kayıt atılır; sunucu duruyorsa harita sonraki istekte yeniden açılır.
@@ -205,6 +278,49 @@ impl Slot {
         let _busy = self.busy.read().unwrap_or_else(PoisonError::into_inner);
         (!self.closed.load(Ordering::SeqCst)).then(job)
     }
+}
+
+fn every_tile(map: &Map, world: World) -> Vec<Tile> {
+    let zooms = (0..=MAX_ZOOM).flat_map(|zoom| {
+        let tiles = map.tiles(world, zoom).into_iter();
+        tiles.map(move |(x, z)| Tile { zoom, x, z })
+    });
+    zooms.collect()
+}
+
+/// `slice-mcmap`'in karosu: 512×512, RGB ya da RGBA.
+fn decode(png: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .ok()?;
+    if (reader.info().width, reader.info().height) != (SIDE as u32, SIDE as u32) {
+        return None;
+    }
+    let mut bytes = vec![0; reader.output_buffer_size()?];
+    match reader.next_frame(&mut bytes).ok()?.color_type {
+        png::ColorType::Rgba => Some(bytes),
+        png::ColorType::Rgb => {
+            let (pixels, _) = bytes.as_chunks::<3>();
+            Some(
+                pixels
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2], 255])
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn encode(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(rgba).ok()?;
+    writer.finish().ok()?;
+    Some(out)
 }
 
 /// `server.properties` içindeki `level-name`. Sunucu klasörünün dışını göstereni okumayız.
