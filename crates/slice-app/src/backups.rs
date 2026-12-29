@@ -12,6 +12,7 @@ use crate::{
     art::Picture,
     icons::icon,
     shell::Shell,
+    tiles::VOID,
     ui::{RED, bar, bold, c, crop, pill, round, shade, soft, tip, white},
 };
 
@@ -29,7 +30,9 @@ pub struct Backups {
     pub work: Option<Work>,
     /// `None` değer: istendi ama resim yok ya da henüz gelmedi.
     pub shots: HashMap<String, Option<Picture>>,
-    picked: Option<String>,
+    pub picked: Option<String>,
+    /// Süren iş geri dönüşse yedeğin kimliği.
+    returning: Option<String>,
     doubt: Option<Doubt>,
 }
 
@@ -46,6 +49,20 @@ impl Backups {
         self.list = Some(list);
         self.plan = Some(plan);
         old.iter().filter_map(|id| self.shots.remove(id)?).collect()
+    }
+
+    /// İşin yeni durumu. Geri dönüş başarıyla bittiyse `true`.
+    pub fn progress(&mut self, work: Option<Work>, failed: bool) -> bool {
+        self.work = work;
+        if self.work.is_some() {
+            return false;
+        }
+        let Some(id) = self.returning.take() else {
+            return false;
+        };
+        // En yeni yedek artık "dönüş öncesi" olandır; seçim dönülende kalsın.
+        self.picked = Some(id);
+        !failed
     }
 
     fn chosen(&self) -> Option<&Backup> {
@@ -204,6 +221,10 @@ impl Shell {
                             move |this| {
                                 doubt(this, None);
                                 let backup = id.clone();
+                                if let (Doubt::Restore, Some(live)) = (question, &mut this.live) {
+                                    live.backups.returning = Some(backup.clone());
+                                }
+
                                 this.order(|server| match question {
                                     Doubt::Restore => Ask::Restore { server, backup },
                                     Doubt::Delete => Ask::DeleteBackup { server, backup },
@@ -253,7 +274,8 @@ impl Shell {
                     Some(Doubt::Delete) => "Bu yedek silinince geri gelmez.".into(),
                     None => about,
                 };
-                hero.child(crop(shot, (0.5, 0.5), 1090., 26.))
+                hero.bg(c(VOID[0]))
+                    .child(crop(shot, (0.5, 0.5), 1090., 26.))
                     .child(shade(26.))
                     .child(
                         div()
@@ -553,6 +575,22 @@ mod tests {
         all.fill(vec![backup("b", 2)], plan);
         assert_eq!(all.chosen().unwrap().id, "b");
         assert!(all.doubt.is_none() && !all.shots.contains_key("a"));
+    }
+
+    #[test]
+    fn a_finished_return_keeps_its_backup_chosen() {
+        let mut all = Backups {
+            returning: Some("a".into()),
+            ..Backups::default()
+        };
+        let work = Work {
+            step: String::new(),
+            done: 0.5,
+        };
+        assert!(!all.progress(Some(work), false));
+        assert!(all.progress(None, false));
+        assert_eq!(all.picked.as_deref(), Some("a"));
+        assert!(!all.progress(None, false));
     }
 
     #[test]

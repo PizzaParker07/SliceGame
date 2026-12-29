@@ -375,9 +375,11 @@ impl Shell {
                 work,
                 error,
             } if mine(&server) => {
-                live.backups.work = work;
+                let returned = live.backups.progress(work, error.is_some());
                 if let Some(error) = error {
                     self.tell(error);
+                } else if returned {
+                    self.tell("Dünya o hâline döndü");
                 }
             }
             Event::Line { server, line } if mine(&server) => self.hear_line(line, true),
