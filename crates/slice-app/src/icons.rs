@@ -1,7 +1,7 @@
-//! Lucide simgeleri (ISC lisansı, assets/icons/LICENSE).
+//! Phosphor simgeleri (MIT lisansı, assets/icons/LICENSE).
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Pixels, SharedString, Svg, prelude::*, svg};
+use gpui::{AssetSource, Hsla, SharedString, Svg, prelude::*, px, svg};
 
 pub struct Icons;
 
@@ -19,42 +19,41 @@ macro_rules! icons {
 }
 
 icons!(
-    "map",
-    "square-terminal",
     "users",
-    "puzzle",
-    "sliders-horizontal",
+    "chat-circle-dots",
+    "shield-warning",
+    "map-trifold",
+    "lock",
+    "terminal-window",
+    "puzzle-piece",
     "archive",
-    "plus",
-    "minus",
-    "rotate-cw",
-    "square",
-    "play",
-    "pause",
-    "house",
-    "flag",
+    "gear-six",
+    "sidebar-simple",
+    "grid-four",
     "moon",
-    "sun",
-    "locate-fixed",
+    "footprints",
+    "user-focus",
+    "backpack",
+    "speaker-slash",
+    "sign-out",
     "package",
-    "volume-x",
-    "log-out",
-    "x",
     "paw-print",
-    "panel-left",
-    "panel-right",
-    "chevron-left",
-    "chevron-right",
-    "chevrons-up-down",
-    "search",
-    "save",
-    "copy",
-    "maximize",
-    "minimize",
-    "palette",
-    "cpu",
-    "memory-stick",
-    "crosshair",
+    "navigation-arrow",
+    "airplane-tilt",
+    "boat",
+    "stop",
+    "play",
+    "check",
+    "floppy-disk",
+    "magnifying-glass",
+    "caret-down",
+    "text-t",
+    "minus",
+    "plus",
+    "crosshair-simple",
+    "x",
+    "square",
+    "arrow-clockwise",
 );
 
 impl AssetSource for Icons {
@@ -70,8 +69,12 @@ impl AssetSource for Icons {
     }
 }
 
-pub fn icon(name: &'static str, size: Pixels) -> Svg {
-    svg().path(format!("icons/{name}")).size(size).flex_none()
+pub fn icon(name: &'static str, side: f32, color: Hsla) -> Svg {
+    svg()
+        .path(format!("icons/{name}"))
+        .size(px(side))
+        .flex_none()
+        .text_color(color)
 }
 
 #[cfg(test)]

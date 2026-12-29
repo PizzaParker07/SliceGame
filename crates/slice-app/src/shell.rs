@@ -1,52 +1,55 @@
-//! Uygulamanın durumu ve iskeleti: başlık çubuğu, sol menü, sağ panel ve alt çubuk.
+//! Uygulamanın durumu, sol menü ve sunucu seçici.
 
-use std::{
-    cell::Cell,
-    collections::{HashMap, VecDeque},
-    rc::Rc,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{cell::Cell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
 
-use futures::StreamExt as _;
-use glam::Vec3;
 use gpui::{
     AnyElement, Bounds, Context, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
     MouseButton, Pixels, Point, Render, RenderImage, SharedString, Stateful, Window,
-    WindowControlArea, canvas, div, prelude::*, px, relative,
-};
-use slice_map::{
-    Camera,
-    world::{Rng, grid_name},
+    WindowControlArea, div, prelude::*, px,
 };
 
 use crate::{
-    data::{self, PLAYERS, Plugin, Server, State, TEAMS},
+    data::{self, GAMES, PLAYERS, Plugin, Server, State},
     icons::icon,
-    map_thread::{self, Frame, Place, Request, Update},
-    theme::{Theme, srgb},
-    widgets::{avatar, bar, cover, outlined, plain, small, strong},
+    map::{Rng, Spot, View, World, grid_name, picture},
+    theme,
+    widgets::{glyph, small, tip},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    Map,
-    Console,
     Players,
+    Chat,
+    Reports,
+    Map,
+    Bans,
+    Console,
     Plugins,
-    Settings,
     Backups,
+    Settings,
 }
 
-const LIVE: [(Page, &str, &str); 3] = [
-    (Page::Map, "map", "Harita"),
-    (Page::Console, "square-terminal", "Konsol"),
-    (Page::Players, "users", "Oyuncular"),
-];
-const MANAGE: [(Page, &str, &str); 3] = [
-    (Page::Plugins, "puzzle", "Eklentiler"),
-    (Page::Settings, "sliders-horizontal", "Ayarlar"),
-    (Page::Backups, "archive", "Yedekler"),
+type Link = (Page, &'static str, &'static str);
+const GROUPS: [(&str, &[Link]); 2] = [
+    (
+        "Moderasyon",
+        &[
+            (Page::Players, "users", "Oyuncular"),
+            (Page::Chat, "chat-circle-dots", "Sohbet"),
+            (Page::Reports, "shield-warning", "Raporlar"),
+            (Page::Map, "map-trifold", "Harita"),
+            (Page::Bans, "lock", "Yasaklar"),
+        ],
+    ),
+    (
+        "Kontrol",
+        &[
+            (Page::Console, "terminal-window", "Konsol"),
+            (Page::Plugins, "puzzle-piece", "Eklentiler"),
+            (Page::Backups, "archive", "Yedekler"),
+            (Page::Settings, "gear-six", "Ayarlar"),
+        ],
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,13 +66,6 @@ pub struct LogLine {
     pub kind: LineKind,
 }
 
-/// Harita üstünde süren fare hareketi.
-pub struct Drag {
-    pub button: MouseButton,
-    pub last: Point<Pixels>,
-    pub travelled: f32,
-}
-
 pub struct Settings {
     pub slots: u32,
     pub world: u32,
@@ -79,165 +75,129 @@ pub struct Settings {
     pub auto_restart: bool,
 }
 
-/// Harita iş parçacığından bir kez gelen, değişmeyen bilgiler.
-#[derive(Default)]
-pub struct Landmarks {
-    pub monuments: Vec<(&'static str, Vec3)>,
-    pub bases: Vec<Vec3>,
-    pub parts: usize,
+/// Haritada açılıp kapanan katmanlar.
+pub struct Layers {
+    pub grid: bool,
+    pub names: bool,
+    pub players: bool,
+    pub sleepers: bool,
+    pub events: bool,
+    pub chat: bool,
+    pub trails: bool,
+    pub only_tracked: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Column {
-    Name,
-    Health,
-    Time,
-    Ping,
-}
-
-/// Klavyeyle yazılan alanlar.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Field {
+    Menu,
+    Player,
     Command,
-    Search,
+}
+
+/// Sağ tıkın neye yapıldığı.
+#[derive(Clone, Copy)]
+pub enum Target {
+    Player(usize),
+    Ground(Spot),
 }
 
 pub struct Shell {
     pub servers: Vec<Server>,
     pub current: usize,
     pub page: Page,
-    /// Geri ve ileri düğmeleri için gezilen yerler.
-    history: Vec<(usize, Page)>,
-    at: usize,
-    pub theme: Theme,
-    pub left_open: bool,
-    pub right_open: bool,
-    pub console_open: bool,
+    pub open: bool,
+    closed_groups: Vec<usize>,
+    pub picker: bool,
+    pub menu: Option<(Point<Pixels>, Target)>,
 
     pub plugins: Vec<Plugin>,
     pub settings: Settings,
-    pub sort: (Column, bool),
-
     pub log: VecDeque<LogLine>,
-    pub command: String,
-    pub command_focus: FocusHandle,
-    pub search: String,
-    pub search_focus: FocusHandle,
-    pub clock: u32,
-    pub cpu: f32,
-    pub ram: f32,
-    pub rng: Rng,
+    /// (konuşan, saat, mesaj); konuşan yoksa sunucu duyurusu.
+    pub chat: VecDeque<(Option<usize>, SharedString, SharedString)>,
+    texts: [String; 3],
+    focus: [FocusHandle; 3],
+    root: FocusHandle,
+    clock: u32,
+    rng: Rng,
 
-    pub request: Arc<Mutex<Request>>,
-    pub frame: Option<Frame>,
-    pub retired: Vec<Arc<RenderImage>>,
-    pub map_error: Option<SharedString>,
-    pub landmarks: HashMap<usize, Landmarks>,
-    pub covers: HashMap<usize, Arc<RenderImage>>,
+    pub world: World,
+    pub map_large: Option<Arc<RenderImage>>,
+    pub map_small: Option<Arc<RenderImage>>,
+    pub faces: Vec<Arc<RenderImage>>,
+    pub view: View,
     pub map_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub camera: Camera,
-    pub drag: Option<Drag>,
-
-    /// Oyun içi saat, 0..24.
-    pub hour: f32,
-    pub time_running: bool,
-    slider: Rc<Cell<Bounds<Pixels>>>,
-
-    pub show_players: bool,
-    pub show_bases: bool,
-    pub show_monuments: bool,
-    /// Tek tonlu taktik görünüm.
-    pub tactical: bool,
-    pub selected: Option<usize>,
+    pub drag: Option<(Point<Pixels>, f32)>,
+    pub layers: Layers,
+    /// Haritadaki avatarın çapı.
+    pub face_size: f32,
     pub tracked: Vec<usize>,
-    pub follow: bool,
-    /// Sağ tık menüsü: haritadaki yer ve dünyadaki karşılığı.
-    pub menu: Option<(Point<Pixels>, Vec3)>,
-    /// Sağ tıkla bırakılanlar (airdrop gibi).
-    pub drops: Vec<(&'static str, Vec3)>,
-    pub kicked: Vec<usize>,
-}
-
-/// Oyuncu başına sabit, inandırıcı değerler.
-pub fn vitals(i: usize) -> (f32, f32, f32) {
-    let v = |k: usize, low: f32| low + (1.0 - low) * ((i * 37 + k * 53) % 100) as f32 / 100.0;
-    (v(1, 0.35), v(2, 0.2), v(3, 0.25))
-}
-
-pub fn minutes(i: usize) -> usize {
-    ((i * 7) % 5) * 60 + (i * 23 + 11) % 60
-}
-
-pub fn ping(i: usize) -> usize {
-    18 + (i * 29) % 90
-}
-
-fn clock_text(hour: f32) -> String {
-    let total = (hour * 60.0) as u32 % 1440;
-    format!("{:02}.{:02}", total / 60, total % 60)
+    pub drops: Vec<(&'static str, &'static str, Spot)>,
+    pub gone: Vec<usize>,
 }
 
 impl Shell {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let servers = data::servers();
-        let camera = Camera::default();
-        let theme = servers[0].theme;
-        let request = Arc::new(Mutex::new(Request {
-            world: 0,
-            camera,
-            size: (0, 0),
-            hour: 16.0,
-            grade: 0.0,
-            background: srgb(theme.card()),
-            accent: srgb(theme.accent()),
-            show_bases: true,
-            show_players: true,
-            selected: None,
-            tracked: Vec::new(),
-            visible: true,
-        }));
-        let places = servers
-            .iter()
-            .map(|s| Place {
-                terrain: s.terrain,
-                accent: srgb(s.theme.accent()),
-                background: srgb(s.theme.card()),
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Haritanın çözülmesi zaman alır; pencere beklemeden açılsın.
+        for large in [false, true] {
+            let work = cx.background_executor().spawn(async move {
+                picture(if large {
+                    include_bytes!("../assets/map/ada.jpg")
+                } else {
+                    include_bytes!("../assets/map/ada-kucuk.jpg")
+                })
+            });
+            cx.spawn(async move |this, cx| {
+                let image = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    *(if large {
+                        &mut this.map_large
+                    } else {
+                        &mut this.map_small
+                    }) = Some(image);
+                    cx.notify();
+                });
             })
-            .collect();
-        // Performans denemesi: SLICE_EXTRA=100000 haritaya o kadar yapı parçası ekler.
-        let extra = std::env::var("SLICE_EXTRA")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        let mut updates = map_thread::spawn(PLAYERS.to_vec(), extra, places, request.clone());
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
-            while let Some(update) = updates.next().await {
-                if this.update(cx, |this, cx| this.on_map(update, cx)).is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
+            let mut frame = 0u32;
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                frame += 1;
+                let alive = this.update(cx, |this, cx| {
+                    if this.running() {
+                        this.world.step(0.04);
+                    }
+                    if frame.is_multiple_of(25) {
+                        this.second();
+                    }
+                    if this.page == Page::Map || frame.is_multiple_of(25) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
                     return;
                 }
             }
         })
         .detach();
 
+        let root = cx.focus_handle();
+        window.focus(&root, cx);
+        let world = World::new(PLAYERS.len(), 6);
+        let tracked = vec![6, 1, 3];
+        let start = world.players[tracked[0]].at;
         let mut shell = Self {
-            servers,
+            servers: data::servers(),
             current: 0,
             page: Page::Map,
-            history: vec![(0, Page::Map)],
-            at: 0,
-            theme,
-            left_open: true,
-            right_open: true,
-            console_open: false,
+            open: true,
+            closed_groups: Vec::new(),
+            picker: false,
+            menu: None,
             plugins: data::plugins(),
             settings: Settings {
                 slots: 100,
@@ -247,53 +207,43 @@ impl Shell {
                 auto_update: true,
                 auto_restart: true,
             },
-            sort: (Column::Time, true),
             log: VecDeque::new(),
-            command: String::new(),
-            command_focus: cx.focus_handle(),
-            search: String::new(),
-            search_focus: cx.focus_handle(),
+            chat: VecDeque::new(),
+            texts: Default::default(),
+            focus: std::array::from_fn(|_| cx.focus_handle()),
+            root,
             clock: 18 * 3600 + 42 * 60 + 7,
-            cpu: 0.37,
-            ram: 0.58,
             rng: Rng::new(7),
-            request,
-            frame: None,
-            retired: Vec::new(),
-            map_error: None,
-            landmarks: HashMap::new(),
-            covers: HashMap::new(),
+            world,
+            map_large: None,
+            map_small: None,
+            faces: data::AVATARS.iter().map(|bytes| picture(bytes)).collect(),
+            view: View {
+                center: (start.0 + 0.03, start.1 - 0.01),
+                side: 4600.0,
+            },
             map_bounds: Rc::default(),
-            camera,
             drag: None,
-            hour: 16.2,
-            time_running: true,
-            slider: Rc::default(),
-            show_players: true,
-            show_bases: true,
-            show_monuments: true,
-            tactical: false,
-            selected: Some(3),
-            tracked: vec![3, 6, 12],
-            follow: false,
-            menu: None,
+            layers: Layers {
+                grid: true,
+                names: true,
+                players: true,
+                sleepers: false,
+                events: true,
+                chat: false,
+                trails: true,
+                only_tracked: false,
+            },
+            face_size: 36.0,
+            tracked,
             drops: Vec::new(),
-            kicked: Vec::new(),
+            gone: Vec::new(),
         };
-        for (text, kind) in [
-            ("Sunucu hazır, 28015 portu dinleniyor", LineKind::Info),
-            ("SliceGame Köprüsü 0.1.0 yüklendi", LineKind::Info),
-            ("Baran bağlandı (Windows, 24 ms)", LineKind::Info),
-            ("Mira: selam herkese", LineKind::Chat),
-            ("Kayıt tamamlandı, 61.180 varlık 0,41 sn", LineKind::Info),
-            ("TasDevri 140 ms gecikmeyle bağlandı", LineKind::Warn),
-            (
-                "Baran: kuzeyde kar fırtınası var, mont alın",
-                LineKind::Chat,
-            ),
-        ] {
-            shell.clock += 9;
-            shell.say(text, kind);
+        shell.say("Sunucu hazır, 28015 portu dinleniyor", LineKind::Info);
+        shell.say("SliceGame Köprüsü 0.1.0 yüklendi", LineKind::Info);
+        for (who, text) in &data::CHAT[..7] {
+            shell.clock += 23;
+            shell.speak(Some(*who), *text);
         }
         shell
     }
@@ -306,70 +256,38 @@ impl Shell {
         self.server().state == State::Running
     }
 
-    /// Seçili dünyaya ait son kare; sunucu değişirken eskisi gösterilmez.
-    pub fn live_frame(&self) -> Option<&Frame> {
-        self.frame.as_ref().filter(|f| f.world == self.current)
-    }
-
-    /// Şu an oyunda olanlar.
+    /// Şu an oyunda olanlar. Örnekte yalnızca ilk sunucuda oyuncu var.
     pub fn online(&self) -> Vec<usize> {
         if self.current != 0 || !self.running() {
             return Vec::new();
         }
         (0..PLAYERS.len())
-            .filter(|i| !self.kicked.contains(i))
+            .filter(|i| !self.gone.contains(i))
             .collect()
     }
 
-    pub fn whereabouts(&self, player: usize) -> (SharedString, bool) {
-        let Some(frame) = self.live_frame() else {
-            return Default::default();
-        };
-        let pos = frame.players[player];
-        let home = self
-            .landmarks
-            .get(&self.current)
-            .is_some_and(|l| l.bases.iter().any(|b| b.distance(pos) < 7.0));
-        (grid_name(pos).into(), home)
+    /// Oyuncu aramasına uyanlar.
+    pub fn matching(&self) -> Vec<usize> {
+        let needle = self.text(Field::Player).to_lowercase();
+        let mut online = self.online();
+        online.retain(|i| {
+            PLAYERS[*i].to_lowercase().contains(&needle) || data::steam_id(*i).contains(&needle)
+        });
+        online
     }
 
-    pub fn go(&mut self, server: usize, page: Page) {
-        if (server, page) != (self.current, self.page) {
-            self.history.truncate(self.at + 1);
-            self.history.push((server, page));
-            self.at += 1;
-        }
-        self.visit(server, page);
+    pub fn text(&self, field: Field) -> &str {
+        &self.texts[field as usize]
     }
 
-    fn visit(&mut self, server: usize, page: Page) {
-        if server != self.current {
-            self.camera = Camera::default();
-            self.follow = false;
-            self.drops.clear();
-        }
-        self.current = server;
-        self.page = page;
-        self.menu = None;
-    }
-
-    fn travel(&mut self, forward: bool) {
-        let next = if forward {
-            self.at + 1
-        } else {
-            self.at.wrapping_sub(1)
-        };
-        if let Some(&(server, page)) = self.history.get(next) {
-            self.at = next;
-            self.visit(server, page);
-        }
+    fn time(&self) -> SharedString {
+        let t = self.clock;
+        format!("{:02}:{:02}:{:02}", t / 3600 % 24, t / 60 % 60, t % 60).into()
     }
 
     pub fn say(&mut self, text: impl Into<SharedString>, kind: LineKind) {
-        let t = self.clock;
-        let time = format!("{:02}:{:02}:{:02}", t / 3600 % 24, t / 60 % 60, t % 60);
         self.log.push_back(LogLine {
-            time: time.into(),
+            time: self.time(),
             text: text.into(),
             kind,
         });
@@ -378,111 +296,71 @@ impl Shell {
         }
     }
 
-    fn on_map(&mut self, update: Update, cx: &mut Context<Self>) {
-        match update {
-            Update::World {
-                world,
-                monuments,
-                bases,
-                parts,
-            } => {
-                self.landmarks.insert(
-                    world,
-                    Landmarks {
-                        monuments,
-                        bases,
-                        parts,
-                    },
-                );
-            }
-            Update::Cover(world, image) => {
-                self.covers.insert(world, image);
-            }
-            Update::Failed(error) => self.map_error = Some(error.into()),
-            Update::Frame(frame) => {
-                if let (true, Some(i)) = (self.follow, self.selected) {
-                    self.camera.target = frame.players[i];
-                }
-                if let Some(old) = self.frame.replace(frame) {
-                    self.retired.push(old.image);
-                }
-            }
+    pub fn speak(&mut self, who: Option<usize>, text: impl Into<SharedString>) {
+        let text = text.into();
+        let speaker = who.map_or("SUNUCU", |i| PLAYERS[i]);
+        self.say(format!("{speaker}: {text}"), LineKind::Chat);
+        self.chat.push_back((who, self.time(), text));
+        if self.chat.len() > 60 {
+            self.chat.pop_front();
         }
-        cx.notify();
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) {
+    fn second(&mut self) {
         self.clock += 1;
         if self.clock.is_multiple_of(4) {
             for i in 0..self.servers.len() {
                 if self.servers[i].state == State::Restarting {
                     self.servers[i].state = State::Running;
-                    let name = self.servers[i].name;
-                    self.say(format!("{name} açıldı"), LineKind::Info);
+                    self.say(format!("{} açıldı", self.servers[i].name), LineKind::Info);
                 }
             }
         }
-        if self.running() {
-            if self.time_running {
-                // Bir gerçek saniye, oyunda bir dakika.
-                self.hour = (self.hour + 1.0 / 60.0) % 24.0;
-            }
-            self.cpu += (0.37 - self.cpu) * 0.25 + self.rng.range(-0.05, 0.05);
-            self.ram += (0.585 - self.ram) * 0.25 + self.rng.range(-0.006, 0.006);
-            if self.clock.is_multiple_of(5) {
-                let line = data::CHATTER[self.rng.below(data::CHATTER.len())];
-                // Atılmış oyuncu konuşmaz.
-                if !self.kicked.iter().any(|i| line.contains(PLAYERS[*i])) {
-                    let chat = line.contains(": ");
-                    self.say(line, if chat { LineKind::Chat } else { LineKind::Info });
+        if self.current == 0 && self.running() && self.clock.is_multiple_of(6) {
+            if self.rng.unit() > 0.45 {
+                let (who, text) = data::CHAT[self.rng.below(data::CHAT.len())];
+                if !self.gone.contains(&who) {
+                    self.speak(Some(who), text);
                 }
+            } else {
+                let line = data::EVENTS[self.rng.below(data::EVENTS.len())];
+                self.say(line, LineKind::Info);
             }
         }
-        cx.notify();
     }
 
-    pub fn set_state(&mut self, state: State, cx: &mut Context<Self>) {
+    pub fn set_state(&mut self, state: State) {
         let name = self.server().name;
-        let line = match state {
-            State::Restarting => format!("{name} açılıyor"),
-            State::Stopped => format!("{name} kaydedildi ve durduruldu"),
-            State::Running => format!("{name} açıldı"),
+        let (line, kind) = match state {
+            State::Restarting => (format!("{name} açılıyor"), LineKind::Info),
+            State::Stopped => (format!("{name} kaydedildi ve durduruldu"), LineKind::Warn),
+            State::Running => (format!("{name} açıldı"), LineKind::Info),
         };
         self.servers[self.current].state = state;
-        self.say(
-            line,
-            if state == State::Stopped {
-                LineKind::Warn
-            } else {
-                LineKind::Info
-            },
-        );
-        cx.notify();
+        self.say(line, kind);
     }
 
-    pub fn kick(&mut self, player: usize, cx: &mut Context<Self>) {
-        self.run_command(&format!("kick {}", PLAYERS[player]));
-        cx.notify();
-    }
-
-    pub fn select(&mut self, player: usize) {
-        self.selected = Some(player);
+    pub fn track(&mut self, player: usize) {
         if !self.tracked.contains(&player) {
             self.tracked.push(player);
-            if self.tracked.len() > 4 {
+            if self.tracked.len() > 5 {
                 self.tracked.remove(0);
             }
         }
     }
 
-    /// Oyuncuyu seçer ve haritayı ona götürür.
-    pub fn focus_player(&mut self, player: usize) {
-        self.select(player);
-        self.go(self.current, Page::Map);
-        if let Some(pos) = self.live_frame().map(|f| f.players[player]) {
-            self.camera.target = pos;
-            self.camera.distance = self.camera.distance.min(130.0);
-        }
+    /// Oyuncuyu takibe alır ve haritayı ona götürür.
+    pub fn show_on_map(&mut self, player: usize) {
+        self.track(player);
+        self.page = Page::Map;
+        self.view.center = self.world.players[player].at;
+        self.view.side = self.view.side.max(3600.0);
+    }
+
+    pub fn remove_player(&mut self, player: usize, how: &str) {
+        self.gone.push(player);
+        self.tracked.retain(|p| *p != player);
+        self.say(format!("{} {how}", PLAYERS[player]), LineKind::Warn);
     }
 
     pub fn run_command(&mut self, command: &str) {
@@ -492,33 +370,48 @@ impl Shell {
         }
         self.say(format!("> {command}"), LineKind::Command);
         let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
-        let known = PLAYERS.iter().position(|p| *p == rest);
-        let online = PLAYERS.len() - self.kicked.len();
-        let (reply, kind) = match (name, known) {
-            ("say", _) if !rest.is_empty() => (format!("SUNUCU: {rest}"), LineKind::Chat),
-            ("status", _) => (
-                format!("{online} oyuncu, 58 FPS, 61.204 varlık"),
-                LineKind::Info,
-            ),
-            ("save", _) => ("Kayıt tamamlandı, 0,43 sn".into(), LineKind::Info),
-            ("kick", Some(i)) if !self.kicked.contains(&i) => {
-                self.kicked.push(i);
-                self.tracked.retain(|t| *t != i);
-                if self.selected == Some(i) {
-                    self.selected = None;
-                    self.follow = false;
-                }
-                (format!("{rest} sunucudan atıldı"), LineKind::Warn)
+        let known = PLAYERS
+            .iter()
+            .position(|p| *p == rest)
+            .filter(|i| !self.gone.contains(i));
+        match (name, known) {
+            ("say", _) if !rest.is_empty() => self.speak(None, rest.to_string()),
+            ("status", _) => {
+                self.say(
+                    format!("{} oyuncu, 58 FPS, 61.204 varlık", self.online().len()),
+                    LineKind::Info,
+                );
             }
-            ("kick", _) => (format!("Oyuncu bulunamadı: {rest}"), LineKind::Warn),
-            ("help", _) => ("say, status, save, kick <oyuncu>".into(), LineKind::Info),
-            _ => (
+            ("save", _) => self.say("Kayıt tamamlandı, 0,43 sn", LineKind::Info),
+            ("kick", Some(i)) => self.remove_player(i, "sunucudan atıldı"),
+            ("kick", None) => self.say(format!("Oyuncu bulunamadı: {rest}"), LineKind::Warn),
+            ("help", _) => self.say("say, status, save, kick <oyuncu>", LineKind::Info),
+            _ => self.say(
                 format!("Komut bulunamadı: {name}. help yazabilirsin."),
                 LineKind::Warn,
             ),
-        };
-        self.say(reply, kind);
-        self.servers[0].online = (PLAYERS.len() - self.kicked.len()) as u32;
+        }
+    }
+
+    fn enter(&mut self, field: Field) {
+        match field {
+            Field::Menu => {
+                if let Some((page, ..)) = self.links().first() {
+                    self.page = *page;
+                    self.texts[field as usize].clear();
+                }
+            }
+            Field::Player => {
+                if let Some(i) = self.matching().first().copied() {
+                    self.show_on_map(i);
+                    self.texts[field as usize].clear();
+                }
+            }
+            Field::Command => {
+                let command = std::mem::take(&mut self.texts[field as usize]);
+                self.run_command(&command);
+            }
+        }
     }
 
     fn on_field_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -526,15 +419,9 @@ impl Shell {
         if key.modifiers.control || key.modifiers.platform {
             return;
         }
-        let text = match field {
-            Field::Command => &mut self.command,
-            Field::Search => &mut self.search,
-        };
+        let text = &mut self.texts[field as usize];
         match key.key.as_str() {
-            "enter" if field == Field::Command => {
-                let command = std::mem::take(text);
-                self.run_command(&command);
-            }
+            "enter" => self.enter(field),
             "backspace" => {
                 text.pop();
             }
@@ -556,747 +443,572 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let t = self.theme;
-        let (text, focus) = match field {
-            Field::Command => (&self.command, &self.command_focus),
-            Field::Search => (&self.search, &self.search_focus),
-        };
+        let text = &self.texts[field as usize];
+        let focus = self.focus[field as usize].clone();
         let focused = focus.is_focused(window);
-        let handle = focus.clone();
         div()
             .id(hint)
-            .track_focus(focus)
+            .track_focus(&focus)
             .on_key_down(cx.listener(move |this, event, _, cx| this.on_field_key(field, event, cx)))
-            .on_click(cx.listener(move |_, _, window, cx| {
-                window.focus(&handle, cx);
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, window, cx| {
+                    window.focus(&focus, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .items_center()
+            .overflow_hidden()
+            .whitespace_nowrap()
             .cursor_text()
             .text_size(px(13.))
+            .text_color(theme::text())
             .when(text.is_empty() && !focused, |d| {
-                d.text_color(t.dim()).child(hint)
+                d.text_color(theme::dim()).child(hint)
             })
             .when(!text.is_empty(), |d| {
                 d.child(SharedString::from(text.clone()))
             })
             .when(focused, |d| {
-                d.child(div().ml(px(1.)).w(px(1.5)).h(px(16.)).bg(t.accent()))
-            })
-    }
-
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let (back, forward) = (self.at > 0, self.at + 1 < self.history.len());
-        let fade = |on: bool| if on { 1.0 } else { 0.35 };
-        div()
-            .id("title-bar")
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .h(px(46.))
-            .px(px(12.))
-            .child(
-                plain("left", "panel-left", "Sol menü", false, t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.left_open ^= true;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                plain("back", "chevron-left", "Geri", false, t)
-                    .opacity(fade(back))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.travel(false);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                plain("forward", "chevron-right", "İleri", false, t)
-                    .opacity(fade(forward))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.travel(true);
-                        cx.notify();
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                plain("right", "panel-right", "Oyuncu paneli", false, t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.right_open ^= true;
-                        cx.notify();
-                    },
-                )),
-            )
-            .when(!cfg!(target_os = "macos"), |d| {
-                d.child(div().w(px(1.)).h(px(16.)).mx(px(8.)).bg(t.wash(0.2)))
-                    .child(
-                        plain("min", "minus", "Küçült", false, t)
-                            .window_control_area(WindowControlArea::Min)
-                            .on_click(|_, window, _| window.minimize_window()),
-                    )
-                    .child(
-                        plain("max", "square", "Büyüt", false, t)
-                            .window_control_area(WindowControlArea::Max)
-                            .on_click(|_, window, _| window.zoom_window()),
-                    )
-                    .child(
-                        plain("close", "x", "Kapat", false, t)
-                            .window_control_area(WindowControlArea::Close)
-                            .on_click(|_, window, _| window.remove_window()),
-                    )
-            })
-    }
-
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let link = |(page, glyph, label): (Page, &'static str, &'static str),
-                    cx: &mut Context<Self>| {
-            let on = page == self.page;
-            div()
-                .id(label)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(11.))
-                .h(px(33.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .text_size(px(14.))
-                .text_color(if on { t.text() } else { t.dim() })
-                .when(on, |d| d.bg(t.wash(0.13)).font_weight(FontWeight::MEDIUM))
-                .hover(|s| s.bg(t.wash(0.09)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.go(this.current, page);
-                    cx.notify();
-                }))
-                .child(icon(glyph, px(16.)).text_color(if on { t.accent() } else { t.dim() }))
-                .child(label)
-        };
-        let label = |text: &'static str| {
-            small(text, t)
-                .font_weight(FontWeight::MEDIUM)
-                .px(px(10.))
-                .pt(px(18.))
-                .pb(px(6.))
-        };
-        let live = LIVE.map(|l| link(l, cx));
-        let manage = MANAGE.map(|l| link(l, cx));
-        let servers = self.servers.iter().enumerate().map(|(i, server)| {
-            let on = i == self.current;
-            let state = match server.state {
-                State::Running => format!("{}/{} oyuncu", server.online, server.slots),
-                State::Restarting => "Açılıyor".into(),
-                State::Stopped => "Kapalı".into(),
-            };
-            div()
-                .id(("server", i))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(11.))
-                .p(px(7.))
-                .rounded(px(10.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(t.wash(0.17)))
-                .when(!on, |d| d.hover(|s| s.bg(t.wash(0.08))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.go(i, this.page);
-                    cx.notify();
-                }))
-                .child(
-                    cover(self.covers.get(&i), px(38.), px(7.), server.theme)
-                        .when(server.state == State::Stopped, |d| d.opacity(0.55)),
-                )
-                .child(
+                d.child(
                     div()
-                        .min_w_0()
-                        .child(strong(server.name).truncate().text_color(if on {
-                            t.text()
-                        } else {
-                            t.dim()
-                        }))
-                        .child(small(state, t)),
+                        .ml(px(1.))
+                        .w(px(1.))
+                        .h(px(15.))
+                        .flex_none()
+                        .bg(theme::text()),
                 )
-        });
+            })
+    }
+
+    /// Menü aramasına uyan sayfalar.
+    fn links(&self) -> Vec<Link> {
+        let needle = self.text(Field::Menu).to_lowercase();
+        GROUPS
+            .iter()
+            .flat_map(|(_, links)| links.iter().copied())
+            .filter(|(_, _, label)| label.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = !self.text(Field::Menu).is_empty();
+        let found = self.links();
+        let mut nav: Vec<AnyElement> = Vec::new();
+        for (g, (label, links)) in GROUPS.iter().enumerate() {
+            let closed = self.closed_groups.contains(&g) && !searching;
+            nav.push(
+                div()
+                    .id(*label)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(6.))
+                    .pt(px(if g == 0 { 14. } else { 18. }))
+                    .pb(px(5.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match this.closed_groups.iter().position(|c| *c == g) {
+                            Some(at) => {
+                                this.closed_groups.remove(at);
+                            }
+                            None => this.closed_groups.push(g),
+                        }
+                        cx.notify();
+                    }))
+                    .child(small(*label))
+                    .child(icon("caret-down", 9., theme::dim()))
+                    .into_any_element(),
+            );
+            for &(page, glyph, label) in links.iter().filter(|l| !closed && found.contains(l)) {
+                let on = page == self.page;
+                let color = if on { theme::text() } else { theme::soft() };
+                nav.push(
+                    div()
+                        .id(label)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(29.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(13.5))
+                        .text_color(color)
+                        .when(on, |d| d.bg(theme::active()))
+                        .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.page = page;
+                            this.menu = None;
+                            cx.notify();
+                        }))
+                        .child(icon(glyph, 15., color))
+                        .child(label)
+                        .into_any_element(),
+                );
+            }
+        }
+        let key = |text: &'static str| {
+            div()
+                .px(px(5.))
+                .rounded(px(3.))
+                .bg(theme::active())
+                .text_size(px(11.))
+                .line_height(px(17.))
+                .text_color(theme::soft())
+                .child(text)
+        };
+        let (state, color) = match self.server().state {
+            State::Running => ("Çalışıyor", theme::green()),
+            State::Restarting => ("Açılıyor", theme::orange()),
+            State::Stopped => ("Kapalı", theme::dim()),
+        };
+        let stopped = self.server().state == State::Stopped;
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(212.))
-            .px(px(10.))
-            .gap(px(1.))
-            .children(live)
-            .child(label("Yönetim"))
-            .children(manage)
+            .w(px(214.))
+            .h_full()
+            .bg(theme::side())
             .child(
                 div()
+                    .id("drag")
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                     .flex()
-                    .items_end()
-                    .justify_between()
-                    .child(label("Sunucular"))
+                    .flex_none()
+                    .items_center()
+                    .gap(px(9.))
+                    .h(px(58.))
+                    .pl(px(18.))
+                    .pr(px(14.))
+                    .child(logo())
                     .child(
-                        plain("add", "plus", "Sunucu ekle", false, t)
-                            .size(px(26.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.say("Sunucu kurma sihirbazı bu örnekte yok", LineKind::Warn);
-                                this.console_open = true;
-                                cx.notify();
-                            })),
-                    ),
+                        div()
+                            .flex_1()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("SliceGame"),
+                    )
+                    .child(self.fold(cx)),
             )
-            .children(servers)
-    }
-
-    fn player_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let online = self.online();
-        let needle = self.search.to_lowercase();
-        let title = |text: SharedString| {
-            small(text, t)
-                .font_weight(FontWeight::MEDIUM)
-                .px(px(16.))
-                .pt(px(16.))
-                .pb(px(8.))
-        };
-        let chosen = self
-            .selected
-            .filter(|i| online.contains(i))
-            .map(|i| self.chosen(i, cx).into_any_element());
-        let shown: Vec<_> = online
-            .iter()
-            .copied()
-            .filter(|i| PLAYERS[*i].to_lowercase().contains(&needle))
-            .collect();
-        let none = shown.is_empty();
-        let search = self.input(Field::Search, "Oyuncu ara", window, cx);
-        let rows = shown.into_iter().map(|i| {
-            let on = self.selected == Some(i);
-            let (grid, _) = self.whereabouts(i);
-            div()
-                .id(("player", i))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(11.))
-                .mx(px(8.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(9.))
-                .cursor_pointer()
-                .hover(|s| s.bg(t.wash(0.09)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.focus_player(i);
-                    cx.notify();
-                }))
-                .child(avatar(PLAYERS[i], px(34.), t))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            strong(PLAYERS[i])
-                                .truncate()
-                                .when(on, |d| d.text_color(t.accent())),
-                        )
-                        .child(small(TEAMS[i % TEAMS.len()], t).truncate()),
-                )
-                .child(small(grid, t))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(264.))
-            .min_h_0()
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(9.))
-                    .h(px(34.))
+                    .gap(px(8.))
+                    .h(px(32.))
                     .mx(px(14.))
-                    .px(px(11.))
-                    .rounded(px(9.))
-                    .bg(t.wash(0.08))
-                    .child(icon("search", px(14.)).text_color(t.dim()))
-                    .child(search),
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .bg(theme::field())
+                    .child(icon("magnifying-glass", 13., theme::dim()))
+                    .child(self.input(Field::Menu, "Ara", window, cx))
+                    .child(key("ctrl"))
+                    .child(key("f")),
             )
-            .children(chosen)
-            .child(title(format!("Oyunda, {}", online.len()).into()))
-            .when(none, |d| {
-                let text = if online.is_empty() {
-                    "Şu an kimse yok."
-                } else {
-                    "Eşleşen oyuncu yok."
-                };
-                d.child(small(text, t).px(px(16.)))
-            })
             .child(
                 div()
-                    .id("players")
+                    .id("nav")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(rows),
+                    .px(px(12.))
+                    .gap(px(1.))
+                    .children(nav),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(50.))
+                    .mx(px(14.))
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .child(div().size(px(7.)).rounded_full().bg(color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .pl(px(4.))
+                            .text_size(px(12.5))
+                            .text_color(theme::soft())
+                            .child(state),
+                    )
+                    .when(!stopped, |d| {
+                        d.child(
+                            glyph(
+                                "restart",
+                                "arrow-clockwise",
+                                "Yeniden başlat",
+                                theme::soft(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_state(State::Restarting);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            glyph("stop", "stop", "Sunucuyu durdur", theme::red()).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.set_state(State::Stopped);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
+                    .when(stopped, |d| {
+                        d.child(
+                            glyph("start", "play", "Sunucuyu başlat", theme::green()).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.set_state(State::Restarting);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    }),
             )
     }
 
-    /// Sağ panelin üstündeki seçili oyuncu.
-    fn chosen(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let (health, water, food) = vitals(i);
-        let (grid, home) = self.whereabouts(i);
-        let meter = |label: &'static str, value: f32| {
+    /// Menüyü kapatıp açan düğme.
+    pub fn fold(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        glyph("fold", "sidebar-simple", "Menü", theme::dim())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open ^= true;
+                cx.notify();
+            }))
+    }
+
+    /// Sunucu seçici: haritanın ve bütün sayfaların sol üstünde.
+    pub fn server_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("server")
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(34.))
+            .px(px(12.))
+            .rounded(px(6.))
+            .bg(theme::float())
+            .hover(|s| s.bg(theme::float_hover()))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.picker ^= true;
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(self.server().name)
+            .child(icon("caret-down", 10., theme::soft()))
+    }
+
+    fn picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for game in &GAMES {
+            rows.push(
+                small(game.name)
+                    .px(px(9.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .into_any_element(),
+            );
+            if game.servers.is_empty() {
+                rows.push(
+                    div()
+                        .px(px(9.))
+                        .pb(px(8.))
+                        .text_size(px(13.))
+                        .text_color(theme::dim())
+                        .child("Yakında")
+                        .into_any_element(),
+                );
+            }
+            for i in game.servers.clone() {
+                let server = &self.servers[i];
+                let on = i == self.current;
+                let color = match server.state {
+                    State::Running => theme::green(),
+                    State::Restarting => theme::orange(),
+                    State::Stopped => theme::dim(),
+                };
+                rows.push(
+                    div()
+                        .id(("server-row", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(32.))
+                        .px(px(9.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .when(on, |d| d.bg(theme::float_hover()))
+                        .hover(|s| s.bg(theme::float_hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.current = i;
+                            this.picker = false;
+                            cx.notify();
+                        }))
+                        .child(div().size(px(7.)).rounded_full().bg(color))
+                        .child(div().flex_1().child(server.name))
+                        .child(small(server.address.rsplit(':').next().unwrap_or_default()))
+                        .into_any_element(),
+                );
+            }
+        }
+        let left = if self.open { 214. } else { 0. } + 14.;
+        div()
+            .occlude()
+            .absolute()
+            .left(px(left))
+            .top(px(54.))
+            .w(px(236.))
+            .p(px(5.))
+            .rounded(px(8.))
+            .bg(theme::panel())
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.picker = false;
+                cx.notify();
+            }))
+            .children(rows)
+    }
+
+    /// Sağ üstteki oyuncu araması ve pencere düğmeleri.
+    pub fn corner(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let control = |id: &'static str, glyph: &'static str, label, side: f32, area| {
             div()
+                .id(id)
+                .window_control_area(area)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(34.))
+                .h_full()
+                .cursor_pointer()
+                .tooltip(tip(label))
+                .hover(|s| s.bg(theme::float_hover()))
+                .child(icon(glyph, side, theme::soft()))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(8.))
+            .h(px(34.))
+            .child(
+                div()
+                    .occlude()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .w(px(206.))
+                    .h_full()
+                    .px(px(11.))
+                    .rounded(px(6.))
+                    .bg(theme::float())
+                    .child(icon("magnifying-glass", 13., theme::dim()))
+                    .child(self.input(Field::Player, "Oyuncu ya da SteamID", window, cx)),
+            )
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(
+                    div()
+                        .occlude()
+                        .flex()
+                        .h_full()
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .bg(theme::float())
+                        .child(
+                            control("min", "minus", "Küçült", 12., WindowControlArea::Min)
+                                .on_click(|_, window, _| window.minimize_window()),
+                        )
+                        .child(
+                            control("max", "square", "Büyüt", 11., WindowControlArea::Max)
+                                .on_click(|_, window, _| window.zoom_window()),
+                        )
+                        .child(
+                            control("close", "x", "Kapat", 12., WindowControlArea::Close)
+                                .on_click(|_, window, _| window.remove_window()),
+                        ),
+                )
+            })
+    }
+
+    fn context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (at, target) = self.menu?;
+        type Act = fn(&mut Shell, Target);
+        let items: &[(&'static str, &'static str, Act)] = match target {
+            Target::Player(_) => &[
+                ("crosshair-simple", "Haritada göster", |s, t| {
+                    if let Target::Player(i) = t {
+                        s.show_on_map(i);
+                    }
+                }),
+                ("backpack", "Envanteri konsola yaz", |s, t| {
+                    if let Target::Player(i) = t {
+                        s.say(
+                            format!("{}: AK-47, 214 mermi, 6 şırınga, 1.200 odun", PLAYERS[i]),
+                            LineKind::Info,
+                        );
+                        s.page = Page::Console;
+                    }
+                }),
+                ("speaker-slash", "30 dakika sustur", |s, t| {
+                    if let Target::Player(i) = t {
+                        s.say(
+                            format!("{} 30 dakika susturuldu", PLAYERS[i]),
+                            LineKind::Warn,
+                        );
+                    }
+                }),
+                ("sign-out", "Sunucudan at", |s, t| {
+                    if let Target::Player(i) = t {
+                        s.remove_player(i, "sunucudan atıldı");
+                    }
+                }),
+                ("lock", "Yasakla", |s, t| {
+                    if let Target::Player(i) = t {
+                        s.remove_player(i, "yasaklandı");
+                    }
+                }),
+            ],
+            Target::Ground(_) => &[
+                ("navigation-arrow", "Buraya ışınlan", |s, t| {
+                    if let Target::Ground(p) = t {
+                        s.say(
+                            format!("{} karesine ışınlandın", grid_name(p)),
+                            LineKind::Info,
+                        );
+                    }
+                }),
+                ("package", "Airdrop çağır", |s, t| {
+                    if let Target::Ground(p) = t {
+                        s.drops.push(("package", "Airdrop", p));
+                        s.say(
+                            format!("{} karesine airdrop yola çıktı", grid_name(p)),
+                            LineKind::Info,
+                        );
+                    }
+                }),
+                ("paw-print", "Ayı yerleştir", |s, t| {
+                    if let Target::Ground(p) = t {
+                        s.drops.push(("paw-print", "Ayı", p));
+                        s.say(
+                            format!("{} karesine ayı yerleştirildi", grid_name(p)),
+                            LineKind::Info,
+                        );
+                    }
+                }),
+                ("x", "İşaretleri temizle", |s, _| s.drops.clear()),
+            ],
+        };
+        let title = match target {
+            Target::Player(i) => PLAYERS[i].to_string(),
+            Target::Ground(p) => format!("{} karesi", grid_name(p)),
+        };
+        let rows = items.iter().map(|&(glyph, label, act)| {
+            div()
+                .id(label)
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(small(label, t).w(px(42.)).flex_none())
-                .child(bar(value, t))
-                .child(
-                    small(format!("{:.0}", value * 100.0), t)
-                        .w(px(24.))
-                        .flex_none()
-                        .text_right(),
-                )
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(13.))
-            .mx(px(16.))
-            .pt(px(18.))
-            .pb(px(18.))
-            .border_b_1()
-            .border_color(t.line())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(avatar(PLAYERS[i], px(48.), t))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(17.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(PLAYERS[i]),
-                            )
-                            .child(small(
-                                format!("{grid}, {}", if home { "üssünde" } else { "üs dışında" }),
-                                t,
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(meter("Can", health))
-                    .child(meter("Su", water))
-                    .child(meter("Yemek", food)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        outlined("p-follow", "locate-fixed", "Takip et", self.follow, t).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let follow = !this.follow;
-                                this.focus_player(i);
-                                this.follow = follow;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(outlined("p-bag", "package", "Envanter", false, t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.say(
-                                format!("{}: AK-47, 214 mermi, 6 şırınga, 1.200 odun", PLAYERS[i]),
-                                LineKind::Info,
-                            );
-                            this.console_open = true;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(outlined("p-mute", "volume-x", "Sustur", false, t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.say(
-                                format!("{} 30 dakika susturuldu", PLAYERS[i]),
-                                LineKind::Warn,
-                            );
-                            this.console_open = true;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        outlined("p-kick", "log-out", "Sunucudan at", false, t)
-                            .on_click(cx.listener(move |this, _, _, cx| this.kick(i, cx))),
-                    ),
-            )
-    }
-
-    fn drag_time(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let area = self.slider.get();
-        let part = f32::from(x - area.origin.x) / f32::from(area.size.width).max(1.0);
-        self.hour = part.clamp(0.0, 0.9999) * 24.0;
-        cx.notify();
-    }
-
-    /// Alt çubuk: sunucu, oyunun saati ve kaynaklar.
-    fn bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let server = self.server();
-        let on = self.running();
-        let state = match server.state {
-            State::Running => "Çalışıyor",
-            State::Restarting => "Açılıyor",
-            State::Stopped => "Kapalı",
-        };
-        let part = self.hour / 24.0;
-        let area = self.slider.clone();
-        let slider = div()
-            .id("time")
-            .relative()
-            .flex()
-            .flex_1()
-            .items_center()
-            .h(px(18.))
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                    this.drag_time(e.position.x, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
-                if e.pressed_button == Some(MouseButton::Left) {
-                    this.drag_time(e.position.x, cx);
-                }
-            }))
-            .child(
-                canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| ())
-                    .absolute()
-                    .size_full(),
-            )
-            .child(
-                div()
-                    .h(px(4.))
-                    .w_full()
-                    .rounded_full()
-                    .bg(t.wash(0.18))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(part))
-                            .rounded_full()
-                            .bg(t.accent()),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(part))
-                    .ml(px(-6.))
-                    .size(px(12.))
-                    .rounded_full()
-                    .bg(t.text()),
-            );
-        let jump = |id, glyph, label, hour: f32, cx: &mut Context<Self>| {
-            plain(id, glyph, label, false, t).on_click(cx.listener(move |this, _, _, cx| {
-                this.hour = hour;
-                cx.notify();
-            }))
-        };
-        let load = |glyph: &'static str, value: String, part: f32| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .child(icon(glyph, px(15.)).text_color(t.dim()))
-                .child(
-                    div()
-                        .w(px(52.))
-                        .child(div().text_size(px(12.)).line_height(px(17.)).child(value))
-                        .child(bar(if on { part } else { 0.0 }, t)),
-                )
-        };
-        let ram = format!("{:.1} GB", self.ram * 16.0).replace('.', ",");
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(74.))
-            .px(px(16.))
-            .bg(t.head())
-            .border_t_1()
-            .border_color(t.line())
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(cover(self.covers.get(&self.current), px(44.), px(8.), t))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(strong(server.name).truncate())
-                            .child(small(format!("{state}, {}", server.address), t).truncate()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .w(px(420.))
-                    .items_center()
-                    .when(!on, |d| d.opacity(0.4))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(jump("night", "moon", "Geceye geç", 22.0, cx))
-                            .child(
-                                plain(
-                                    "run-time",
-                                    if self.time_running { "pause" } else { "play" },
-                                    if self.time_running {
-                                        "Saati durdur"
-                                    } else {
-                                        "Saati başlat"
-                                    },
-                                    false,
-                                    t,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.time_running ^= true;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(jump("day", "sun", "Sabaha geç", 8.0, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .w_full()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(small(clock_text(self.hour), t).w(px(34.)).text_right())
-                            .child(slider)
-                            .child(small("12. gün", t).w(px(42.))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(16.))
-                    .child(load(
-                        "cpu",
-                        if on {
-                            format!("%{:.0}", self.cpu * 100.0)
-                        } else {
-                            "0".into()
-                        },
-                        self.cpu,
-                    ))
-                    .child(load(
-                        "memory-stick",
-                        if on { ram } else { "0".into() },
-                        self.ram,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .child(
-                                plain(
-                                    "console",
-                                    "square-terminal",
-                                    "Konsolu aç",
-                                    self.console_open,
-                                    t,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.console_open ^= true;
-                                        if this.console_open && this.page != Page::Console {
-                                            this.go(this.current, Page::Map);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .when(server.state != State::Stopped, |d| {
-                                d.child(
-                                    plain("restart", "rotate-cw", "Yeniden başlat", false, t)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_state(State::Restarting, cx)
-                                        })),
-                                )
-                                .child(
-                                    plain("stop", "square", "Sunucuyu durdur", false, t).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.set_state(State::Stopped, cx)
-                                        }),
-                                    ),
-                                )
-                            })
-                            .when(server.state == State::Stopped, |d| {
-                                d.child(
-                                    plain("start", "play", "Sunucuyu başlat", true, t).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.set_state(State::Restarting, cx)
-                                        }),
-                                    ),
-                                )
-                            }),
-                    ),
-            )
-    }
-
-    /// Konsol satırları ve komut alanı.
-    pub fn console(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let lines = self.log.iter().rev().enumerate().map(|(i, line)| {
-            let color = match line.kind {
-                LineKind::Info => t.dim(),
-                LineKind::Chat => t.text(),
-                LineKind::Warn => gpui::hsla(0.11, 0.8, 0.70, 1.0),
-                LineKind::Command => t.accent(),
-            };
-            div()
-                .id(("line", i))
-                .flex()
-                .flex_none()
-                .gap(px(16.))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(t.dim())
-                        .child(line.time.clone()),
-                )
-                .child(div().min_w_0().text_color(color).child(line.text.clone()))
+                .h(px(30.))
+                .px(px(9.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .hover(|s| s.bg(theme::float_hover()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    act(this, target);
+                    this.menu = None;
+                    cx.notify();
+                }))
+                .child(icon(glyph, 14., theme::soft()))
+                .child(label)
         });
-        div()
-            .flex()
-            .flex_col()
-            .font_family("Geist Mono")
-            .text_size(px(13.))
-            .child(
-                // Son satır hep altta dursun diye ters sıra.
-                div()
-                    .flex()
-                    .flex_col_reverse()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .px(px(20.))
-                    .py(px(10.))
-                    .gap(px(4.))
-                    .children(lines),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(42.))
-                    .px(px(20.))
-                    .border_t_1()
-                    .border_color(t.line())
-                    .child(div().text_color(t.accent()).child(">"))
-                    .child(self.input(
-                        Field::Command,
-                        "Komut yaz, örneğin: say merhaba",
-                        window,
-                        cx,
-                    )),
-            )
+        let height = px(40. + 30. * items.len() as f32);
+        let area = window.viewport_size();
+        Some(
+            div()
+                .occlude()
+                .absolute()
+                .left(at.x.min(area.width - px(208.)))
+                .top(at.y.min(area.height - height - px(8.)))
+                .w(px(200.))
+                .p(px(5.))
+                .rounded(px(8.))
+                .bg(theme::panel())
+                .shadow_lg()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }))
+                .child(small(title).px(px(9.)).py(px(5.)))
+                .children(rows)
+                .into_any_element(),
+        )
     }
+}
+
+fn logo() -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .justify_center()
+        .items_center()
+        .gap(px(2.))
+        .size(px(20.))
+        .rounded(px(5.))
+        .bg(theme::orange())
+        .children(
+            [9., 11., 7.].map(|w| div().w(px(w)).h(px(2.)).rounded(px(1.)).bg(theme::field())),
+        )
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Ekranda kalan son karenin dokusu, yenisi gelince ekran kartından silinir.
-        for old in self.retired.drain(..) {
-            let _ = window.drop_image(old);
-        }
-        let goal = self.server().theme;
-        if self.theme != goal {
-            self.theme = self.theme.toward(goal);
-            window.request_animation_frame();
-        }
-        self.send_request(window);
-        let t = self.theme;
-        let body: AnyElement = match self.page {
+        let body = match self.page {
             Page::Map => self.map_page(window, cx),
-            Page::Console => self.console_page(window, cx),
-            Page::Players => self.players_page(cx),
-            Page::Plugins => self.plugins_page(cx),
-            Page::Settings => self.settings_page(cx),
-            Page::Backups => self.backups_page(cx),
+            _ => self.list_page(window, cx),
         };
         div()
+            .track_focus(&self.root)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "f" && (key.modifiers.control || key.modifiers.platform) {
+                    this.open = true;
+                    window.focus(&this.focus[Field::Menu as usize], cx);
+                    cx.notify();
+                }
+            }))
+            .relative()
             .flex()
-            .flex_col()
             .size_full()
-            .bg(t.ground())
-            .text_color(t.text())
-            .font_family("Geist")
+            .bg(theme::page())
+            .text_color(theme::text())
+            .font_family("Inter")
             .line_height(px(20.))
-            .child(self.title_bar(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .when(self.left_open, |d| d.child(self.sidebar(cx)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .bg(t.card())
-                            .rounded_t(px(12.))
-                            .border_1()
-                            .border_b_0()
-                            .border_color(t.line())
-                            .overflow_hidden()
-                            .child(body),
-                    )
-                    .when(self.right_open, |d| d.child(self.player_panel(window, cx))),
-            )
-            .child(self.bottom_bar(cx))
+            .when(self.open, |d| d.child(self.sidebar(window, cx)))
+            .child(div().flex().flex_1().min_w_0().h_full().child(body))
+            .when(self.picker, |d| d.child(self.picker(cx)))
+            .children(self.context_menu(window, cx))
     }
 }

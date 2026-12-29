@@ -1,15 +1,16 @@
-//! Harita dışındaki sayfalar: üstte büyük başlık, altında ince çizgili liste.
+//! Harita dışındaki sayfalar.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, SharedString, Stateful, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
+    Stateful, Window, WindowControlArea, div, prelude::*, px,
 };
 
 use crate::{
-    data::{BACKUPS, PLAYERS, State, TEAMS},
-    icons::icon,
-    shell::{Column, LineKind, Settings, Shell, minutes, ping, vitals},
-    widgets::{avatar, bar, cover, outlined, plain, primary, small, strong, switch},
+    data::{self, BACKUPS, BANS, PLAYERS, REPORTS, TEAMS},
+    map::grid_name,
+    shell::{Field, LineKind, Page, Settings, Shell, Target},
+    theme,
+    widgets::{button, face, glyph, name, small, switch},
 };
 
 fn list(id: &'static str) -> Stateful<Div> {
@@ -20,6 +21,47 @@ fn list(id: &'static str) -> Stateful<Div> {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .px(px(14.))
+        .pb(px(14.))
+}
+
+fn row(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(14.))
+        .min_h(px(48.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .hover(|s| s.bg(theme::hover()))
+}
+
+fn head(columns: Vec<(&'static str, Option<f32>)>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(14.))
+        .mx(px(14.))
+        .px(px(10.))
+        .pb(px(8.))
+        .border_b_1()
+        .border_color(theme::line())
+        .children(columns.into_iter().map(|(label, width)| match width {
+            Some(width) => small(label).w(px(width)).flex_none(),
+            None => small(label).flex_1(),
+        }))
+}
+
+fn cell(text: impl Into<SharedString>, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex_none()
+        .text_size(px(13.))
+        .text_color(theme::soft())
+        .truncate()
+        .child(text.into())
 }
 
 fn step(value: u32, up: bool, by: u32, min: u32, max: u32) -> u32 {
@@ -32,332 +74,393 @@ fn step(value: u32, up: bool, by: u32, min: u32, max: u32) -> u32 {
 }
 
 impl Shell {
-    /// Sayfa başlığı: sunucunun görseli, büyük ad ve eylemler.
-    fn hero(&self, title: &'static str, about: String, actions: Vec<AnyElement>) -> Div {
-        let t = self.theme;
-        div()
-            .flex()
-            .flex_none()
-            .items_end()
-            .gap(px(20.))
-            .px(px(24.))
-            .pt(px(24.))
-            .pb(px(20.))
-            .rounded_t(px(11.))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(t.wash(0.13), 0.),
-                linear_color_stop(t.wash(0.0), 1.),
-            ))
-            .child(cover(self.covers.get(&self.current), px(136.), px(12.), t))
-            .child(
-                div()
-                    .min_w_0()
-                    .child(small(self.server().name, t).font_weight(FontWeight::MEDIUM))
-                    .child(
-                        div()
-                            .text_size(px(34.))
-                            .line_height(px(44.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    )
-                    .child(div().text_size(px(13.)).text_color(t.dim()).child(about))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .mt(px(14.))
-                            .h(px(32.))
-                            .children(actions),
-                    ),
-            )
-    }
-
-    fn table_head(&self) -> Div {
-        let t = self.theme;
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(16.))
-            .h(px(34.))
-            .px(px(24.))
-            .bg(t.head())
-            .border_b_1()
-            .border_color(t.line())
-            .text_size(px(13.))
-            .text_color(t.dim())
-    }
-
-    /// Solda ad ve açıklama, sağda kontrol olan satır.
-    fn entry(&self, title: impl Into<SharedString>, about: impl Into<SharedString>) -> Div {
-        let t = self.theme;
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(16.))
-            .min_h(px(58.))
-            .px(px(24.))
-            .border_b_1()
-            .border_color(t.line())
-            .hover(|s| s.bg(t.wash(0.05)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(strong(title))
-                    .child(small(about, t)),
-            )
-    }
-
-    pub fn console_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let save =
-            primary("save", "save", "Dünyayı kaydet", t).on_click(cx.listener(|this, _, _, cx| {
-                this.run_command("save");
-                cx.notify();
-            }));
-        let clear = outlined("clear", "x", "Konsolu temizle", false, t).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.log.clear();
-                cx.notify();
-            },
-        ));
+    /// Sayfaların ortak iskeleti: üst satır, başlık ve içerik.
+    pub fn list_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (title, about, action, body) = match self.page {
+            Page::Players => self.players(cx),
+            Page::Chat => self.chat_page(),
+            Page::Reports => self.reports(cx),
+            Page::Bans => self.bans(),
+            Page::Console => self.console(window, cx),
+            Page::Plugins => self.plugin_page(cx),
+            Page::Backups => self.backups(cx),
+            Page::Settings | Page::Map => self.settings_page(cx),
+        };
         div()
             .flex()
             .flex_col()
             .size_full()
-            .child(self.hero(
-                "Konsol",
-                format!(
-                    "{} satır, help yazarak komutları görebilirsin",
-                    self.log.len()
-                ),
-                vec![save.into_any_element(), clear.into_any_element()],
-            ))
             .child(
-                self.console(window, cx)
-                    .flex_1()
-                    .min_h_0()
-                    .border_t_1()
-                    .border_color(t.line()),
+                div()
+                    .id("page-bar")
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                    .flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .p(px(14.))
+                    .when(!self.open, |d| d.child(self.fold(cx).size(px(34.))))
+                    .child(self.server_button(cx))
+                    .child(div().flex_1())
+                    .child(self.corner(window, cx)),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px(px(24.))
+                    .pt(px(8.))
+                    .pb(px(18.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(px(22.))
+                                    .line_height(px(30.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(small(about)),
+                    )
+                    .children(action),
+            )
+            .child(body)
             .into_any_element()
     }
 
-    pub fn players_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let mut online = self.online();
-        let (column, reverse) = self.sort;
-        online.sort_by(|a, b| {
-            let order = match column {
-                Column::Name => PLAYERS[*a].to_lowercase().cmp(&PLAYERS[*b].to_lowercase()),
-                Column::Health => vitals(*a).0.total_cmp(&vitals(*b).0),
-                Column::Time => minutes(*a).cmp(&minutes(*b)),
-                Column::Ping => ping(*a).cmp(&ping(*b)),
-            };
-            if reverse { order.reverse() } else { order }
-        });
-        let sorter = |label: &'static str, by: Column, cx: &mut Context<Self>| {
-            let on = column == by;
-            div()
-                .id(label)
-                .flex()
-                .items_center()
-                .gap(px(5.))
+    fn act(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        act: fn(&mut Shell),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let button = button(id, label, true).on_click(cx.listener(move |this, _, _, cx| {
+            act(this);
+            cx.notify();
+        }));
+        Some(button.into_any_element())
+    }
+
+    fn players(&self, cx: &mut Context<Self>) -> Part {
+        let found = self.matching();
+        let total = self.online().len();
+        let rows = found.into_iter().map(|i| {
+            let menu = cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                this.menu = Some((e.position, Target::Player(i)));
+                cx.stop_propagation();
+                cx.notify();
+            });
+            row(("player", i))
                 .cursor_pointer()
-                .when(on, |d| d.text_color(t.text()))
+                .on_mouse_down(MouseButton::Right, menu)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let same = this.sort.0 == by;
-                    this.sort = (
-                        by,
-                        if same {
-                            !this.sort.1
-                        } else {
-                            by != Column::Name
-                        },
-                    );
+                    this.show_on_map(i);
                     cx.notify();
                 }))
-                .child(label)
-                .child(icon("chevrons-up-down", px(12.)).text_color(if on {
-                    t.accent()
-                } else {
-                    t.dim()
-                }))
-        };
-        let head = self
-            .table_head()
-            .child(div().w(px(22.)).child("#"))
-            .child(sorter("Oyuncu", Column::Name, cx).flex_1())
-            .child(div().w(px(70.)).child("Konum"))
-            .child(sorter("Can", Column::Health, cx).w(px(110.)))
-            .child(sorter("Süre", Column::Time, cx).w(px(90.)))
-            .child(sorter("Gecikme", Column::Ping, cx).w(px(84.)))
-            .child(div().w(px(68.)));
-        let count = online.len();
-        let rows = online.into_iter().enumerate().map(|(place, i)| {
-            let picked = self.selected == Some(i);
-            let (grid, _) = self.whereabouts(i);
-            let text = |v: String, w: f32| {
-                div()
-                    .w(px(w))
-                    .text_size(px(13.))
-                    .text_color(t.dim())
-                    .child(v)
-            };
-            div()
-                .id(("row", i))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(16.))
-                .h(px(54.))
-                .px(px(24.))
-                .border_b_1()
-                .border_color(t.line())
-                .cursor_pointer()
-                .when(picked, |d| d.bg(t.wash(0.15)))
-                .when(!picked, |d| d.hover(|s| s.bg(t.wash(0.05))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select(i);
-                    cx.notify();
-                }))
-                .child(text((place + 1).to_string(), 22.))
                 .child(
                     div()
                         .flex()
                         .flex_1()
                         .min_w_0()
                         .items_center()
-                        .gap(px(12.))
-                        .child(avatar(PLAYERS[i], px(34.), t))
+                        .gap(px(11.))
+                        .child(face(&self.faces[i], 30.))
                         .child(
                             div()
                                 .min_w_0()
-                                .child(strong(PLAYERS[i]).truncate())
-                                .child(small(TEAMS[i % TEAMS.len()], t)),
+                                .child(name(PLAYERS[i]))
+                                .child(small(data::steam_id(i))),
                         ),
                 )
-                .child(text(grid.to_string(), 70.))
-                .child(div().w(px(110.)).child(bar(vitals(i).0, t)))
-                .child(text(
-                    format!("{} sa {} dk", minutes(i) / 60, minutes(i) % 60),
+                .child(cell(TEAMS[i % TEAMS.len()], 130.))
+                .child(cell(grid_name(self.world.players[i].at), 60.))
+                .child(cell(
+                    format!("{} sa {} dk", data::minutes(i) / 60, data::minutes(i) % 60),
                     90.,
                 ))
-                .child(text(format!("{} ms", ping(i)), 84.))
-                .child(
-                    div()
-                        .w(px(68.))
-                        .flex()
-                        .gap(px(4.))
-                        .child(
-                            plain(("see", i), "map", "Haritada göster", false, t).on_click(
+                .child(cell(format!("{} ms", data::ping(i)), 70.))
+        });
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(head(vec![
+                ("Oyuncu", None),
+                ("Takım", Some(130.)),
+                ("Konum", Some(60.)),
+                ("Süre", Some(90.)),
+                ("Gecikme", Some(70.)),
+            ]))
+            .child(list("players").pt(px(6.)).children(rows));
+        let about = format!(
+            "{total}/{} oyunda. Sağ tıkla işlem yap, tıkla haritada gör.",
+            self.server().slots
+        );
+        ("Oyuncular", about, None, body.into_any_element())
+    }
+
+    fn chat_page(&self) -> Part {
+        let rows = self
+            .chat
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(n, (who, time, text))| {
+                row(("chat", n))
+                    .child(match who {
+                        Some(i) => face(&self.faces[*i], 30.).into_any_element(),
+                        None => div()
+                            .size(px(30.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(theme::orange())
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(name(who.map_or("Sunucu", |i| PLAYERS[i])))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(theme::soft())
+                                    .child(text.clone()),
+                            ),
+                    )
+                    .child(small(time.clone()))
+            });
+        (
+            "Sohbet",
+            format!("Son {} mesaj", self.chat.len()),
+            None,
+            list("chat").children(rows).into_any_element(),
+        )
+    }
+
+    fn reports(&self, cx: &mut Context<Self>) -> Part {
+        let rows = REPORTS
+            .iter()
+            .enumerate()
+            .map(|(n, &(who, by, why, when))| {
+                let gone = self.gone.contains(&who);
+                row(("report", n))
+                    .child(face(&self.faces[who], 30.))
+                    .child(
+                        div().flex_1().min_w_0().child(name(PLAYERS[who])).child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(theme::soft())
+                                .child(why),
+                        ),
+                    )
+                    .child(cell(format!("{} bildirdi", PLAYERS[by]), 150.))
+                    .child(cell(when, 90.))
+                    .child(if gone {
+                        small("Sunucuda değil").w(px(124.)).into_any_element()
+                    } else {
+                        div()
+                            .w(px(124.))
+                            .child(button(("watch", n), "Haritada izle", false).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.focus_player(i);
+                                    this.show_on_map(who);
                                     cx.notify();
                                 }),
-                            ),
-                        )
-                        .child(
-                            plain(("kick", i), "log-out", "Sunucudan at", false, t).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.kick(i, cx);
-                                }),
-                            ),
-                        ),
-                )
-        });
-        let hello = primary("hello", "users", "Herkese duyuru", t).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.run_command("say Sunucu 10 dakika sonra yeniden başlayacak");
-                cx.notify();
-            },
-        ));
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.hero(
-                "Oyuncular",
-                format!("{count} oyunda, {} kişilik yer", self.server().slots),
-                vec![hello.into_any_element()],
-            ))
-            .child(head)
-            .when(count == 0, |d| {
-                let text = if self.server().state == State::Running {
-                    "Sunucuda henüz kimse yok."
-                } else {
-                    "Sunucu kapalı. Başlatınca oyuncular burada görünür."
-                };
-                d.child(small(text, t).p(px(24.)))
-            })
-            .child(list("rows").children(rows))
-            .into_any_element()
+                            ))
+                            .into_any_element()
+                    })
+            });
+        (
+            "Raporlar",
+            format!("{} açık rapor", REPORTS.len()),
+            None,
+            list("reports").children(rows).into_any_element(),
+        )
     }
 
-    pub fn plugins_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
+    fn bans(&self) -> Part {
+        let rows = BANS.iter().enumerate().map(|(n, &(who, why, until))| {
+            row(("ban", n))
+                .child(name(who).flex_1())
+                .child(cell(why, 200.))
+                .child(cell(until, 120.))
+        });
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(head(vec![
+                ("Oyuncu", None),
+                ("Neden", Some(200.)),
+                ("Süre", Some(120.)),
+            ]))
+            .child(list("bans").pt(px(6.)).children(rows));
+        (
+            "Yasaklar",
+            format!("{} oyuncu giremiyor", BANS.len()),
+            None,
+            body.into_any_element(),
+        )
+    }
+
+    fn console(&self, window: &Window, cx: &mut Context<Self>) -> Part {
+        let lines = self.log.iter().rev().enumerate().map(|(i, line)| {
+            let color = match line.kind {
+                LineKind::Info => theme::soft(),
+                LineKind::Chat => theme::text(),
+                LineKind::Warn => theme::orange(),
+                LineKind::Command => theme::green(),
+            };
+            div()
+                .id(("line", i))
+                .flex()
+                .flex_none()
+                .gap(px(14.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme::dim())
+                        .child(line.time.clone()),
+                )
+                .child(div().min_w_0().text_color(color).child(line.text.clone()))
+        });
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .mx(px(24.))
+            .mb(px(24.))
+            .rounded(px(8.))
+            .bg(theme::field())
+            .font_family("Geist Mono")
+            .text_size(px(13.))
+            .child(
+                // Son satır hep altta dursun diye ters sıra.
+                div()
+                    .flex()
+                    .flex_col_reverse()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .p(px(14.))
+                    .gap(px(3.))
+                    .children(lines),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(42.))
+                    .px(px(14.))
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .child(div().text_color(theme::green()).child(">"))
+                    .child(self.input(
+                        Field::Command,
+                        "Komut yaz, örneğin: say merhaba",
+                        window,
+                        cx,
+                    )),
+            );
+        let save = self.act("save", "Dünyayı kaydet", |s| s.run_command("save"), cx);
+        (
+            "Konsol",
+            self.server().address.into(),
+            save,
+            body.into_any_element(),
+        )
+    }
+
+    fn plugin_page(&self, cx: &mut Context<Self>) -> Part {
         let on = self.plugins.iter().filter(|p| p.on).count();
         let rows = self.plugins.iter().enumerate().map(|(i, plugin)| {
-            self.entry(plugin.name, plugin.about)
-                .child(small(plugin.version, t).w(px(60.)))
-                .child(switch(("plugin", i), plugin.on, t).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.plugins[i].on ^= true;
-                        let what = if this.plugins[i].on {
-                            "yüklendi"
-                        } else {
-                            "kaldırıldı"
-                        };
-                        this.say(format!("{} {what}", this.plugins[i].name), LineKind::Info);
-                        cx.notify();
-                    },
-                )))
+            row(("plugin", i))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(name(plugin.name))
+                        .child(small(plugin.about)),
+                )
+                .child(cell(plugin.version, 70.))
+                .child(
+                    switch(("plugin-switch", i), plugin.on).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.plugins[i].on ^= true;
+                            let what = if this.plugins[i].on {
+                                "yüklendi"
+                            } else {
+                                "kaldırıldı"
+                            };
+                            this.say(format!("{} {what}", this.plugins[i].name), LineKind::Info);
+                            cx.notify();
+                        },
+                    )),
+                )
         });
-        let add = primary("add-plugin", "plus", "Eklenti ekle", t).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.say("Eklenti mağazası bu örnekte yok", LineKind::Warn);
-                cx.notify();
-            },
-        ));
-        let reload = outlined("reload", "rotate-cw", "Hepsini yeniden yükle", false, t).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.say("Eklentiler yeniden yüklendi", LineKind::Info);
-                cx.notify();
-            }),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.hero(
-                "Eklentiler",
-                format!("Carbon, {} eklentinin {on} tanesi açık", self.plugins.len()),
-                vec![add.into_any_element(), reload.into_any_element()],
-            ))
-            .child(
-                self.table_head()
-                    .child(div().flex_1().child("Ad"))
-                    .child(div().w(px(60.)).child("Sürüm"))
-                    .child(div().w(px(38.)).child("Açık")),
-            )
-            .child(list("plugins").children(rows))
-            .into_any_element()
+        let about = format!("Carbon, {} eklentinin {on} tanesi açık", self.plugins.len());
+        (
+            "Eklentiler",
+            about,
+            None,
+            list("plugins").children(rows).into_any_element(),
+        )
     }
 
-    pub fn settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
+    fn backups(&self, cx: &mut Context<Self>) -> Part {
+        let now = self.act(
+            "backup",
+            "Şimdi yedekle",
+            |s| s.say("Yedek alındı, 413 MB", LineKind::Info),
+            cx,
+        );
+        let rows = BACKUPS.iter().enumerate().map(|(i, &(when, why, size))| {
+            row(("backup", i))
+                .child(name(when).flex_1())
+                .child(cell(why, 170.))
+                .child(cell(size, 80.))
+                .child(
+                    button(("restore", i), "Geri yükle", false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.say(format!("{when} yedeği geri yüklendi"), LineKind::Info);
+                            cx.notify();
+                        },
+                    )),
+                )
+        });
+        let about = "6 saatte bir, ayrıca wipe ve güncelleme öncesi".to_string();
+        (
+            "Yedekler",
+            about,
+            now,
+            list("backups").children(rows).into_any_element(),
+        )
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> Part {
+        let line = |title: &'static str, about: &'static str| {
+            row(title).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name(title))
+                    .child(small(about)),
+            )
+        };
         let stepper = |id: &'static str,
                        text: String,
                        change: fn(&mut Settings, bool),
                        cx: &mut Context<Self>| {
-            let press = |up: bool, glyph, label, cx: &mut Context<Self>| {
-                outlined((id, up as usize), glyph, label, false, t).on_click(cx.listener(
+            let press = |up: bool, icon, label, cx: &mut Context<Self>| {
+                glyph((id, up as usize), icon, label, theme::soft()).on_click(cx.listener(
                     move |this, _, _, cx| {
                         change(&mut this.settings, up);
                         cx.notify();
@@ -368,145 +471,101 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
+                .p(px(3.))
+                .rounded(px(6.))
+                .bg(theme::field())
                 .child(press(false, "minus", "Azalt", cx))
                 .child(
                     div()
-                        .w(px(82.))
+                        .w(px(70.))
                         .text_center()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.))
                         .child(text),
                 )
                 .child(press(true, "plus", "Artır", cx))
         };
         let toggle =
             |id: &'static str, on: bool, flip: fn(&mut Settings), cx: &mut Context<Self>| {
-                switch(id, on, t).on_click(cx.listener(move |this, _, _, cx| {
+                switch(id, on).on_click(cx.listener(move |this, _, _, cx| {
                     flip(&mut this.settings);
                     cx.notify();
                 }))
             };
         let s = &self.settings;
-        let save = primary("save-settings", "save", "Kaydet", t).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.say("Ayarlar kaydedildi", LineKind::Info);
-                cx.notify();
-            },
-        ));
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.hero(
-                "Ayarlar",
-                self.server().address.into(),
-                vec![save.into_any_element()],
-            ))
+        let body = list("settings")
             .child(
-                list("settings")
-                    .border_t_1()
-                    .border_color(t.line())
-                    .child(
-                        self.entry("Oyuncu sınırı", "Aynı anda bağlanabilecek en fazla kişi")
-                            .child(stepper(
-                                "slots",
-                                s.slots.to_string(),
-                                |s, up| s.slots = step(s.slots, up, 10, 10, 500),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        self.entry("Harita boyutu", "Yeni boyut bir sonraki wipe ile gelir")
-                            .child(stepper(
-                                "world",
-                                format!("{} m", s.world),
-                                |s, up| s.world = step(s.world, up, 250, 1000, 6000),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        self.entry("Toplama hızı", "Odun, taş ve metal kaç kat gelsin")
-                            .child(stepper(
-                                "gather",
-                                format!("{}x", s.gather),
-                                |s, up| s.gather = step(s.gather, up, 1, 1, 10),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        self.entry("PvP", "Oyuncular birbirine hasar verebilir")
-                            .child(toggle("pvp", s.pvp, |s| s.pvp ^= true, cx)),
-                    )
-                    .child(
-                        self.entry(
-                            "Otomatik güncelleme",
-                            "Oyun güncellenince yedek alır ve günceller",
-                        )
-                        .child(toggle(
-                            "update",
-                            s.auto_update,
-                            |s| s.auto_update ^= true,
-                            cx,
-                        )),
-                    )
-                    .child(
-                        self.entry(
-                            "Çökünce yeniden başlat",
-                            "Sunucu beklenmedik kapanırsa tekrar açar",
-                        )
-                        .child(toggle(
-                            "crash",
-                            s.auto_restart,
-                            |s| s.auto_restart ^= true,
-                            cx,
-                        )),
-                    ),
+                line("Oyuncu sınırı", "Aynı anda bağlanabilecek en fazla kişi").child(stepper(
+                    "slots",
+                    s.slots.to_string(),
+                    |s, up| s.slots = step(s.slots, up, 10, 10, 500),
+                    cx,
+                )),
             )
-            .into_any_element()
-    }
-
-    pub fn backups_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let rows = BACKUPS.iter().enumerate().map(|(i, backup)| {
-            self.entry(backup.when, backup.why)
-                .child(small(backup.size, t).w(px(70.)))
-                .child(
-                    outlined(("restore", i), "rotate-cw", "Bu yedeğe dön", false, t).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.say(
-                                format!("{} yedeği geri yüklendi", BACKUPS[i].when),
-                                LineKind::Info,
-                            );
-                            cx.notify();
-                        }),
-                    ),
+            .child(
+                line("Harita boyutu", "Yeni boyut bir sonraki wipe ile gelir").child(stepper(
+                    "world",
+                    format!("{} m", s.world),
+                    |s, up| s.world = step(s.world, up, 250, 1000, 6000),
+                    cx,
+                )),
+            )
+            .child(
+                line("Toplama hızı", "Odun, taş ve metal kaç kat gelsin").child(stepper(
+                    "gather",
+                    format!("{}x", s.gather),
+                    |s, up| s.gather = step(s.gather, up, 1, 1, 10),
+                    cx,
+                )),
+            )
+            .child(
+                line("PvP", "Oyuncular birbirine hasar verebilir").child(toggle(
+                    "pvp",
+                    s.pvp,
+                    |s| s.pvp ^= true,
+                    cx,
+                )),
+            )
+            .child(
+                line(
+                    "Otomatik güncelleme",
+                    "Oyun güncellenince yedek alır ve günceller",
                 )
-        });
-        let now = primary("backup-now", "archive", "Şimdi yedekle", t).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.say("Yedek alındı, 413 MB", LineKind::Info);
-                cx.notify();
-            },
-        ));
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.hero(
-                "Yedekler",
-                "Her 6 saatte bir otomatik, wipe ve güncelleme öncesi ayrıca".into(),
-                vec![now.into_any_element()],
-            ))
-            .child(
-                self.table_head()
-                    .child(div().flex_1().child("Zaman"))
-                    .child(div().w(px(70.)).child("Boyut"))
-                    .child(div().w(px(38.))),
+                .child(toggle(
+                    "update",
+                    s.auto_update,
+                    |s| s.auto_update ^= true,
+                    cx,
+                )),
             )
-            .child(list("backups").children(rows))
-            .into_any_element()
+            .child(
+                line(
+                    "Çökünce yeniden başlat",
+                    "Sunucu beklenmedik kapanırsa tekrar açar",
+                )
+                .child(toggle(
+                    "crash",
+                    s.auto_restart,
+                    |s| s.auto_restart ^= true,
+                    cx,
+                )),
+            );
+        let save = self.act(
+            "save-settings",
+            "Kaydet",
+            |s| s.say("Ayarlar kaydedildi", LineKind::Info),
+            cx,
+        );
+        (
+            "Ayarlar",
+            self.server().name.to_string(),
+            save,
+            body.into_any_element(),
+        )
     }
 }
+
+/// Başlık, açıklama, sağdaki düğme ve gövde.
+type Part = (&'static str, String, Option<AnyElement>, AnyElement);
 
 #[cfg(test)]
 mod tests {

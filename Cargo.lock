@@ -2169,6 +2169,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "harita"
+version = "0.0.1"
+dependencies = [
+ "image",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4545,14 +4552,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 name = "slice-app"
 version = "0.0.1"
 dependencies = [
- "anyhow",
- "futures",
- "glam",
  "gpui",
  "gpui_platform",
  "image",
- "slice-map",
- "smallvec",
 ]
 
 [[package]]

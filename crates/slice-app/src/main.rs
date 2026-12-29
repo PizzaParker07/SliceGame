@@ -2,7 +2,7 @@
 
 mod data;
 mod icons;
-mod map_thread;
+mod map;
 mod map_view;
 mod pages;
 mod shell;
@@ -20,24 +20,23 @@ fn main() {
     gpui_platform::application()
         .with_assets(icons::Icons)
         .run(|cx: &mut App| {
-            let fonts: [&'static [u8]; 5] = [
-                include_bytes!("../assets/fonts/Geist-Regular.ttf"),
-                include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-                include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-                include_bytes!("../assets/fonts/Geist-Bold.ttf"),
+            let fonts: [&'static [u8]; 4] = [
+                include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+                include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+                include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
                 include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
             ];
             cx.text_system()
                 .add_fonts(fonts.map(Cow::Borrowed).to_vec())
                 .expect("gömülü yazı tipleri geçerli");
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            let bounds = Bounds::centered(None, size(px(1440.), px(860.)), cx);
             let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1080.), px(680.))),
+                    window_min_size: Some(size(px(980.), px(620.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("SliceGame".into()),
-                        // Başlık çubuğunu kendimiz çiziyoruz.
+                        // Başlık çubuğu yok; pencere düğmelerini kendimiz çiziyoruz.
                         appears_transparent: true,
                         ..Default::default()
                     }),
