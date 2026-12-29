@@ -36,6 +36,7 @@ async fn run() -> Result<()> {
     println!("slice-service 127.0.0.1:{port} · {}", home.display());
 
     tokio::spawn(service.clone().keep_maps_fresh());
+    tokio::spawn(service.clone().keep_backups());
     let router = api::router(service.clone(), token, service.maps());
     let result = tokio::select! {
         result = async { axum::serve(listener, router).await } => {

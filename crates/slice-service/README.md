@@ -16,6 +16,9 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 <veri klasörü>/
   token, service.json, service.lock
   java/<ana sürüm>/              Adoptium'dan indirilen Java
+  backups/<id>/
+    <yedek>.zip, .json, .png     yedek, bilgisi, resmi
+    plan.json                    otomatik yedek planı
   servers/<id>/
     slice.json                   kayıt
     slice-harita/                çizilmiş karolar, silinebilir
@@ -29,7 +32,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - **Java:** Ana sürüm Mojang'ın sürüm bilgisinden okunur ve birebir aranır: önce `java/`, sonra `JAVA_HOME` ve `PATH`, yoksa indirilir.
 - **EULA:** `eula.txt` yalnızca `AcceptEula` ile yazılır.
 - **Kurulum:** Hata ve iptal `Failed` olur, `Start` baştan dener. Jar en son değiştiği için yarıda kalan güncelleme eski sürümü bozmaz.
-- **Güncelleme:** `Update`, sürümü seçilmemiş sunucuyu en yeni kararlı sürüme, sürümü seçilmiş olanı o sürümün en yeni yapısına geçirir. Dünyanın yedeği alınmaz ve yeni sürüme geçen dünya geri dönmez.
+- **Güncelleme:** `Update`, sürümü seçilmemiş sunucuyu en yeni kararlı sürüme, sürümü seçilmiş olanı o sürümün en yeni yapısına geçirir. Önce yedek alır, alamazsa güncellemez. Zaten günceldeyse yedek de almaz.
 - **Ayar:** `Configure` hemen kaydedilir, `server.properties` dosyasına ve belleğe sonraki açılışta yansır.
 - **Silme:** `Delete` yalnızca kapalı sunucuda ve ad birebir tutunca çalışır. Klasör önce `.siliniyor-...` adına taşınır, sonra silinir. Sembolik bağlar izlenmez; sunucu klasörünün kendisi bağ ise silinmez.
 - **Bellek:** `memory_mb`, Java yığınının sınırıdır (`-Xmx`). Süreç toplamda bundan biraz fazlasını kullanır.
@@ -55,6 +58,19 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 `flush` kullanılmaz, çünkü sunucuyu bütün yazma bitene kadar durdurur. Gerçek sunucuda TPS etkisi ölçülmedi.
 
+## Yedekler
+
+Dosya işleri `src/backup.rs`, iş akışı `src/work.rs`, kaydı durdurma `src/hold.rs` içindedir.
+
+- **Açık sunucu:** `save-off` → `save-all flush` → kopya → `save-on`. Hata, iptal ve kapanışta da `save-on` yazılır, yanıt gelene kadar yinelenir. Kaydı kullanıcı kapattıysa kapalı bırakılır.
+- **Tutarlılık:** Kopya sürerken kayıt açılırsa, `save-all` yazılırsa ya da sunucu kapanırsa yedek geçersiz sayılır ve silinir.
+- **Servis yedek sırasında çökerse** oyunun konsoluna bir daha ulaşılamaz, bu yüzden kayıt uzaktan açılamaz. Yeni servis bunu `Crashed` nedeninde yazar. Yeniden başlatmak Linux'ta dünyayı kaydederek kapatır; Windows'ta süreç zorla kapandığı için son yedekten sonrası kaybolur.
+- **Dosya:** Yarım yedek `.yarim-` adıyla yazılır, bütün içeriği okunup CRC'si denetlenince yerine taşınır. Bölge dosyaları yeniden sıkıştırılmaz. İçinde sembolik bağ olan sunucu yedeklenmez, hata verir.
+- **Yer:** Başlamadan önce dosyaların sıkışmamış boyutu artı 64 MB boş yer aranır. Geri dönüşte yedeğin açılmış hâli ile şimdiki sunucunun toplamı aranır.
+- **Geri dönüş:** Yedek `servers/.donus-<id>` klasörüne açılır, sürümü hazırlanır, şimdiki hâl yedeklenir, sonra iki yeniden adlandırmayla yer değiştirir. Arada kesilirse açılışta eski hâl geri konur. EULA onayı, günlükler ve kütüphaneler şimdiki sunucudan kalır. Yedekteki port başka sunucudaysa şimdiki port korunur.
+- **Plan:** Varsayılan 6 saatte bir, 8 yedek. Koşullar: sunucu en az 10 dakikadır açık, son yedekten (hangisi olursa) beri biri oynamış ve süre dolmuş. Başarısız olursa 30 dakika sonra yeniden denenir. Fazla `Scheduled` yedekler yeni yedek alınınca silinir, plan değişince değil.
+- **Resim:** 384×256 blok, 1536×1024 PNG. Ortası önce ana dünyadaki bir oyuncu, sonra başka dünyadaki, hiçbiri yoksa (0, 0); orası çizilmemişse en yakın karo.
+
 ## Testler
 
 ```bash
@@ -77,7 +93,9 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 - Adı `[A-Za-z0-9_]{1,16}` dışında olan oyuncular (örneğin Geyser'ın `.Ad` biçimi) listeye girmez.
 - Eklentilerin açtığı ek dünyalarda konum `None` kalır. Sohbet biçimini değiştiren eklentilerde sohbet satırı `Info` görünür.
 - Konsol geçmişi bellektedir (son 2000 satır), servis kapanınca silinir.
-- Güncelleme ve silmeden önce yedek alınmaz.
+- Silmeden önce yedek alınmaz; önceki yedekler durur.
+- Yedekler gerçek Paper'da ve Windows'ta denenmedi. `save-off`, `save-all flush` ve `save-on` yanıtları sahte sunucuya göredir.
+- Süren elle yedeği iptal etmenin yolu yok; sözleşmede isteği yok. Sunucuyu durdurmak yedeği de bırakır.
 - Harita önbelleğinin boyut sınırı yoktur; karo başına yaklaşık yarım MB'a kadar çıkabilir. Silmek zararsızdır.
 - Harita, çalışan Paper 26.1.2 sunucusunda servis üzerinden denendi; büyük dünyada denenmedi.
 - macOS'ta Java indirilmez.

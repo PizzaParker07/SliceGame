@@ -2,8 +2,10 @@
 //! arayüze `slice-proto` diliyle anlatır. Ayrıntılar: docs/mimari.md
 
 pub mod api;
+pub mod backup;
 pub mod console;
 pub mod files;
+mod hold;
 pub mod install;
 pub mod java;
 mod map;
@@ -11,6 +13,7 @@ mod process;
 mod service;
 pub mod snbt;
 pub mod track;
+mod work;
 
 pub use api::{TileRequest, TileSource};
 pub use map::Maps;

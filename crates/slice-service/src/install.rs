@@ -153,6 +153,22 @@ impl Web {
         Err("Paper'ın kararlı bir sürümü bulunamadı.".into())
     }
 
+    /// Belirli bir yapı; yedeğe dönerken.
+    pub async fn paper_build(&self, version: &str, build: u32) -> Result<PaperBuild> {
+        // Sürüm yedek dosyasından gelir, adrese süzülmeden girmez.
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-';
+        if version.is_empty() || version.contains("..") || !version.bytes().all(plain) {
+            return Err("Sürüm adı geçersiz.".into());
+        }
+        let root = format!("{}/projects/paper", self.sources.paper);
+        let found: Build = self
+            .json(&format!("{root}/versions/{version}/builds/{build}"))
+            .await?;
+        newest(version.into(), vec![found])
+            .filter(|found| found.build == build)
+            .ok_or_else(|| format!("Paper {version} yapı {build} indirilemiyor."))
+    }
+
     /// Mojang'ın bu sürüm için bildirdiği Java ana sürümü.
     pub async fn java_for(&self, version: &str) -> Result<u32> {
         let manifest: Manifest = self

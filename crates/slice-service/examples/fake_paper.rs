@@ -1,7 +1,12 @@
 //! Testler için sahte `java`: Paper'ın konsol biçimini taklit eder. Gerçek
 //! Minecraft içermez. Davranışı çalışma klasöründeki `sahte.txt` belirler.
 
-use std::{fs, io::BufRead, process::exit, time::Duration};
+use std::{
+    fs,
+    io::{BufRead, Write},
+    process::exit,
+    time::Duration,
+};
 
 const UUID: &str = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
 
@@ -37,8 +42,12 @@ fn main() {
     }
     info("Preparing level \"world\"");
     info("Done (1.234s)! For help, type \"help\"");
+    let mut saving = true;
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
+        let mut log = fs::OpenOptions::new();
+        let mut log = log.create(true).append(true).open("komutlar.txt").unwrap();
+        writeln!(log, "{line}").unwrap();
         match line.as_str() {
             "stop" if mode == "takil" => {}
             "stop" => {
@@ -68,7 +77,17 @@ fn main() {
                 println!("\tat net.minecraft.Server.run(Server.java:1)");
                 exit(1);
             }
-            "save-all" => {
+            "save-off" if !saving => reply("Saving is already turned off"),
+            "save-on" if saving => reply("Saving is already turned on"),
+            "save-off" => {
+                saving = false;
+                reply("Automatic saving is now disabled");
+            }
+            "save-on" => {
+                saving = true;
+                reply("Automatic saving is now enabled");
+            }
+            "save-all" | "save-all flush" => {
                 reply("Saving the game (this may take a moment!)");
                 reply("Saved the game");
             }
