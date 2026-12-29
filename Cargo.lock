@@ -5400,6 +5400,7 @@ dependencies = [
  "jiff",
  "rodio",
  "serde_json",
+ "slice-3d",
  "slice-proto",
  "tungstenite",
 ]

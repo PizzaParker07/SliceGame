@@ -9,7 +9,7 @@ use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Cause, Change, Event, Explore, Game, GameMode, GameSettings, GameVersion, Harm, Item,
     Line, LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId,
-    Software, State, Stats, Tile, ToClient, World,
+    Software, State, Stats, Textures, Tile, ToClient, World,
 };
 
 use crate::{
@@ -22,6 +22,7 @@ use crate::{
     map::{Room, Spot, View, Walker},
     plugins::Plugins,
     shell::{Field, LineKind, Page, Shell},
+    solid::Deep,
     sound::{self, Sound},
     tiles::Tiles,
 };
@@ -50,13 +51,14 @@ enum Wait {
     Allowed,
     Versions(Software),
     Game,
+    Textures,
     Find(String, u32),
     Offer,
     Other,
 }
 
 pub struct Live {
-    link: Link,
+    pub link: Link,
     pub status: Status,
     /// Sunucu listesi en az bir kez geldi.
     pub known: bool,
@@ -92,6 +94,10 @@ pub struct Live {
     /// Sürüklenen sürgü ve yeri.
     pub game_drag: Option<(usize, f32)>,
     pub explore: Option<Explore>,
+    pub deep: Option<Deep>,
+    pub textures: Option<Textures>,
+    /// Kullanıcı düz renklerle kalmak istedi.
+    pub no_textures: bool,
     /// Dünyası ilk kez açılan sunucu: bu ana kadar ilk çevrenin üretilmesi beklenir.
     pub newborn: Option<Instant>,
     /// Geçilmek istenen sürüm.
@@ -167,6 +173,9 @@ impl Live {
             game_restart: false,
             game_drag: None,
             explore: None,
+            deep: None,
+            textures: None,
+            no_textures: false,
             newborn: None,
             upgrade: None,
             waits: HashMap::new(),
@@ -379,12 +388,25 @@ impl Shell {
                 live.waits.clear();
                 live.creating = false;
                 live.tiles.forget_asks();
+                if let Some(deep) = &mut live.deep {
+                    deep.forget_asks();
+                }
                 live.ask(Ask::Servers, Wait::Other);
             }
             News::Offline(why) => live.status = Status::Trouble(why.into()),
             News::Tile(ask, got) => {
                 if Some(&ask.server) == live.current.as_ref() {
                     live.tiles.arrive(dim_of(ask.world), ask.tile, got);
+                }
+            }
+            News::Solid(server, world, at, got) => {
+                if let Some(deep) = &mut live.deep {
+                    deep.arrive(&server, world, at, got, self.turn);
+                }
+            }
+            News::Atlas(server, atlas) => {
+                if let (Some(deep), Some(atlas)) = (&mut live.deep, atlas) {
+                    deep.atlas(&server, atlas);
                 }
             }
             News::Item(name, picture) => {
@@ -414,7 +436,6 @@ impl Shell {
                 self.answered(wait, reply);
             }
             News::Message(ToClient::Failed { id, message }) => {
-                sound::play(Sound::Fail);
                 let wait = live.waits.remove(&id);
                 live.creating &= !matches!(wait, Some(Wait::Create));
                 if matches!(wait, Some(Wait::Find(..))) {
@@ -437,6 +458,7 @@ impl Shell {
                     wait,
                     Some(Wait::Create | Wait::Find(..) | Wait::Offer | Wait::Other)
                 ) {
+                    sound::play(Sound::Fail);
                     self.tell(message);
                 }
             }
@@ -486,6 +508,7 @@ impl Shell {
                 live.game = Some(settings);
                 live.game_restart = restart;
             }
+            (Reply::Textures { textures }, Some(Wait::Textures)) => live.textures = Some(textures),
             (Reply::Allowed { names }, Some(Wait::Allowed)) => live.allowed = names,
             (Reply::Harms { recorder, harms }, Some(Wait::Harms)) => {
                 self.take_harms(recorder, harms)
@@ -556,6 +579,13 @@ impl Shell {
                     live.newborn = None;
                 }
             }
+            Event::Textures { server, textures } if mine(&server) => {
+                let ready = textures == Textures::Ready;
+                live.textures = Some(textures);
+                if ready && live.deep.is_some() {
+                    live.link.atlas(server);
+                }
+            }
             Event::Allowed { server, names } if mine(&server) => live.allowed = names,
             Event::Knock { server, name } if mine(&server) => {
                 if !live.knocks.contains(&name) {
@@ -619,6 +649,9 @@ impl Shell {
                 tiles,
             } if mine(&server) => {
                 let dim = dim_of(world);
+                if let Some(deep) = &mut live.deep {
+                    deep.stale(world, &tiles);
+                }
                 tiles
                     .into_iter()
                     .for_each(|tile| live.tiles.stale(dim, tile));
@@ -674,6 +707,10 @@ impl Shell {
             live.game_drag = None;
             live.upgrade = None;
             live.explore = None;
+            live.textures = None;
+            if let Some(deep) = live.deep.take() {
+                live.tiles.discard(deep.picture);
+            }
             live.newborn = None;
             live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
@@ -730,7 +767,13 @@ impl Shell {
                 },
                 Wait::Harms,
             );
-            live.ask(Ask::GameSettings { server }, Wait::Game);
+            live.ask(
+                Ask::GameSettings {
+                    server: server.clone(),
+                },
+                Wait::Game,
+            );
+            live.ask(Ask::Textures { server }, Wait::Textures);
         }
         (0..3).for_each(|dim| live.ask_map(dim));
     }

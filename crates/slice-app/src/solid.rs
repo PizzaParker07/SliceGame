@@ -1,0 +1,527 @@
+//! Haritanın 3B hâli: aynı yere yumuşakça inilir, uçulur, oyuncular üstünde görünür.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::{
+    AnyElement, Context, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ScrollEvent, SharedString, Window, div, prelude::*, px,
+};
+use slice_3d::{Quality, Size, Steer, Viewer, World as Sky};
+use slice_proto::{Ask, ServerId, Textures, Tile, World, solid::Piece};
+
+use crate::{
+    art::Picture,
+    icons::icon,
+    link::Link,
+    live::{Status, WORLDS},
+    map::Spot,
+    motion::rise,
+    shell::Shell,
+    sound::{self, Sound, Taps},
+    ui::{LIME, bar, bold, c, pill, soft, tip, white},
+};
+
+/// Aynı anda servisten istenen en çok parça.
+const ROAD: usize = 6;
+/// Gün saatleri: öğle, gün batımı, gece.
+const HOURS: [(f32, &str, &str); 3] = [
+    (0.42, "sun", "Gündüz"),
+    (0.755, "sun-horizon", "Gün batımı"),
+    (0.02, "moon", "Gece"),
+];
+
+/// Açık 3B görünüm.
+pub struct Deep {
+    viewer: Viewer,
+    pub picture: Option<Picture>,
+    server: ServerId,
+    world: World,
+    /// Yolda olan parçalar.
+    road: HashSet<(i32, i32)>,
+    /// Alınamayanlar ve yeniden denenecekleri tur.
+    failed: HashMap<(i32, i32), u32>,
+    /// Değişen ama ekranda duran parçalar.
+    stale: Vec<(i32, i32)>,
+    hour: usize,
+    /// Haritaya dönülüyor; geçiş bitince kapanır.
+    leaving: bool,
+    lifting: bool,
+    held: HashSet<String>,
+    drag: Option<(gpui::Point<gpui::Pixels>, bool)>,
+    size: Size,
+}
+
+fn sky(world: World) -> Sky {
+    match world {
+        World::Overworld => Sky::Overworld,
+        World::Nether => Sky::Nether,
+        World::End => Sky::End,
+    }
+}
+
+/// Basılı tuşlardan yön. Yön tuşları da çalışır.
+fn steer(held: &HashSet<String>) -> Steer {
+    let on = |keys: &[&str]| f32::from(u8::from(keys.iter().any(|k| held.contains(*k))));
+    Steer {
+        forward: on(&["w", "up"]) - on(&["s", "down"]),
+        right: on(&["d", "right"]) - on(&["a", "left"]),
+        up: on(&["space", "e"]) - on(&["q", "c"]),
+        fast: held.contains("shift"),
+    }
+}
+
+/// 2B karonun kapladığı 3B parçalar.
+fn pieces(tile: Tile) -> impl Iterator<Item = (i32, i32)> {
+    let side = 128 / slice_proto::solid::SIDE;
+    let (x, z) = (tile.x * side, tile.z * side);
+    (0..side * side).map(move |i| (x + i % side, z + i / side))
+}
+
+impl Deep {
+    /// Karolar değişince üstlerindeki parçalar yeniden istenir.
+    pub fn stale(&mut self, world: World, tiles: &[Tile]) {
+        if world == self.world {
+            let near = tiles.iter().filter(|t| t.zoom == 0);
+            self.stale.extend(near.flat_map(|t| pieces(*t)));
+        }
+    }
+
+    pub fn arrive(
+        &mut self,
+        server: &ServerId,
+        world: World,
+        at: (i32, i32),
+        got: Result<Option<Piece>, ()>,
+        turn: u32,
+    ) {
+        if (server, world) != (&self.server, self.world) {
+            return;
+        }
+        self.road.remove(&at);
+        match got {
+            // Dünyada olmayan yer boş sayılır; üretilince karo haberiyle yeniden istenir.
+            Ok(piece) => self.viewer.put(at.0, at.1, piece.unwrap_or_default()),
+            Err(()) => {
+                self.failed.insert(at, turn + 60);
+            }
+        }
+    }
+
+    pub fn atlas(&mut self, server: &ServerId, atlas: image::RgbaImage) {
+        if *server == self.server {
+            // Eski parçalar eski atlasa göre örülmüştü.
+            self.viewer.clear();
+            self.road.clear();
+            self.viewer.set_atlas(atlas);
+        }
+    }
+
+    pub fn forget_asks(&mut self) {
+        self.road.clear();
+    }
+
+    fn ask(&mut self, link: &Link, turn: u32) {
+        self.failed.retain(|_, until| *until > turn);
+        let mut next: Vec<_> = std::mem::take(&mut self.stale);
+        next.sort_unstable();
+        next.dedup();
+        let wanted = self.viewer.wanted();
+        next.extend(wanted);
+        for at in next {
+            if self.road.contains(&at) || self.failed.contains_key(&at) {
+                continue;
+            }
+            if self.road.len() >= ROAD {
+                break;
+            }
+            self.road.insert(at);
+            link.solid(self.server.clone(), self.world, at);
+        }
+    }
+}
+
+impl Shell {
+    pub fn deep(&self) -> Option<&Deep> {
+        self.live.as_ref()?.deep.as_ref()
+    }
+
+    /// Haritanın baktığı yere iner.
+    pub fn dive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (view, area, dim) = (self.view(), self.area, self.dim);
+        // Zemini bilmiyoruz; oradaki bir oyuncunun yüksekliği iyi bir tahmindir.
+        let near = self
+            .here()
+            .into_iter()
+            .map(|i| self.people[i].height)
+            .next();
+        let ground = near.unwrap_or([70.0, 60.0, 62.0][dim]);
+        let Some(live) = &mut self.live else { return };
+        let Some(server) = live.current.clone() else {
+            return;
+        };
+        let size = Size {
+            width: area.0,
+            height: area.1,
+            scale: window.scale_factor(),
+        };
+        let viewer = Viewer::start(size);
+        viewer.set_quality(Quality::High);
+        viewer.set_world(sky(WORLDS[dim]));
+        viewer.set_hour(HOURS[0].0);
+        let center = [
+            f64::from(view.center.0),
+            f64::from(ground),
+            f64::from(view.center.1),
+        ];
+        viewer.land(center, f64::from(1.0 / view.scale));
+        live.link.atlas(server.clone());
+        live.deep = Some(Deep {
+            viewer,
+            picture: None,
+            server,
+            world: WORLDS[dim],
+            road: HashSet::new(),
+            failed: HashMap::new(),
+            stale: Vec::new(),
+            hour: 0,
+            leaving: false,
+            lifting: false,
+            held: HashSet::new(),
+            drag: None,
+            size,
+        });
+        self.explorer = false;
+        window.focus(&self.wings, cx);
+        sound::play(Sound::Open);
+    }
+
+    /// Haritaya döner: kamera yükselir, sonra 2B görünür.
+    pub fn surface(&mut self) {
+        let area = self.area;
+        let dim = self.dim;
+        let Some(deep) = self.live.as_mut().and_then(|l| l.deep.as_mut()) else {
+            return;
+        };
+        if deep.leaving {
+            return;
+        }
+        deep.leaving = true;
+        let hit = deep.viewer.pick([area.0 * 0.5, area.1 * 0.5]);
+        let scale = 3.2;
+        if let Some(hit) = hit {
+            let [x, y, z] = hit.block.map(f64::from);
+            self.views[dim].center = (x as f32, z as f32);
+            self.views[dim].scale = scale;
+            deep.viewer.lift([x, y, z], f64::from(1.0 / scale));
+            deep.lifting = true;
+        }
+        sound::play(Sound::Open);
+    }
+
+    pub fn close_deep(&mut self) {
+        if let Some(live) = &mut self.live
+            && let Some(deep) = live.deep.take()
+        {
+            live.tiles.discard(deep.picture);
+        }
+    }
+
+    /// Her karede: yeni resmi alır, eksik parçaları ister. Çizim sürecekse `true`.
+    pub fn deep_step(&mut self, window: &Window) -> bool {
+        let (area, turn) = (self.area, self.turn);
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        let online = live.status == Status::Online;
+        let current = live.current.clone();
+        let Some(deep) = &mut live.deep else {
+            return false;
+        };
+        let size = Size {
+            width: area.0,
+            height: area.1,
+            scale: window.scale_factor(),
+        };
+        if size != deep.size {
+            deep.size = size;
+            deep.viewer.resize(size);
+        }
+        let mut done = deep.leaving && !deep.lifting || current.as_ref() != Some(&deep.server);
+        if let Some(why) = deep.viewer.trouble() {
+            done = true;
+            self.notice = Some((
+                format!("3B görünüm açılamadı: {why}").into(),
+                self.clock + 9,
+            ));
+        }
+        if let Some(frame) = deep.viewer.frame() {
+            done |= deep.leaving && !frame.gliding;
+            let new = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(frame.image)]));
+            let old = deep.picture.replace(new);
+            live.tiles.discard(old);
+        }
+        if done {
+            self.close_deep();
+            return true;
+        }
+        if online && let Some(deep) = &mut live.deep {
+            deep.ask(&live.link, turn);
+        }
+        true
+    }
+
+    /// Dünya noktasının ekrandaki yeri; 3B kapalıyken haritadaki yeri.
+    pub fn spot_of(&self, at: Spot, height: f32) -> Option<Spot> {
+        let Some(deep) = self.deep().filter(|d| d.picture.is_some()) else {
+            return Some(self.view().place(at, self.area));
+        };
+        let point = [f64::from(at.0), f64::from(height) + 2.3, f64::from(at.1)];
+        let spot = deep.viewer.project(point)?;
+        Some((spot.at[0], spot.at[1]))
+    }
+
+    /// Fareyi ve tuşları dinleyen katman; resmin kendisi arka planda çizilir.
+    pub fn deep_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let grab = |right: bool| {
+            move |this: &mut Self,
+                  e: &MouseDownEvent,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                window.focus(&this.wings, cx);
+                if let Some(deep) = this.live.as_mut().and_then(|l| l.deep.as_mut()) {
+                    deep.drag = Some((e.position, right));
+                }
+            }
+        };
+        let keys = |this: &mut Self, key: &str, down: bool| {
+            if let Some(deep) = this.live.as_mut().and_then(|l| l.deep.as_mut()) {
+                let changed = if down {
+                    deep.held.insert(key.to_owned())
+                } else {
+                    deep.held.remove(key)
+                };
+                if changed {
+                    deep.viewer.steer(steer(&deep.held));
+                }
+            }
+        };
+        div()
+            .id("deep")
+            .track_focus(&self.wings)
+            .absolute()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(grab(false)))
+            .on_mouse_down(MouseButton::Right, cx.listener(grab(true)))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
+                let Some(deep) = this.live.as_mut().and_then(|l| l.deep.as_mut()) else {
+                    return;
+                };
+                let Some((last, right)) = &mut deep.drag else {
+                    return;
+                };
+                if e.pressed_button.is_none() {
+                    deep.drag = None;
+                    return;
+                }
+                let moved = e.position - *last;
+                *last = e.position;
+                let (dx, dy) = (f32::from(moved.x), f32::from(moved.y));
+                // Sol tuş yeri sürükler, sağ tuş bakışı döndürür.
+                if *right {
+                    deep.viewer.look(dx, dy);
+                } else {
+                    deep.viewer.pan(dx, dy);
+                }
+            }))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, _| {
+                if let Some(deep) = this.deep() {
+                    let amount = f32::from(e.delta.pixel_delta(px(40.)).y) * 0.004;
+                    let at = [f32::from(e.position.x), f32::from(e.position.y)];
+                    deep.viewer.zoom(amount, Some(at));
+                }
+            }))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    this.surface();
+                    cx.notify();
+                    return;
+                }
+                keys(this, &e.keystroke.key, true);
+                keys(this, "shift", e.keystroke.modifiers.shift);
+            }))
+            .on_key_up(cx.listener(move |this, e: &KeyUpEvent, _, _| {
+                keys(this, &e.keystroke.key, false);
+                keys(this, "shift", e.keystroke.modifiers.shift);
+            }))
+            .children(self.markers(cx))
+            .children(self.party(cx))
+            .children(self.numbers())
+            .child(self.deep_tools(cx))
+            .children(self.texture_card(cx))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(150.))
+                    .flex()
+                    .justify_center()
+                    .child(rise(
+                        self.glass(18.).relative().px(px(18.)).py(px(9.)).child(
+                            bold(14., "Sürükle: gez   Sağ tuş: bak   Tekerlek: yaklaş   WASD: uç   Esc: harita")
+                                .relative(),
+                        ),
+                        "deep-help",
+                        3,
+                    ))
+                    .when(self.turn > self.told + 240, |d| d.opacity(0.0)),
+            )
+            .into_any_element()
+    }
+
+    fn deep_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let hour = self.deep().map_or(0, |d| d.hour);
+        let press = |id: &'static str, glyph: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(42.))
+                .rounded_full()
+                .cursor_pointer()
+                .taps()
+                .hover(|s| s.bg(white(0.16)))
+                .tooltip(tip(label))
+                .child(icon(glyph, 21., gpui::white()))
+        };
+        self.glass(26.)
+            .absolute()
+            .right(px(28.))
+            .bottom(px(28.))
+            .p(px(5.))
+            .child(
+                press("deep-off", "map-trifold", "Haritaya dön").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.surface();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                press("deep-hour", HOURS[hour].1, HOURS[hour].2).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(deep) = this.live.as_mut().and_then(|l| l.deep.as_mut()) {
+                            deep.hour = (deep.hour + 1) % HOURS.len();
+                            deep.viewer.set_hour(HOURS[deep.hour].0);
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                press("deep-turn", "arrow-clockwise", "Çevresinde dön").on_click(cx.listener(
+                    |this, _, _, _| {
+                        if let Some(deep) = this.deep() {
+                            deep.viewer.orbit();
+                        }
+                    },
+                )),
+            )
+    }
+
+    /// Özgün dokular: kime ait olduğu, nereden ineceği ve inişi.
+    pub fn texture_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let live = self.live.as_ref()?;
+        let state = live.textures.as_ref()?;
+        if live.no_textures && !matches!(state, Textures::Loading { .. }) {
+            return None;
+        }
+        let card = self
+            .glass(26.)
+            .relative()
+            .w(px(330.))
+            .p(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(12.));
+        let words = |text: &str| soft(14., text.to_owned()).relative();
+        let load = |label: &'static str, cx: &mut Context<Self>| {
+            pill("textures", label, c(LIME), c(0x10200A))
+                .flex_1()
+                .h(px(44.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.order(|server| Ask::GetTextures { server });
+                    cx.notify();
+                }))
+        };
+        let later = pill("no-textures", "Böyle kalsın", white(0.14), gpui::white())
+            .h(px(44.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(live) = &mut this.live {
+                    live.no_textures = true;
+                }
+                cx.notify();
+            }));
+        let (key, card) = match state {
+            Textures::Ready => return None,
+            Textures::Missing => (
+                "textures-ask",
+                card.child(bold(19., "Özgün Minecraft dokuları").relative())
+                    .child(words(
+                        "Dokular Mojang'a aittir ve bilgisayarına Mojang'ın kendi adresinden iner (yaklaşık 40 MB). SliceGame'in Mojang ya da Microsoft ile bağlantısı yoktur.",
+                    ))
+                    .child(div().relative().flex().gap(px(8.)).child(load("İndir", cx)).child(later)),
+            ),
+            Textures::Loading { done } => (
+                "textures-load",
+                card.child(bold(17., "Dokular iniyor").relative())
+                    .child(bar("textures-bar", *done, 9., c(LIME)).relative()),
+            ),
+            Textures::Failed { reason } => (
+                "textures-fail",
+                card.child(bold(17., "Dokular indirilemedi").relative())
+                    .child(words(reason))
+                    .child(div().relative().flex().gap(px(8.)).child(load("Yeniden dene", cx)).child(later)),
+            ),
+        };
+        Some(
+            div()
+                .absolute()
+                .left(px(28.))
+                .bottom(px(130.))
+                .child(rise(card, SharedString::from(key), 0))
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_become_a_direction() {
+        let held = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<HashSet<_>>();
+        let flying = steer(&held(&["w", "d", "shift"]));
+        assert_eq!(
+            (flying.forward, flying.right, flying.fast),
+            (1.0, 1.0, true)
+        );
+        assert_eq!(steer(&held(&["w", "s"])).forward, 0.0);
+        assert_eq!(steer(&held(&["left", "space"])).right, -1.0);
+    }
+
+    #[test]
+    fn a_tile_covers_sixteen_pieces() {
+        let tile = Tile {
+            zoom: 0,
+            x: -1,
+            z: 2,
+        };
+        let all: HashSet<_> = pieces(tile).collect();
+        assert_eq!(all.len(), 16);
+        assert!(all.contains(&(-4, 8)) && all.contains(&(-1, 11)));
+    }
+}

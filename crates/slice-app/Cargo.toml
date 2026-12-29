@@ -12,6 +12,7 @@ path = "src/main.rs"
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 slice-proto.workspace = true
+slice-3d = { path = "../slice-3d" }
 serde_json.workspace = true
 # Yerel saat; ikisi de gpui ile zaten geliyor ya da saf Rust.
 jiff = "0.2"

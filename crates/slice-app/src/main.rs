@@ -17,6 +17,7 @@ mod pages;
 mod plugins;
 mod setup;
 mod shell;
+mod solid;
 mod sound;
 mod tiles;
 mod ui;

@@ -14,7 +14,7 @@ use crate::{
     motion::rise,
     shell::{Grab, LineKind, Page, Shell, sample_views},
     sound::Taps,
-    ui::{RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, tip, white},
+    ui::{LIME, RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, tip, white},
 };
 
 impl Shell {
@@ -102,14 +102,16 @@ impl Shell {
         .size_full()
     }
 
-    fn markers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (view, area) = (self.view(), self.area);
+    pub fn markers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let area = self.area;
         let mut here = self.here();
         // Seçili olan üstte dursun.
         here.sort_by_key(|i| self.selected == Some(*i));
         let mut out = Vec::new();
         for i in here {
-            let (x, y) = view.place(self.walkers[i].at, area);
+            let Some((x, y)) = self.spot_of(self.walkers[i].at, self.people[i].height) else {
+                continue;
+            };
             if x < -80.0 || y < -80.0 || x > area.0 + 80.0 || y > area.1 + 80.0 {
                 continue;
             }
@@ -181,7 +183,7 @@ impl Shell {
     }
 
     /// Üstteki oyuncu şeridi.
-    fn party(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub fn party(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let here = self.here();
         if here.is_empty() {
             return None;
@@ -302,7 +304,7 @@ impl Shell {
             )
     }
 
-    fn numbers(&self) -> Option<impl IntoElement> {
+    pub fn numbers(&self) -> Option<impl IntoElement> {
         let item = |value: String, label: &'static str| {
             div()
                 .relative()
@@ -383,6 +385,29 @@ impl Shell {
             .right(px(28.))
             .bottom(px(28.))
             .p(px(5.))
+            .when(self.live.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("dive")
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(42.))
+                        .rounded_full()
+                        .bg(c(LIME))
+                        .cursor_pointer()
+                        .taps()
+                        .hover(|s| s.opacity(0.86))
+                        .tooltip(tip("3B görünüme in"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.told = this.turn;
+                            this.dive(window, cx);
+                            cx.notify();
+                        }))
+                        .child(icon("cube", 22., ink())),
+                )
+            })
             .when(self.running(), |d| {
                 d.child(press(
                     "arrows-out",
