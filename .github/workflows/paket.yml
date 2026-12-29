@@ -158,7 +158,8 @@ jobs:
       # Ekran kartı yoksa testler atlanır; bu adım atlamaz, resim çıkarır ya da düşer.
       - name: 3B görünümü çiz
         if: ${{ !cancelled() }}
-        run: cargo run --locked -p slice-3d --example snapshot -- goruntu-3b gunduz gece
+        shell: bash
+        run: mkdir -p goruntu-3b && cargo run --locked -p slice-3d --example snapshot -- goruntu-3b gunduz gece
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
