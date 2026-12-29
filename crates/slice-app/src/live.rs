@@ -364,6 +364,11 @@ impl Shell {
                 if matches!(wait, Some(Wait::Find(..))) {
                     live.plugins.looking = false;
                 }
+                if matches!(wait, Some(Wait::Harms)) {
+                    let reason = message.clone();
+                    self.take_harms(Recorder::Broken { reason }, Vec::new());
+                    return;
+                }
                 if matches!(wait, Some(Wait::Offer)) {
                     live.plugins.wanted = None;
                 }

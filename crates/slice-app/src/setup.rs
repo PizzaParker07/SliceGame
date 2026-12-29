@@ -595,20 +595,22 @@ impl Shell {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(18.))
                             .child(left)
-                            .child(guests),
+                            .child(erase),
                     )
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(18.))
                             .child(power)
-                            .child(erase),
+                            .child(guests),
                     ),
             )
             .into_any_element()
