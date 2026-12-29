@@ -160,7 +160,20 @@ impl Map {
     /// Önbellekte günceli varsa diskten okunur, yoksa çizilir. Üst zoom'da eksik alt karoların
     /// hepsi çizilir; büyük dünyada ilk istek uzun sürebilir.
     pub fn tile(&self, world: World, zoom: u8, x: i32, z: i32) -> Option<Vec<u8>> {
-        self.dimension(world).tile(zoom, (x, z))
+        self.dimension(world).tile(&self.atlas(), zoom, (x, z))
+    }
+
+    /// Zoom 0'dan yakın karo: 32×32 blok, blok başına 16 piksel özgün doku (512×512 PNG). `x` ve
+    /// `z` blok konumunun 32'ye bölümüdür; bir zoom 0 karosunda 4×4 tanesi vardır.
+    ///
+    /// Özgün dokular yüklü değilse `None`: zoom 0'ı büyütmek aynı görüntüyü verir. Diske saklanmaz.
+    pub fn close(&self, world: World, x: i32, z: i32) -> Option<Vec<u8>> {
+        // Dünya sınırı ±30 milyon blok.
+        let inside = |v: i32| (-1_000_000..=1_000_000).contains(&v);
+        if !inside(x) || !inside(z) {
+            return None;
+        }
+        self.dimension(world).close(&self.atlas(), (x, z))
     }
 
     /// Dünya dosyalarına yeniden bakar; son bakıştan beri değişen, eklenen ve silinen karoları
@@ -206,7 +219,8 @@ impl Map {
         scale: u32,
         frames: &[Vec<BlockChange>],
     ) -> Option<Vec<Vec<u8>>> {
-        self.dimension(world).scenes(area, scale, frames)
+        self.dimension(world)
+            .scenes(&self.atlas(), area, scale, frames)
     }
 
     /// 3B parçaların dokusu. Parçalardaki doku yerleri bu atlasa göredir.
@@ -215,7 +229,8 @@ impl Map {
         atlas.clone()
     }
 
-    /// Dokular indirilince. Önceki parçalar yeni atlasla kullanılamaz.
+    /// Dokular indirilince. Önceki 3B parçalar yeni atlasla kullanılamaz; 2B karolar da artık bu
+    /// dokularla çizilir, `refresh` bunu ayrıca bildirmez.
     pub fn set_atlas(&self, atlas: Arc<Atlas>) {
         *self.atlas.write().unwrap_or_else(PoisonError::into_inner) = atlas;
     }

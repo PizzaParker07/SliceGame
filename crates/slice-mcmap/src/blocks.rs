@@ -124,6 +124,8 @@ const fn tinted(style: Style, tint: Tint) -> Style {
     Style { tint, ..style }
 }
 
+pub const LAVA: [u8; 3] = hex(0xd9601a);
+
 pub const AIR: Style = Style {
     layer: Layer::Air,
     ..solid(0, Texture::Smooth)
