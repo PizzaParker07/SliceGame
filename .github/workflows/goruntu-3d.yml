@@ -37,7 +37,7 @@ jobs:
           SIZE: 960x600
         run: |
           mkdir -p goruntu
-          cargo run --locked -q -p slice-3d --example snapshot -- goruntu gunduz gece su yansima nether-kesit end
+          cargo run --locked -q -p slice-3d --example snapshot -- goruntu gunduz gece su yansima ufuk uzak nether-kesit end
       - name: Testler
         if: ${{ !cancelled() }}
         run: cargo test --locked -p slice-3d

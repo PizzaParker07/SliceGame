@@ -19,7 +19,7 @@ use crate::{
     atlas,
     camera::{FOV, View},
     detail::Detail,
-    scene::{Packed, Place, Prepared},
+    scene::{Distant, FAR_SIDE, Packed, Place, Prepared},
     shadow::{self, Cascade},
     sky::Sky,
 };
@@ -31,6 +31,8 @@ const GLOWS: u32 = 6;
 const SIDE: f64 = slice_proto::solid::SIDE as f64;
 /// Karanlık (mağara) yüzler bu uzaklıktan sonra çizilmez.
 const DARK_REACH: f64 = 160.0;
+/// Yakın parçaların kenarında kaba zemin bu kadar alçalır, blok.
+const EDGE_DROP: f32 = 3.0;
 /// Yeni parçanın sisten çıkma süresi, saniye.
 const APPEAR: f32 = 0.8;
 
@@ -62,6 +64,8 @@ pub struct Shot<'a> {
     pub sky: &'a Sky,
     pub time: f32,
     pub focus: DVec3,
+    /// Görüntünün sise eridiği uzaklık, blok.
+    pub reach: f64,
     pub ceiling: Option<f64>,
     /// Işıksız yer de görünüyor mu (Nether ve End).
     pub glowing: bool,
@@ -74,6 +78,45 @@ struct Mesh {
     /// Yakındaki saydam yüzlerin uzaktan yakına sırası ve sıralandığı göz.
     order: Option<(wgpu::Buffer, DVec3)>,
     age: f32,
+}
+
+struct FarMesh {
+    ready: Distant,
+    vertices: Option<wgpu::Buffer>,
+    age: f32,
+}
+
+impl FarMesh {
+    fn bounds(&self, place: Place) -> (DVec3, DVec3) {
+        let side = f64::from(FAR_SIDE);
+        let corner = far_corner(place);
+        (
+            corner + DVec3::Y * f64::from(self.ready.low),
+            corner + DVec3::new(side, f64::from(self.ready.high), side),
+        )
+    }
+}
+
+fn far_corner(place: Place) -> DVec3 {
+    DVec3::new(f64::from(place.0), 0.0, f64::from(place.1)) * f64::from(FAR_SIDE)
+}
+
+/// Uzak parçanın bir çizimi: yan yana, aynı görünen kareler birlikte.
+struct FarDraw {
+    place: Place,
+    quads: [std::ops::Range<u32>; 2],
+    slot: u32,
+    shown: bool,
+}
+
+/// Kutu görüş alanında mı. Modeller parçadan biraz taşabilir.
+fn in_sight(planes: &[Vec4], eye: DVec3, (low, high): (DVec3, DVec3)) -> bool {
+    let middle = ((low + high) * 0.5 - eye).as_vec3();
+    let half = ((high - low) * 0.5).as_vec3() + Vec3::splat(1.0);
+    planes.iter().all(|plane| {
+        let n = plane.truncate();
+        n.dot(middle) + n.abs().dot(half) >= 0.0
+    })
 }
 
 fn corner_of(place: Place) -> DVec3 {
@@ -164,6 +207,7 @@ pub struct Renderer {
     index_quads: u32,
     pieces: wgpu::Buffer,
     meshes: HashMap<Place, Mesh>,
+    far: HashMap<Place, FarMesh>,
     /// Boşa çıkan okuma ara bellekleri, yeniden kullanılmak üzere.
     spare: Vec<wgpu::Buffer>,
     /// Gölgesi değişen yerler: gelen, giden ve belirmekte olan parçaların kutuları.
@@ -944,6 +988,7 @@ impl Renderer {
             adapter: info,
             targets: None,
             meshes: HashMap::new(),
+            far: HashMap::new(),
             spare: Vec::new(),
             stale: Vec::new(),
             drawn: 0,
@@ -976,8 +1021,7 @@ impl Renderer {
         self.shadows.cascades.clear();
     }
 
-    pub fn put(&mut self, place: Place, mut ready: Prepared) {
-        let quads = ready.solid_quads.max(ready.clear.len() as u32);
+    fn fit_indices(&mut self, quads: u32) {
         if quads > self.index_quads {
             self.index_quads = quads.next_power_of_two();
             self.indices = filled(
@@ -987,15 +1031,121 @@ impl Renderer {
                 wgpu::BufferUsages::INDEX,
             );
         }
-        let vertices = (!ready.vertices.is_empty()).then(|| {
-            filled(
-                &self.device,
-                "parça",
-                cast_slice(&ready.vertices),
-                wgpu::BufferUsages::VERTEX,
-            )
-        });
-        ready.vertices = Vec::new();
+    }
+
+    fn upload(&self, vertices: Vec<Packed>) -> Option<wgpu::Buffer> {
+        let usage = wgpu::BufferUsages::VERTEX;
+        (!vertices.is_empty()).then(|| filled(&self.device, "parça", cast_slice(&vertices), usage))
+    }
+
+    pub fn put_far(&mut self, place: Place, mut ready: Distant) {
+        self.fit_indices((ready.vertices.len() / 4) as u32);
+        let vertices = self.upload(std::mem::take(&mut ready.vertices));
+        let mesh = FarMesh {
+            ready,
+            vertices,
+            age: self.far.get(&place).map_or(0.0, |m| m.age),
+        };
+        self.stale.push(mesh.bounds(place));
+        self.far.insert(place, mesh);
+    }
+
+    pub fn drop_far(&mut self, place: Place) {
+        let gone = self.far.remove(&place);
+        self.stale.extend(gone.map(|m| m.bounds(place)));
+    }
+
+    pub fn far_places(&self) -> impl Iterator<Item = Place> {
+        self.far.keys().copied()
+    }
+
+    /// Yakın parçanın görünürlüğü ve altında kaba parça olup olmadığı. Görüş yarıçapının
+    /// kenarında ağır ağır kaba parçaya bırakır.
+    fn presence(&self, place: Place, mesh: &Mesh, focus: DVec3) -> (f32, bool) {
+        let count = FAR_SIDE / slice_proto::solid::SIDE;
+        let tile = (place.0.div_euclid(count), place.1.div_euclid(count));
+        let far = self.far.get(&tile);
+        if far.is_none_or(|far| far.vertices.is_none() || far.age < 1.0) {
+            return (mesh.age, false);
+        }
+        let to = corner_of(place) + DVec3::new(0.5, 0.0, 0.5) * SIDE - focus;
+        let away = to.x.hypot(to.z) / SIDE;
+        let edge = ((f64::from(self.detail.radius) + 0.5 - away) / 1.5).clamp(0.0, 1.0);
+        let age = mesh.age * mesh.age * (3.0 - 2.0 * mesh.age);
+        (age.min(edge as f32), true)
+    }
+
+    /// Kaba parçaların çizilecek kareleri. Satırları `rows`a ekler.
+    fn far_draws(
+        &self,
+        shot: &Shot,
+        anchor: DVec3,
+        planes: &[Vec4],
+        rows: &mut Vec<Vec4>,
+    ) -> Vec<FarDraw> {
+        let count = FAR_SIDE / slice_proto::solid::SIDE;
+        let mut tiles: Vec<_> = self
+            .far
+            .iter()
+            .filter(|(_, mesh)| mesh.vertices.is_some())
+            .collect();
+        let middle = DVec3::new(0.5, 0.0, 0.5) * f64::from(FAR_SIDE);
+        let away = |place: Place| (far_corner(place) + middle).distance_squared(shot.view.eye);
+        tiles.sort_unstable_by(|a, b| away(*a.0).total_cmp(&away(*b.0)));
+        let mut draws: Vec<FarDraw> = Vec::new();
+        for (place, mesh) in tiles {
+            let shown = in_sight(planes, shot.view.eye, mesh.bounds(*place));
+            let at = (far_corner(*place) - anchor).as_vec3();
+            let first = draws.len();
+            for (i, quads) in mesh.ready.zones.iter().enumerate() {
+                let i = i as i32;
+                let near = (place.0 * count + i % count, place.1 * count + i / count);
+                let over = self.meshes.get(&near).filter(|m| m.vertices.is_some());
+                let over = over.map_or(0.0, |m| self.presence(near, m, shot.focus).0);
+                let state = if mesh.age < 1.0 || over <= 0.0 {
+                    4.0 + mesh.age * mesh.age * (3.0 - 2.0 * mesh.age)
+                } else {
+                    6.0 + over
+                };
+                let mut at = at;
+                let mut state = state;
+                if over >= 1.0 {
+                    // Yakın parçaların kenarındaki kare biraz aşağıda kalır: iki yüzeyin
+                    // yüksekliği tam tutmaz, aralıktan gök görünmesin.
+                    let edge = [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|(x, z)| {
+                        let beside = self.meshes.get(&(near.0 + x, near.1 + z));
+                        // Boş parça dünyanın kenarıdır; orada arkadan sızacak bir şey yoktur.
+                        beside.is_none_or(|m| m.vertices.is_some() && m.age < 1.0)
+                    });
+                    if !edge {
+                        continue;
+                    }
+                    at.y -= EDGE_DROP;
+                    state = 5.0;
+                }
+                let row = at.extend(state);
+                if let Some(last) = draws[first..].last_mut()
+                    && rows.last() == Some(&row)
+                    && (0..2).all(|k| last.quads[k].end == quads[k].start)
+                {
+                    (0..2).for_each(|k| last.quads[k].end = quads[k].end);
+                    continue;
+                }
+                draws.push(FarDraw {
+                    place: *place,
+                    quads: quads.clone(),
+                    slot: rows.len() as u32,
+                    shown,
+                });
+                rows.push(row);
+            }
+        }
+        draws
+    }
+
+    pub fn put(&mut self, place: Place, mut ready: Prepared) {
+        self.fit_indices(ready.solid_quads.max(ready.clear.len() as u32));
+        let vertices = self.upload(std::mem::take(&mut ready.vertices));
         // Yenilenen parça yeniden belirmez, yerinde değişir.
         let old = self.meshes.get(&place);
         let mesh = Mesh {
@@ -1017,6 +1167,7 @@ impl Renderer {
 
     pub fn clear(&mut self) {
         self.meshes.clear();
+        self.far.clear();
         self.shadows.cascades.clear();
     }
 
@@ -1028,6 +1179,11 @@ impl Renderer {
     pub fn grow(&mut self, dt: f32) -> bool {
         let mut busy = false;
         for (place, mesh) in self.meshes.iter_mut().filter(|(_, m)| m.age < 1.0) {
+            self.stale.push(mesh.bounds(*place));
+            mesh.age = (mesh.age + dt / APPEAR).min(1.0);
+            busy = true;
+        }
+        for (place, mesh) in self.far.iter_mut().filter(|(_, m)| m.age < 1.0) {
             self.stale.push(mesh.bounds(*place));
             mesh.age = (mesh.age + dt / APPEAR).min(1.0);
             busy = true;
@@ -1045,7 +1201,9 @@ impl Renderer {
             texels[i] = cascade.texel as f32;
         }
         let focus = (shot.focus - anchor).as_vec3();
-        let reach = f64::from(self.detail.radius) * SIDE;
+        let reach = shot.reach;
+        // Uzağı görürken hava daha berrak sayılır; ufuk yine sistedir.
+        let haze = sky.haze * (384.0 / reach).min(1.0).powf(0.45) as f32;
         let light = if self.shadows.cascades.is_empty() {
             0.0
         } else {
@@ -1063,7 +1221,7 @@ impl Renderer {
             light_color: extend(sky.light_color, sky.lamp),
             sun: extend(sky.sun, sky.stars),
             zenith: extend(sky.zenith, sky.clouds),
-            horizon: extend(sky.horizon, sky.haze),
+            horizon: extend(sky.horizon, haze),
             glow: extend(sky.glow, sky.exposure),
             ambient: extend(sky.ambient, sky.night),
             base: extend(
@@ -1118,18 +1276,15 @@ impl Renderer {
                 continue;
             }
             top = top.max(f64::from(mesh.ready.high));
-            let (low, high) = mesh.bounds(*place);
-            let middle = ((low + high) * 0.5 - view.eye).as_vec3();
-            // Modeller parçadan biraz taşabilir.
-            let half = ((high - low) * 0.5).as_vec3() + Vec3::splat(1.0);
-            let inside = planes.iter().all(|plane| {
-                let n = plane.truncate();
-                n.dot(middle) + n.abs().dot(half) >= 0.0
-            });
-            if inside {
-                let flat = middle * Vec3::new(1.0, 0.0, 1.0);
-                shown.push((f64::from(flat.length()), *place));
+            let bounds = mesh.bounds(*place);
+            let hidden = self.presence(*place, mesh, shot.focus).0 <= 0.0;
+            if !hidden && in_sight(&planes, view.eye, bounds) {
+                let to = (bounds.0 + bounds.1) * 0.5 - view.eye;
+                shown.push((to.x.hypot(to.z), *place));
             }
+        }
+        for mesh in self.far.values().filter(|m| m.vertices.is_some()) {
+            top = top.max(f64::from(mesh.ready.high));
         }
         shown.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
 
@@ -1164,16 +1319,19 @@ impl Renderer {
             .enumerate()
             .map(|(i, place)| (*place, i as u32))
             .collect();
-        let rows: Vec<Vec4> = self
-            .meshes
-            .iter()
-            .map(|(place, mesh)| {
-                let left = (1.0 - mesh.age).powi(3);
-                let shown = mesh.age * mesh.age * (3.0 - 2.0 * mesh.age);
-                let at = (corner_of(*place) - anchor).as_vec3() - Vec3::Y * left * 12.0;
-                at.extend(shown)
-            })
-            .collect();
+        let mut rows: Vec<Vec4> = Vec::with_capacity(self.meshes.len() + self.far.len());
+        for (place, mesh) in &self.meshes {
+            let at = (corner_of(*place) - anchor).as_vec3();
+            let (part, over_far) = self.presence(*place, mesh, shot.focus);
+            rows.push(if over_far {
+                // Kaba parçanın üstüne serpilerek gelir; yükselirse iki kat zemin görünürdü.
+                at.extend(if part >= 1.0 { 1.0 } else { -part.max(0.001) })
+            } else {
+                let left = (1.0 - part).powi(3);
+                (at - Vec3::Y * left * 12.0).extend(part * part * (3.0 - 2.0 * part))
+            });
+        }
+        let far = self.far_draws(shot, anchor, &planes, &mut rows);
         let bytes: &[u8] = cast_slice(&rows);
         if bytes.len() as u64 > self.pieces.size() {
             self.pieces = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1188,14 +1346,15 @@ impl Renderer {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for i in (0..self.shadows.cascades.len()).filter(|i| redraw >> i & 1 == 1) {
-            self.draw_shadow(&mut encoder, i, anchor, &slots);
+            self.draw_shadow(&mut encoder, i, anchor, &slots, &far);
         }
         let mut drawn = 0;
         let targets = self.targets.as_ref().expect("az önce kuruldu");
         let base = plain(&targets.base);
         let clear_seen = shown
             .iter()
-            .any(|(_, place)| !self.meshes[place].ready.clear.is_empty());
+            .any(|(_, place)| !self.meshes[place].ready.clear.is_empty())
+            || far.iter().any(|d| d.shown && !d.quads[1].is_empty());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("katı"),
@@ -1236,6 +1395,15 @@ impl Renderer {
                     drawn += quads.end - quads.start;
                     pass.draw_indexed(quads.start * 6..quads.end * 6, 0, slot..slot + 1);
                 }
+            }
+            for draw in far.iter().filter(|d| d.shown) {
+                let Some(vertices) = &self.far[&draw.place].vertices else {
+                    continue;
+                };
+                let quads = &draw.quads[0];
+                drawn += quads.end - quads.start;
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.draw_indexed(quads.start * 6..quads.end * 6, 0, draw.slot..draw.slot + 1);
             }
             pass.set_pipeline(&self.pipelines.sky);
             pass.draw(0..3, 0..1);
@@ -1278,6 +1446,21 @@ impl Renderer {
             pass.set_bind_group(2, &self.shadows.group, &[]);
             pass.set_bind_group(3, &targets.clear_group, &[]);
             pass.set_vertex_buffer(1, self.pieces.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            for draw in far.iter().rev().filter(|d| d.shown) {
+                let mesh = &self.far[&draw.place];
+                let (Some(vertices), quads) = (&mesh.vertices, &draw.quads[1]) else {
+                    continue;
+                };
+                drawn += quads.end - quads.start;
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                let from = mesh.ready.solid_quads as i32 * 4;
+                pass.draw_indexed(
+                    quads.start * 6..quads.end * 6,
+                    from,
+                    draw.slot..draw.slot + 1,
+                );
+            }
             for (_, place) in shown.iter().rev() {
                 let mesh = &self.meshes[place];
                 let (Some(vertices), quads @ 1..) = (&mesh.vertices, mesh.ready.clear.len() as u32)
@@ -1346,6 +1529,7 @@ impl Renderer {
         i: usize,
         anchor: DVec3,
         slots: &HashMap<Place, u32>,
+        far: &[FarDraw],
     ) {
         let cascade = &self.shadows.cascades[i];
         let (buffer, bound) = &self.shadows.matrices[i];
@@ -1379,6 +1563,19 @@ impl Renderer {
             pass.set_vertex_buffer(0, vertices.slice(..));
             let slot = slots[place];
             pass.draw_indexed(0..mesh.ready.lit_quads * 6, 0, slot..slot + 1);
+        }
+        for draw in far {
+            let mesh = &self.far[&draw.place];
+            let (low, high) = mesh.bounds(draw.place);
+            if let Some(vertices) = mesh
+                .vertices
+                .as_ref()
+                .filter(|_| cascade.touches(low, high))
+            {
+                let quads = &draw.quads[0];
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.draw_indexed(quads.start * 6..quads.end * 6, 0, draw.slot..draw.slot + 1);
+            }
         }
     }
 

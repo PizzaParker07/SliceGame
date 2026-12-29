@@ -40,6 +40,21 @@ fn unpack(w: vec4<u32>) -> Corner {
     return c;
 }
 
+// Parçanın dördüncü değeri: belirişi ve yakın ile uzak parça arasındaki geçiş.
+//   0..1 belirme (sisten çıkar) · -1..0 yakın parça uzağın üstüne serpilerek gelir
+//   4..5 uzak parça, belirme    · 6..7 uzak parça, üstüne yakını gelirken serpilerek gider
+fn shown(w: f32) -> f32 {
+    if w >= 6.0 || w < 0.0 {
+        return 1.0;
+    }
+    return select(w, w - 4.0, w >= 4.0);
+}
+
+fn dissolved(w: f32, pixel: vec2<f32>) -> bool {
+    let grain = fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
+    return (w < 0.0 && grain >= -w) || (w >= 6.0 && grain < w - 6.0);
+}
+
 fn normal_of(face: u32) -> vec3<f32> {
     switch face {
         case 0u: { return vec3(-1.0, 0.0, 0.0); }

@@ -18,6 +18,8 @@ pub struct Guard {
     /// Bakışa eklenen açı ve uzaklığın kısalma oranı, yumuşatılmış.
     tilt: f64,
     pull: f64,
+    /// Dönülen nokta zemine çıkıyor; varana kadar sürer, yarıda kalmaz.
+    rising: bool,
     /// Uçarak yer altına inildi.
     cave: bool,
     /// Uçarken önceki adımda göz neredeydi ve altındaki sütun biliniyor muydu.
@@ -86,9 +88,12 @@ impl Guard {
         let below = floor.is_some_and(|floor| pivot.y < floor - 1.5);
         self.cave &= below;
         let inside = below && (self.cave || mover.following());
-        if let (Some(floor), true) = (floor, below && !inside && !open) {
+        self.rising = (self.rising || below) && !inside && !open;
+        if let (Some(floor), true) = (floor, self.rising) {
             let gap = floor + 0.5 - pivot.y;
-            mover.raise(gap * (1.0 - (-9.0 * dt).exp()));
+            let last = gap < 0.02;
+            self.rising = !last;
+            mover.raise(gap.max(0.0) * if last { 1.0 } else { 1.0 - (-9.0 * dt).exp() });
             busy = true;
         }
 
@@ -223,7 +228,7 @@ mod tests {
                     }
                 }
                 let cells = Arc::new(Prepared::new(&piece).cells);
-                loaded.0.insert((px, pz), Some(cells));
+                loaded.near.insert((px, pz), Some(cells));
             }
         }
         loaded
@@ -307,6 +312,24 @@ mod tests {
     }
 
     #[test]
+    fn a_sunken_point_rises_to_the_same_spot_at_any_frame_rate() {
+        let land = land(|_, _| 64);
+        let rest = |hz: f64| {
+            let (mut mover, mut guard) = (low_look(), Guard::default());
+            mover.jump(Pose {
+                pivot: DVec3::new(0.0, 50.0, 0.0),
+                ..Pose::default()
+            });
+            for _ in 0..(hz * 3.0) as i32 {
+                mover.step(1.0 / hz, 50.0);
+                guard.step(&mut mover, &land, false, 1.0 / hz);
+            }
+            mover.now.pivot.y
+        };
+        assert!((rest(10.0) - 64.5).abs() < 1e-6 && (rest(144.0) - 64.5).abs() < 1e-6);
+    }
+
+    #[test]
     fn flying_into_a_wall_slides_instead_of_entering() {
         let land = land(|_, z| if z < -10 { 90 } else { 64 });
         let (mut mover, mut guard) = (low_look(), Guard::default());
@@ -341,7 +364,7 @@ mod tests {
             clear: Vec::new(),
         };
         let cells = Arc::new(Prepared::new(&piece).cells);
-        land.0.insert((0, 0), Some(cells));
+        land.near.insert((0, 0), Some(cells));
         let (mut mover, mut guard) = (low_look(), Guard::default());
         mover.follow(Some(DVec3::new(16.0, 50.0, 0.5)));
         let mut eye = DVec3::ZERO;

@@ -43,6 +43,9 @@ fn scenes() -> Vec<Scene> {
         scene("yansima", 0.715, pose(46.0, 52.0, 6.0, 1.35, 0.13, 40.0)),
         scene("yakin", 0.40, pose(13.0, 59.0, 22.0, 0.7, 0.18, 12.0)),
         scene("tepeden", 0.45, pose(4.0, 58.0, 8.0, 0.0, 1.45, 260.0)),
+        scene("ufuk", 0.40, pose(4.0, 58.0, 8.0, 0.6, 0.20, 150.0)),
+        scene("uzak", 0.36, pose(4.0, 58.0, 8.0, 2.4, 0.42, 420.0)),
+        scene("deniz", 0.44, pose(50.0, 51.0, 0.0, 2.2, 0.12, 60.0)),
         scene("dag", 0.33, pose(0.0, 70.0, -90.0, 0.2, 0.30, 150.0)),
         Scene {
             name: "nether",
@@ -146,6 +149,20 @@ fn main() {
             let demo = Demo::new(scene.world, 14);
             for (x, z) in demo.places() {
                 viewer.put(x, z, demo.piece(x, z));
+            }
+            if scene.world == World::Overworld {
+                // Yavaş makinede üretimi paylaştır.
+                std::thread::scope(|scope| {
+                    for part in 0..4 {
+                        let viewer = &viewer;
+                        scope.spawn(move || {
+                            for i in (part..18 * 18).step_by(4) {
+                                let (x, z) = (i % 18 - 9, i / 18 - 9);
+                                viewer.put_far(x, z, demo::far(x, z));
+                            }
+                        });
+                    }
+                });
             }
         }
         // İlk durgun kare eski görünümden kalmış olabilir.

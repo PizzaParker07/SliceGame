@@ -147,6 +147,44 @@ fn wants_near_pieces_first_and_forgets_far_ones() {
 }
 
 #[test]
+fn far_pieces_fill_the_view_and_give_way_to_near_ones() {
+    let viewer = Viewer::start(SIZE);
+    viewer.set_quality(Quality::Low);
+    viewer.animate(false);
+    viewer.set_atlas(demo::atlas());
+    viewer.jump(Pose {
+        pivot: DVec3::new(6.0, 59.0, 6.0),
+        distance: 60.0,
+        ..Pose::default()
+    });
+    let Some(empty) = wait(&viewer, |f| f.settled) else {
+        return;
+    };
+    let wanted = viewer.wanted_far();
+    assert_eq!(wanted[0], (0, 0));
+    for (x, z) in wanted {
+        viewer.put_far(x, z, demo::far(x, z));
+    }
+    assert!(viewer.wanted_far().is_empty());
+    let far = wait(&viewer, |f| f.settled).expect("çizdi");
+    assert!(average(&far)[1] > average(&empty)[2] * 0.3 && far.image != empty.image);
+    // Yakını yokken seçme ve kamera kaba yüzeyi kullanır.
+    let hit = viewer.pick([160.0, 150.0]).expect("zemin");
+    assert!((45..70).contains(&hit.block[1]), "{hit:?}");
+    let coarse = viewer.stats().quads;
+    viewer.drop_far(0, 0);
+    assert_eq!(viewer.wanted_far(), [(0, 0)]);
+    wait(&viewer, |f| f.settled);
+    viewer.put_far(0, 0, demo::far(0, 0));
+    let demo = Demo::new(World::Overworld, 4);
+    for (x, z) in demo.places() {
+        viewer.put(x, z, demo.piece(x, z));
+    }
+    let near = wait(&viewer, |f| f.settled).expect("çizdi");
+    assert!(viewer.stats().quads > coarse && near.image != far.image);
+}
+
+#[test]
 fn landing_glides_and_every_quality_draws() {
     let (viewer, _) = village(World::Overworld);
     if wait(&viewer, |f| f.settled).is_none() {

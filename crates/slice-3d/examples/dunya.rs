@@ -66,6 +66,11 @@ fn main() {
                 found += usize::from(piece.is_some());
                 viewer.put(x, z, piece.unwrap_or_default());
             }
+            if std::env::var_os("UZAK_YOK").is_none() {
+                for (x, z) in viewer.wanted_far() {
+                    viewer.put_far(x, z, map.far(kind, x, z).unwrap_or_default());
+                }
+            }
             println!("{found} parça örüldü: {:?}", start.elapsed());
         } else if frame.settled && viewer.stats().pieces > 0 {
             for p in frame.image.pixels_mut() {

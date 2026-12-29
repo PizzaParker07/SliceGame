@@ -29,6 +29,7 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 
 - Kare alınmadan yenisi çizilmez. Ekranda su varsa ve `animate` açıksa saniyede en çok 30 kare su için çizilir.
 - Kalite `Auto` iken ortanca kare süresi 24 ms'yi aşarsa düşer ve o basamağa bir daha çıkmaz.
+- Ufuk: `put_far` ile gelen 128 blokluk kaba parçalar. Yakını yüklü 32 blokluk kare gizlenir, geçiş serpilerek olur. Görüş yarıçapı basamağa göre 384–1280 blok; `put_far` hiç çağrılmazsa yakın parçalar kadar.
 - Hiç ışık almayan (mağara) yüzler Overworld'de 160 bloktan uzakta çizilmez.
 - Kamera yüzeyin altına yalnızca açık bir ağızdan uçarak, oyuncuyu izleyerek ya da `set_ceiling` açıkken iner.
 - `set_ceiling` üstü keser: Nether tavanı ve yer altındaki oyuncu için.
