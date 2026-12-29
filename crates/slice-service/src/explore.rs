@@ -479,12 +479,23 @@ impl Service {
             let Ok(console) = self.explore_console(&instance) else {
                 return;
             };
-            for command in journal.forced.iter().flat_map(removals) {
-                if ask(&console, command, Expect::Forced).await.is_err() {
-                    return; // Kayıt durur, sonraki açılışta yeniden denenir.
+            // Bırakıldığı oyunun yanıtıyla kesinleşmeyen dünyanın kaydı durur, sonraki açılışta
+            // yeniden denenir. Örneğin Nether o sırada kapatılmış olabilir.
+            for forced in &journal.forced {
+                let mut gone = true;
+                for command in removals(forced) {
+                    match ask(&console, command, Expect::Forced).await {
+                        Ok(answer) => gone &= answer.is_some(),
+                        Err(_) => return,
+                    }
+                }
+                let forget = |journal: &mut Journal| {
+                    journal.forced.retain(|f| f.world != forced.world);
+                };
+                if gone && instance.explorer.journal(&folder, forget).is_err() {
+                    return;
                 }
             }
-            instance.explorer.after_stop(&folder);
         }
         // Belki de üretim çökertti: her açılışta yeniden denemek sunucuyu açılmaz kılardı.
         if crashed && journal.first {
@@ -654,7 +665,10 @@ impl Run {
             keep: self.keep.clone(),
         };
         for command in removals(&ours) {
-            ask(&self.console, command, Expect::Forced).await?;
+            // Reddedildiyse kayıt durur, sonraki açılışta yeniden denenir.
+            ask(&self.console, command, Expect::Forced)
+                .await?
+                .ok_or("Sunucu araziyi bırakmayı kabul etmedi.")?;
         }
         self.record(|cells| cells.retain(|c| *c != cell))
     }

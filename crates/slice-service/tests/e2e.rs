@@ -3729,3 +3729,42 @@ async fn an_older_world_gets_its_surroundings_once() {
     let last = log.rfind("stop\n").unwrap();
     assert!(!log[last..].contains("forceload add"), "bir kez bakılır");
 }
+
+/// Oyun bırakmayı onaylamadıysa kayıt silinmez, sonraki açılışta yeniden denenir.
+#[tokio::test]
+async fn chunks_are_forgotten_only_when_really_released() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let journal = folder.join("slice-uretim.json");
+    fs::write(folder.join("birakma.txt"), "").unwrap();
+    start(c, &id).await;
+    c.done(Ask::Explore {
+        server: id.clone(),
+        world: World::Overworld,
+        center: [0, 0],
+        radius: 16,
+    })
+    .await;
+    c.explored().await;
+    assert!(!forced(&folder).is_empty() && journal.exists());
+    for refused in [true, false] {
+        c.events.clear();
+        c.console(&id, "cok").await;
+        c.states(|s| matches!(s, State::Crashed { .. })).await;
+        if !refused {
+            fs::remove_file(folder.join("birakma.txt")).unwrap();
+        }
+        c.events.clear();
+        start(c, &id).await;
+        for _ in 0..30 {
+            if !journal.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(journal.exists(), refused);
+        assert_eq!(forced(&folder).is_empty(), !refused);
+    }
+}
