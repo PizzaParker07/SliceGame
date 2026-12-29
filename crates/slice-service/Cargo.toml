@@ -35,8 +35,9 @@ tar = { version = "0.4", default-features = false }
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # gpui'nin çektiği 0.31, Linux'ta tek sürecin işlemci kullanımını hep 0 veriyor.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+# Yerine geçilen eski servisle konuşmak için; axum da bunu kullanır.
+tokio-tungstenite = "0.29"
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-tokio-tungstenite = "0.29"

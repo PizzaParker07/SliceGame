@@ -3424,3 +3424,161 @@ async fn the_map_wears_the_textures() {
     let png = slice_service::TileSource::atlas(&*again.maps(), &id, &folder).unwrap();
     assert_eq!(png, get("atlas.png").await);
 }
+
+// ---- Eski servisin yerine geçme ----
+
+/// Gerçek `slice-service` programı; düşünce kapanır.
+struct Program(std::process::Child, PathBuf);
+
+impl Program {
+    fn open(home: &Path, args: &[&str]) -> Self {
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_slice-service"))
+            .args(args)
+            .env("SLICEGAME_HOME", home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        Self(child, home.join("service.json"))
+    }
+
+    fn about(&self) -> Option<serde_json::Value> {
+        let about: serde_json::Value = serde_json::from_slice(&fs::read(&self.1).ok()?).ok()?;
+        (about["pid"] == self.0.id()).then_some(about)
+    }
+
+    async fn ready(&self) -> SocketAddr {
+        for _ in 0..100 {
+            if let Some(about) = self.about() {
+                let port = about["port"].as_u64().unwrap() as u16;
+                return SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("servis açılmadı")
+    }
+
+    /// Eski bir sürümmüş gibi.
+    fn age(&self, protocol: u32) {
+        let mut about = self.about().unwrap();
+        about["protocol"] = protocol.into();
+        fs::write(&self.1, about.to_string()).unwrap();
+    }
+
+    async fn code(&mut self) -> Option<i32> {
+        for _ in 0..200 {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status.code();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("servis kapanmadı")
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn a_new_service_takes_over_from_an_old_one() {
+    let home = Home::new();
+    fs::create_dir_all(&home.0).unwrap();
+    let mut old = Program::open(&home.0, &[]);
+    old.ready().await;
+    assert_eq!(Program::open(&home.0, &[]).code().await, Some(1));
+    let same = Program::open(&home.0, &["--replace"]).code().await;
+    assert_eq!(same, Some(1), "aynı sürümün yerine geçilmez");
+    old.age(99);
+    let newer = Program::open(&home.0, &["--replace"]).code().await;
+    assert_eq!(newer, Some(4));
+    assert_eq!(Program::open(&home.0, &["--baska"]).code().await, Some(1));
+    assert!(old.0.try_wait().unwrap().is_none(), "eskisine dokunulmadı");
+
+    old.age(3);
+    let mut new = Program::open(&home.0, &["--replace"]);
+    assert_eq!(old.code().await, Some(0));
+    let address = new.ready().await;
+    let token = fs::read_to_string(home.0.join("token")).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = client.post(format!("http://{address}/v1/retire"));
+    let answer = ask.bearer_auth(token.trim()).send().await.unwrap();
+    assert_eq!(answer.status(), 200, "yenisi çalışıyor");
+    assert_eq!(new.code().await, Some(0));
+}
+
+#[tokio::test]
+async fn open_servers_hold_the_old_service_back() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}/v1/retire", w.address);
+    let bare = client.post(&url).send().await.unwrap();
+    assert_eq!(bare.status(), 401);
+    start(c, &id).await;
+    let ask = client.post(&url).bearer_auth(TOKEN);
+    let answer = ask.send().await.unwrap();
+    assert_eq!(answer.status(), 409);
+    assert_eq!(answer.json::<Vec<String>>().await.unwrap(), ["Köy SMP"]);
+    // Reddedince her şey sürer.
+    c.stop(&id).await;
+    c.events.clear();
+    start(c, &id).await;
+    let ask = client.post(format!("{url}?stop=true")).bearer_auth(TOKEN);
+    assert_eq!(ask.send().await.unwrap().status(), 200);
+    let end = w.service.retired();
+    tokio::time::timeout(Duration::from_secs(5), end)
+        .await
+        .unwrap();
+    w.service.shutdown().await;
+    assert_eq!(w.service.servers()[0].state, State::Stopped);
+}
+
+/// `/v1/retire`'ı bilmeyen ilk sürüm gibi davranan servis; açık sunucusu varsa kapatılmaz.
+#[tokio::test]
+async fn the_first_versions_are_asked_in_their_own_words() {
+    let home = Home::new();
+    fs::create_dir_all(&home.0).unwrap();
+    let lock = fs::File::create(home.0.join("service.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let about = serde_json::json!({"port": listener.local_addr().unwrap().port(),
+        "protocol": 2, "pid": std::process::id()});
+    fs::write(home.0.join("service.json"), about.to_string()).unwrap();
+    fs::write(home.0.join("token"), "eski-anahtar\n").unwrap();
+    let talk = |upgrade: axum::extract::ws::WebSocketUpgrade| async {
+        upgrade.on_upgrade(|mut socket| async move {
+            use axum::extract::ws::Message;
+            while let Some(Ok(Message::Text(text))) = socket.recv().await {
+                let ask: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let reply = match ask["ask"].as_str().unwrap() {
+                    "hello" => {
+                        assert_eq!(
+                            (&ask["protocol"], &ask["token"]),
+                            (&2.into(), &"eski-anahtar".into())
+                        );
+                        serde_json::json!({"reply": "done"})
+                    }
+                    "servers" => serde_json::json!({"reply": "servers", "servers": [
+                        {"id": "a", "name": "Kapalı", "state": "stopped"},
+                        {"id": "b", "name": "Açık", "state": "running", "since_ms": 1}]}),
+                    other => panic!("{other}"),
+                };
+                let news = r#"{"kind": "event", "event": {"event": "bilinmeyen"}}"#;
+                let answer = serde_json::json!({"kind": "reply", "id": ask["id"], "reply": reply});
+                for text in [news.to_owned(), answer.to_string()] {
+                    socket.send(Message::Text(text.into())).await.unwrap();
+                }
+            }
+        })
+    };
+    let router = Router::new().route("/v1", axum::routing::get(talk));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let refused = slice_service::replace::lock(&home.0, Some(false)).await;
+    let open = slice_service::replace::Refusal::Open(vec!["Açık".into()]);
+    assert_eq!(refused.unwrap_err(), open);
+}
