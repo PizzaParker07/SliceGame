@@ -238,15 +238,12 @@ impl Shell {
         let row = |order: usize, part: Div| {
             rise(part.relative().flex_none(), ("setup", order), order + 1)
         };
-        let card = self
-            .glass(34.)
+        let form = div()
             .id("setup")
             .relative()
-            .w(px(520.))
-            .max_h(px(self.area.1 - 112.0))
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
-            .px(px(28.))
-            .py(px(24.))
             .flex()
             .flex_col()
             .gap(px(15.))
@@ -279,7 +276,19 @@ impl Shell {
                     },
                     cx,
                 ),
-            ))
+            ));
+        // Düğme kısa pencerede de hep görünür; yalnızca üstü kayar.
+        let card = self
+            .glass(34.)
+            .relative()
+            .w(px(520.))
+            .max_h(px(self.area.1 - 112.0))
+            .px(px(28.))
+            .py(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(15.))
+            .child(form)
             .child(row(
                 6,
                 div()
@@ -308,7 +317,8 @@ impl Shell {
                     .absolute()
                     .left(px(56.))
                     .bottom(px(48.))
-                    .w(px(560.))
+                    // Dar pencerede yazı kartın altına girmesin.
+                    .w(px((self.area.0 - 660.0).clamp(240.0, 560.0)))
                     .flex()
                     .flex_col()
                     .gap(px(16.))
