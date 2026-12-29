@@ -11,6 +11,7 @@ let map = Map::open("servers/koy-smp/world", "cache/koy-smp")?;
 let png = map.tile(World::Overworld, 0, -1, 0); // Option<Vec<u8>>, orada chunk yoksa None
 let degisen = map.refresh();                    // Vec<Tile>, bütün zoom'larıyla
 let dolu = map.tiles(World::Overworld, 0);      // haritanın sınırlarını bulmak için
+let yapilar = map.places(World::Overworld);     // köy, tapınak... yarım chunk'lardakiler dahil
 ```
 
 - `Map` birden çok iş parçacığından aynı anda çağrılabilir. Çağrılar beklemelidir; servis onları
@@ -20,6 +21,8 @@ let dolu = map.tiles(World::Overworld, 0);      // haritanın sınırlarını bu
   bellekteyse karoyu değişmiş saydırmaz.
 - Silinen karo da `refresh()` listesinde gelir; `tile()` artık `None` döndürür.
 - Zoom 0..=8. Zoom 0'da 128×128 blok = 512×512 PNG.
+- `places()` ilk çağrıda bütün chunk'ları okur, sonra yalnızca yenileri; arka planda çağrılmalı.
+  Yer, yapının ilk parçasının ortasıdır. Sonuç diske saklanmaz.
 - Önbellek silinebilir. Servis kapalıyken değişen dünya kendiliğinden anlaşılır.
 
 ## Sahne: değişiklik uygulanmış parça
@@ -60,7 +63,9 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 - Işık chunk'tan okunur. Gök ışığı kaydı yoksa (Nether, End) açık yer 15, içerisi uzaklığa göre
   azalır; Nether'ın karanlığını çizen taraf ayarlar.
 - Nether'da tavan kaldırılır: her sütunda en az 8 blokluk ilk salonun üstü, salon yoksa y 96'dan yukarısı.
-- Zoom 0 karosu değişince içindeki 4×4 parça eskir.
+- `map.stamp(world, x, z)` parçanın kimliğidir; saklanan parça onunla geçerli sayılır. 2B karoyu
+  değiştirmeyen yer altı değişikliklerini de yakalar. Son `refresh()`'teki hâli söyler.
+- `spare` su yüzeyinde 1, başka her yerde 0'dır. Işık yayan blokların kendi yüzlerinde blok ışığı 15'tir.
 
 ### Özgün dokular
 

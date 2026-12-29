@@ -21,6 +21,7 @@ mod blocks;
 mod draw;
 mod model;
 mod nbt;
+mod places;
 mod png_file;
 mod region;
 mod solid;
@@ -33,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 pub use atlas::Atlas;
-pub use slice_proto::World;
 pub use slice_proto::solid::Piece;
+pub use slice_proto::{Place, World};
 
 use world::Dimension;
 
@@ -235,13 +236,30 @@ impl Map {
         *self.atlas.write().unwrap_or_else(PoisonError::into_inner) = atlas;
     }
 
+    /// [`Map::solid`]'in vereceği parçanın kimliği; saklanan parça geçerli mi anlamak için. Parçanın
+    /// ve çevresinin chunk'larından biri kaydedilince ya da atlas değişince değişir, görünüşü
+    /// aynı kalsa bile. Orada kayıtlı chunk yoksa `None`.
+    ///
+    /// Diske bakmaz, son [`Map::refresh`]'teki hâli söyler. Parçayla saklarken önce bunu, sonra
+    /// `solid`'i çağır: arada dünya değişirse sonraki yenilemede kimlik değişir, parça yeniden örülür.
+    pub fn stamp(&self, world: World, x: i32, z: i32) -> Option<u64> {
+        self.dimension(world).stamp(&self.atlas(), x, z)
+    }
+
     /// 32×32 blokluk 3B parça; `x` ve `z` blok konumunun 32'ye bölümüdür. Orada tamamlanmış chunk
     /// yoksa `None`.
     ///
-    /// Diski her çağrıda yeniden okur, sonucu saklamaz. Bir chunk değişince [`Map::refresh`]'in
-    /// verdiği zoom 0 karosunun içindeki 4×4 parça eskimiş olur.
+    /// Diski her çağrıda yeniden okur, sonucu saklamaz; saklayan [`Map::stamp`] kullanmalı.
     pub fn solid(&self, world: World, x: i32, z: i32) -> Option<Piece> {
         self.dimension(world).solid(&self.atlas(), x, z)
+    }
+
+    /// Oyunun yerleştirdiği yapılar (köy, tapınak, kale...), ada ve yere göre sıralı, tekrarsız.
+    /// Henüz kimsenin gitmediği yarım chunk'lardakiler de vardır.
+    ///
+    /// İlk çağrı bütün chunk'ları okur ve uzun sürebilir; sonrakiler yalnızca yenileri.
+    pub fn places(&self, world: World) -> Vec<Place> {
+        self.dimension(world).places()
     }
 
     fn dimension(&self, world: World) -> &Dimension {

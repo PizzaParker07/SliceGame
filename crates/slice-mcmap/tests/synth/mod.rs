@@ -35,6 +35,8 @@ pub struct Synth {
     biomes: HashMap<(i32, i32), &'static str>,
     /// Yarım üretilmiş yazılacak chunk'lar.
     pub proto: Vec<(i32, i32)>,
+    /// Chunk'ta başlayan yapılar: ad ve ilk parçanın kutusu (`x0, z0, x1, z1`).
+    pub starts: Vec<((i32, i32), &'static str, [i32; 4])>,
 }
 
 impl Synth {
@@ -149,6 +151,7 @@ impl Synth {
             };
             n.0.extend(number.to_be_bytes());
         }
+        self.structures(&mut n, at, "Structures", "Starts");
         let blocks = &self.chunks[&at].blocks[(-BOTTOM * 256) as usize..];
         // Boş bölüm yazılmaz; en altta yalnızca ışık taşıyan bir bölüm olur.
         let full = |section: &&[u16]| section.iter().any(|id| *id != 0);
@@ -191,6 +194,7 @@ impl Synth {
         n.end();
         n.list("block_entities", 0, 0);
 
+        self.structures(&mut n, at, "structures", "starts");
         let blocks = &self.chunks[&at].blocks;
         n.list("sections", 10, HEIGHT / 16);
         for (i, section) in blocks.chunks(4096).enumerate() {
@@ -209,6 +213,36 @@ impl Synth {
         }
         n.end();
         n.0
+    }
+
+    fn structures(&self, n: &mut Nbt, at: (i32, i32), outer: &str, inner: &str) {
+        n.tag(10, outer);
+        n.tag(10, "References");
+        n.end();
+        n.tag(10, inner);
+        for (_, name, [x0, z0, x1, z1]) in self.starts.iter().filter(|s| s.0 == at) {
+            n.tag(10, name);
+            n.string("id", name);
+            n.int("ChunkX", at.0);
+            n.int("ChunkZ", at.1);
+            n.list("Children", 10, 2);
+            for shift in [0, 100] {
+                n.tag(11, "BB");
+                n.0.extend(6u32.to_be_bytes());
+                for v in [x0 + shift, 60, z0 + shift, x1 + shift, 80, z1 + shift] {
+                    n.0.extend(v.to_be_bytes());
+                }
+                n.string("id", "minecraft:jigsaw");
+                n.end();
+            }
+            n.end();
+        }
+        // Bakılıp bulunamayan yapı da kaydedilir.
+        n.tag(10, "minecraft:mansion");
+        n.string("id", "INVALID");
+        n.end();
+        n.end();
+        n.end();
     }
 
     fn palette(&self, n: &mut Nbt, section: &[u16], format: Format) {
