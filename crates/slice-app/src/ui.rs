@@ -1,0 +1,217 @@
+//! Ekranların paylaştığı parçalar.
+
+use gpui::{
+    AnyView, App, Bounds, Context, Corners, Div, ElementId, FontWeight, Hsla, IntoElement,
+    ObjectFit, Pixels, Render, SharedString, Stateful, Window, bounds, canvas, div, fill, img,
+    point, prelude::*, px, rgb, rgba, size,
+};
+
+use crate::{
+    art::{Art, Picture},
+    icons::icon,
+    map::{SIZE, Spot},
+};
+
+pub fn c(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+pub const LIME: u32 = 0x7DDB4F;
+pub const AMBER: u32 = 0xFFB03A;
+pub const RED: u32 = 0xFF4B3A;
+pub fn white(alpha: f32) -> Hsla {
+    gpui::white().opacity(alpha)
+}
+pub fn ink() -> Hsla {
+    c(0x14180F)
+}
+
+struct Tip(SharedString);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(11.))
+            .py(px(4.))
+            .rounded(px(11.))
+            .bg(rgba(0x10140EF2))
+            .font_family("Geist")
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(gpui::white())
+            .child(self.0.clone())
+    }
+}
+pub fn tip(label: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| Tip(label.into())).into()
+}
+
+pub fn text(size: f32, weight: FontWeight, value: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(size))
+        .line_height(px(size * 1.25))
+        .font_weight(weight)
+        .child(value.into())
+}
+pub fn bold(size: f32, value: impl Into<SharedString>) -> Div {
+    text(size, FontWeight::SEMIBOLD, value)
+}
+pub fn soft(size: f32, value: impl Into<SharedString>) -> Div {
+    text(size, FontWeight::MEDIUM, value).text_color(white(0.75))
+}
+
+/// Yuvarlatılmış hap düğme.
+pub fn pill(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    color: Hsla,
+    ink: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(9.))
+        .h(px(50.))
+        .px(px(22.))
+        .rounded(px(17.))
+        .bg(color)
+        .text_color(ink)
+        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.86))
+        .active(|s| s.opacity(0.7))
+        .child(label.into())
+}
+pub fn round(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: &'static str,
+    color: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(50.))
+        .rounded(px(17.))
+        .bg(color)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.86))
+        .tooltip(tip(label))
+        .child(icon(glyph, 20., gpui::white()))
+}
+pub fn switch(id: impl Into<ElementId>, on: bool, accent: Hsla) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(58.))
+        .h(px(34.))
+        .p(px(3.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(if on { accent } else { white(0.2) })
+        .when(on, |d| d.justify_end())
+        .child(div().size(px(28.)).rounded_full().bg(gpui::white()))
+}
+pub fn bar(part: f32, height: f32, color: Hsla) -> Div {
+    div()
+        .h(px(height))
+        .w_full()
+        .rounded_full()
+        .bg(white(0.18))
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(color)
+                .w(gpui::relative(part.clamp(0.0, 1.0))),
+        )
+}
+
+pub fn head(face: &Picture, side: f32) -> gpui::Img {
+    img(face.clone())
+        .size(px(side))
+        .flex_none()
+        .rounded(px(side * 0.2))
+        .object_fit(ObjectFit::Cover)
+}
+/// On kalp ya da on but.
+pub fn meter(full: &Picture, empty: &Picture, value: usize, side: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(side * 0.17))
+        .children((0..10).map(|i| {
+            img(if i < value {
+                full.clone()
+            } else {
+                empty.clone()
+            })
+            .size(px(side))
+        }))
+}
+pub fn slot(art: &Art, item: Option<(crate::art::Thing, u32)>, side: f32, tone: f32) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(side))
+        .rounded(px(side * 0.18))
+        .bg(white(tone))
+        .when_some(item, |d, (thing, count)| {
+            d.child(
+                img(art.thing(thing).clone())
+                    .size(px(side * 0.6))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .when(count > 1 && side > 45.0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(6.))
+                        .bottom(px(2.))
+                        .child(bold(13., count.to_string())),
+                )
+            })
+        })
+}
+
+/// Haritanın bir parçası: `middle` (0..1) kutunun ortasına gelir, `wide` bütün haritanın eni.
+pub fn crop(picture: Option<Picture>, middle: Spot, wide: f32, radius: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |area: Bounds<Pixels>, _, window, _| {
+            let Some(picture) = picture else {
+                window.paint_quad(fill(area, white(0.06)).corner_radii(px(radius)));
+                return;
+            };
+            let whole = size(px(wide), px(wide * SIZE.1 / SIZE.0));
+            let at = |a: Pixels, room: Pixels, whole: Pixels, part: f32| {
+                a + (room * 0.5 - whole * part).clamp(room.min(whole) - whole, px(0.))
+            };
+            let origin = point(
+                at(area.origin.x, area.size.width, whole.width, middle.0),
+                at(area.origin.y, area.size.height, whole.height, middle.1),
+            );
+            let _ = window.paint_image(
+                area,
+                bounds(origin, whole),
+                Corners::all(px(radius)),
+                picture,
+                0,
+                false,
+            );
+        },
+    )
+    .absolute()
+    .size_full()
+}

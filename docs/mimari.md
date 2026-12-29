@@ -26,6 +26,10 @@ slice-app (GPUI arayüzü)  ⇄  slice-service (arka plan servisi)  →  oyun su
 
 Zoom 0'da bir karo 128×128 bloktur ve blok başına 4 piksel ile 512×512 PNG'dir. Her zoom adımında karo iki kat alanı kaplar, boyutu aynı kalır. `x` ve `z`, blok konumunun karo genişliğine tabana yuvarlanarak bölünmesidir.
 
+Karo isteği `Authorization: Bearer <token>` başlığı taşır; yoksa 401 döner.
+
+Minecraft 26.x dünya klasörü: `world/dimensions/minecraft/{overworld,the_nether,the_end}/region/r.<x>.<z>.mca` (gerçek Paper 26.3 ile görüldü). Eski sürümlerin düzeni farklıdır.
+
 ## Minecraft'ta oyuncu bilgisi
 
 İlk sürümde eklenti gerekmez: konum, can, açlık ve seviye sunucunun kendi komutlarıyla (`data get entity`) okunur.

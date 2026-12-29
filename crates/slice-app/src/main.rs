@@ -1,13 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod art;
 mod data;
 mod icons;
 mod map;
-mod map_view;
+mod map_page;
 mod pages;
 mod shell;
-mod theme;
-mod widgets;
+mod ui;
 
 use std::borrow::Cow;
 
@@ -20,20 +20,21 @@ fn main() {
     gpui_platform::application()
         .with_assets(icons::Icons)
         .run(|cx: &mut App| {
-            let fonts: [&'static [u8]; 4] = [
-                include_bytes!("../assets/fonts/Inter-Regular.ttf"),
-                include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-                include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+            let fonts: [&'static [u8]; 5] = [
+                include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+                include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+                include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+                include_bytes!("../assets/fonts/Geist-Bold.ttf"),
                 include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
             ];
             cx.text_system()
                 .add_fonts(fonts.map(Cow::Borrowed).to_vec())
                 .expect("gömülü yazı tipleri geçerli");
-            let bounds = Bounds::centered(None, size(px(1440.), px(860.)), cx);
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(980.), px(620.))),
+                    window_min_size: Some(size(px(1180.), px(720.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("SliceGame".into()),
                         // Başlık çubuğu yok; pencere düğmelerini kendimiz çiziyoruz.

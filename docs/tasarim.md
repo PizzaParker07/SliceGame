@@ -1,9 +1,10 @@
 # Görsel dil
 
-Ana tasarım: `docs/taslaklar/A-minecraft`. Aşağıdaki notlar eski sürüme aittir, arayüz yenilenince güncellenecek.
+Ana tasarım A: `docs/taslaklar/A-minecraft` ve `docs/taslaklar/A`.
 
-- **Nötr gri.** Menü `#1B1B1B`, sayfa `#151515`. Renk yalnızca anlam taşır: yeşil çevrimiçi, turuncu olay, kırmızı tehlike.
-- **Solda tek menü.** Gruplu, dolu simgeli, arama üstte. Menüde sunucu listesi yoktur.
-- **Sunucu seçimi üstte.** Açılır menü oyunlara göre gruplanır (`data.rs`, `GAMES`). Minecraft gelince yeni bir grup olur.
-- **Harita kenardan kenaradır.** Çubuklar küçük, koyu ve köşelerdedir. Kapalı katmanın simgesi soluk durur.
-- **İşlemler sağ tıkta.** Oyuncuya, listedeki satıra ya da haritadaki boş yere.
+- **Harita bütün penceredir.** Diğer her şey onun üstünde durur. Harita dışındaki ekranlarda bulanıklaşır.
+- **Buzlu cam.** Paneller haritanın bulanık kopyasını kendi yerlerinde çizer (`Shell::glass`), harita kayınca cam da kayar.
+- **Dock tek gezinme yoludur.** Seçili olan büyür ve yükselir. Yan menü yoktur.
+- **Vurgu rengi boyuttan gelir.** Dünya yeşil, Nether turuncu.
+- **Oyuncu bir yüzdür.** Minecraft'ta kare, Rust'ta yuvarlak. Konuşması haritada balon olur.
+- **Her ekran kendi işini gösterir.** Liste ve tablo yerine: geri sarma, önce/sonra, uygulama simgeleri, kontrol merkezi.
