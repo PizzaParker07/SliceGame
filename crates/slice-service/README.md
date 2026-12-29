@@ -19,6 +19,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
   backups/<id>/
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
+  dokular/<sürüm>/               kullanıcı isterse inen blok dokuları, silinebilir
   esyalar/                       eşya simgeleri, silinebilir
   modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
   servers/<id>/
@@ -158,6 +159,15 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 ## Eşya simgeleri
 
 `src/items.rs`. [Minecraft Item Gallery](https://mcitemgallery.com/docs)'den ilk istekte iner. Bulunamayan ad bir gün, yanıt vermeyen site bir dakika yeniden sorulmaz. Yalnızca eşya adı gönderilir.
+
+## Özgün dokular
+
+`src/textures.rs`. Yalnızca `Ask::GetTextures` gelince iner; dokular Mojang'ındır, hiçbir yere yüklenmez.
+
+- Sunucunun sürümüne ait `client.jar` Mojang'dan iner (26.3'te 41 MB), boyutu ve SHA-1'i doğrulanır, gerekenler çıkarılınca silinir.
+- Çıkarılanlar: `assets/minecraft/` altında `textures/block`, `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
+- Yeri: `<veri klasörü>/dokular/<sürüm>/`. Aynı sürümdeki sunucular paylaşır, haber hepsine gider. Yarıda kesilen indirme servis açılırken silinir.
+- Atlas henüz bu dosyaları kullanmaz; `slice-mcmap` dokulu atlası verince bağlanacak.
 
 ## Testler
 

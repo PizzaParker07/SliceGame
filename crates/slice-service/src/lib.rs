@@ -23,6 +23,7 @@ pub mod rules;
 mod service;
 pub mod snbt;
 pub mod software;
+mod textures;
 pub mod track;
 mod work;
 

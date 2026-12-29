@@ -94,9 +94,30 @@ async fn serve(router: Router) -> SocketAddr {
 const STUCK: &str = "takilan-indirme";
 
 /// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz, `newer` açıkken 10. yapı da vardır.
+/// Kendi uydurduğumuz oyun dosyası; içinde Mojang'dan hiçbir şey yok.
+fn client_jar() -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for name in [
+        "assets/minecraft/textures/block/stone.png",
+        "assets/minecraft/textures/block/lava.png.mcmeta",
+        "assets/minecraft/textures/colormap/grass.png",
+        "assets/minecraft/models/block/stone.json",
+        "assets/minecraft/blockstates/stone.json",
+        "assets/minecraft/textures/item/apple.png",
+        "assets/minecraft/textures/block/../../../../../kacak.png",
+        "net/minecraft/Main.class",
+    ] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
     let (java_name, java) = java_archive();
     let java = Bytes::from(java);
+    let client = Bytes::from(client_jar());
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     let base = root.clone();
@@ -182,7 +203,9 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                 "id": "069a79f444e94726a5befca90e38aaf5", "name": "Notch"}),
             "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25},
                 "downloads": {"server": {"url": format!("{base}/jar"), "size": JAR.len(),
-                    "sha1": files::hex(&sha1::Sha1::digest(JAR))}}}),
+                    "sha1": files::hex(&sha1::Sha1::digest(JAR))},
+                    "client": {"url": format!("{base}/client.jar"), "size": client.len(),
+                    "sha1": files::hex(&sha1::Sha1::digest(&client))}}}),
             "/assets/latest/25/hotspot" => serde_json::json!([{"binary": {"package": {
                 "name": java_name, "link": format!("{base}/java"),
                 "checksum": sha(&java), "size": java.len()}}}]),
@@ -200,6 +223,8 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                 let response = jar.into_response();
                 return std::future::ready(response);
             }
+            "/client.jar" if broken => return std::future::ready("bozuk".into_response()),
+            "/client.jar" => return std::future::ready(client.clone().into_response()),
             "/java" => return std::future::ready(java.clone().into_response()),
             path if path.contains(STUCK) => {
                 // Başı gelir, gerisi gelmez.
@@ -3155,4 +3180,86 @@ async fn the_seed_is_asked_for_and_learned() {
     let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
     let again = Service::open(config(&w.home.0, sources)).unwrap();
     assert_eq!(again.servers()[0].seed.as_deref(), Some(seed));
+}
+
+#[tokio::test]
+async fn textures_come_only_when_asked_for() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let shelf = w.home.0.join("dokular");
+    let get = Ask::GetTextures { server: id.clone() };
+    let now = async |c: &mut Client| {
+        let ask = Ask::Textures { server: id.clone() };
+        match c.ask(ask).await {
+            Ok(Reply::Textures { textures }) => textures,
+            other => panic!("{other:?}"),
+        }
+    };
+    let end = async |c: &mut Client| {
+        c.event(|e| match e {
+            Event::Textures {
+                textures: Textures::Loading { .. },
+                ..
+            } => None,
+            Event::Textures { textures, .. } => Some(textures.clone()),
+            _ => None,
+        })
+        .await
+    };
+    assert_eq!(now(c).await, Textures::Missing);
+    assert!(!shelf.exists(), "istenmeden inmez");
+
+    w.corrupt.store(true, Ordering::SeqCst);
+    c.done(get.clone()).await;
+    let Textures::Failed { reason } = end(c).await else {
+        panic!()
+    };
+    assert!(reason.contains("bozuk"), "{reason}");
+    assert_eq!(now(c).await, Textures::Failed { reason });
+    assert_eq!(fs::read_dir(&shelf).unwrap().count(), 0, "iz kalmaz");
+
+    w.corrupt.store(false, Ordering::SeqCst);
+    c.done(get.clone()).await;
+    assert_eq!(end(c).await, Textures::Ready);
+    assert_eq!(now(c).await, Textures::Ready);
+    let mut found = Vec::new();
+    let mut left = vec![shelf.clone()];
+    while let Some(dir) = left.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            if entry.path().is_dir() {
+                left.push(entry.path());
+            } else {
+                let path = entry.path();
+                let path = path.strip_prefix(&shelf).unwrap().to_str().unwrap();
+                found.push(path.replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    let wanted = [
+        "26.3/assets/minecraft/blockstates/stone.json",
+        "26.3/assets/minecraft/models/block/stone.json",
+        "26.3/assets/minecraft/textures/block/lava.png.mcmeta",
+        "26.3/assets/minecraft/textures/block/stone.png",
+        "26.3/assets/minecraft/textures/colormap/grass.png",
+    ];
+    assert_eq!(found, wanted);
+    assert!(!w.home.0.join("kacak.png").exists());
+
+    // İnmişse yeniden inmez.
+    w.corrupt.store(true, Ordering::SeqCst);
+    c.done(get).await;
+    assert_eq!(end(c).await, Textures::Ready);
+
+    // Yarım kalan iş sonraki açılışta silinir, hazır olan bilinir.
+    fs::create_dir(shelf.join(".yarim")).unwrap();
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    assert!(!shelf.join(".yarim").exists());
+    let ask = Ask::Textures { server: id };
+    let ready = Reply::Textures {
+        textures: Textures::Ready,
+    };
+    assert_eq!(again.answer(ask).await, Ok(ready));
 }
