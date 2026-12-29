@@ -818,6 +818,13 @@ impl Shell {
                         if page == Page::Chat {
                             this.unread = 0;
                         }
+                        // Kurulu eklenti yoksa raf boş görünmesin, mağaza açılsın.
+                        if page == Page::Plugins
+                            && let Some(live) = &mut this.live
+                        {
+                            live.plugins.shop |=
+                                live.plugins.list.as_ref().is_some_and(Vec::is_empty);
+                        }
                         if page == Page::Damage {
                             this.dim = 0;
                         }

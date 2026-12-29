@@ -356,7 +356,9 @@ impl Shell {
                     fill_bags(person, items);
                 }
             }
-            (Reply::Plugins { plugins }, Some(Wait::Plugins)) => live.plugins.fill(plugins),
+            (Reply::Plugins { plugins, restart }, Some(Wait::Plugins)) => {
+                live.plugins.fill(plugins, restart)
+            }
             (Reply::FoundPlugins { found, total }, Some(Wait::Find(text, skip))) => {
                 live.plugins.arrive(&text, skip, found, total);
             }
@@ -404,7 +406,11 @@ impl Shell {
                     }
                 }
             }
-            Event::Plugins { server, plugins } if mine(&server) => live.plugins.fill(plugins),
+            Event::Plugins {
+                server,
+                plugins,
+                restart,
+            } if mine(&server) => live.plugins.fill(plugins, restart),
             Event::PluginWork {
                 server,
                 work,

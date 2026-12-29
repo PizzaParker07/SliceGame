@@ -1561,7 +1561,7 @@ impl Client {
             server: server.clone(),
         };
         match self.ask(ask).await {
-            Ok(Reply::Plugins { plugins }) => plugins,
+            Ok(Reply::Plugins { plugins, .. }) => plugins,
             other => panic!("{other:?}"),
         }
     }
@@ -1793,7 +1793,8 @@ async fn the_list_works_without_a_network() {
     shop.offline.store(true, Ordering::SeqCst);
     let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
     let second = Service::open(config(&w.home.0, sources)).unwrap();
-    let Ok(Reply::Plugins { plugins }) = second.answer(Ask::Plugins { server: id.clone() }).await
+    let Ok(Reply::Plugins { plugins, .. }) =
+        second.answer(Ask::Plugins { server: id.clone() }).await
     else {
         panic!()
     };

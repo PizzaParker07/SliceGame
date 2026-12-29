@@ -16,7 +16,8 @@ Türler `slice-proto` içinde: `Plugin`, `FoundPlugin`, `PluginOffer`.
 - Kapatmak dosyayı silmez, adını `.jar.kapali` yapar. Silmek ayar klasörüne dokunmaz.
 - Kullanıcının elle koyduğu jar'lar da listelenir (`plugin.yml` ya da `paper-plugin.yml` okunur) ve izinsiz değiştirilmez.
 - Güncelleme ve silme, önce yedek alır. Sunucu açıkken de yapılabilir; dosya kilitliyse (Windows) kapatınca uygulanır.
-- Aramalar servisten yapılır. Modrinth'e sunucu, oyuncu ya da kullanıcı bilgisi gönderilmez.
+- Aramalar servisten yapılır. Modrinth'e sunucu, oyuncu ya da kullanıcı bilgisi gönderilmez. Elle konanlar dahil jar'ların yalnızca SHA-512 özeti gider; dosyayı tanımanın yolu budur.
+- Gerçek Paper 26.3'te denendi: Chunky ve ViaRewind (gerektirdikleriyle) kuruldu, yüklendi, kapatıldı, silindi. Windows'ta denenmedi.
 
 ## Sonraki adım: Zararlar
 

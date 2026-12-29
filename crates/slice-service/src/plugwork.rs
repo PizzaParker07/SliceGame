@@ -7,7 +7,7 @@ use slice_proto::{BackupReason, Event, Plugin, Reply, ServerId, State};
 use crate::{
     Result,
     modrinth::{Pick, Plan},
-    plugins::{Change, Found, Plugins},
+    plugins::{Change, Found, Loaded, Plugins},
     process::Running,
     service::{Data, Instance, Service},
     work::{Job, Kind, blocking, end_job, until_cancelled},
@@ -66,13 +66,25 @@ impl Service {
             .map_err(|_| "Eklentiler okunamadı.".into())
     }
 
+    /// Açık sunucuda çalışan eklentiler listeden farklı mı?
+    fn needs_restart(instance: &Instance, plugins: &[Plugin]) -> bool {
+        let data = instance.lock();
+        let open = matches!(data.state, State::Running { .. });
+        let gone = |loaded: &Loaded| {
+            let mut files = loaded.keys();
+            files.any(|file| !plugins.iter().any(|p| p.file == *file))
+        };
+        open && (plugins.iter().any(|p| p.waits) || data.loaded.as_ref().is_some_and(gone))
+    }
+
     /// Listeyi hemen verir; Modrinth'ten yeni bir şey öğrenilirse `Event::Plugins` gelir.
     pub(crate) async fn plugins(&self, server: &ServerId) -> Result<Reply> {
         let instance = self.instance(server)?;
         let list = self.scan(&instance).await?;
         let hashes: Vec<String> = list.iter().filter_map(|f| f.sha512.clone()).collect();
         let plugins: Vec<Plugin> = list.into_iter().map(|f| f.plugin).collect();
-        instance.show_plugins(&plugins);
+        let restart = Self::needs_restart(&instance, &plugins);
+        instance.show_plugins(&plugins, restart);
         if let Some(busy) = &instance.lock().busy {
             instance.tell(busy.event(server));
         }
@@ -85,7 +97,7 @@ impl Service {
                 service.publish_plugins(&instance).await;
             }
         });
-        Ok(Reply::Plugins { plugins })
+        Ok(Reply::Plugins { plugins, restart })
     }
 
     /// Liste daha önce sorulduysa son hâlini duyurur.
@@ -95,10 +107,12 @@ impl Service {
         }
         if let Ok(list) = self.scan(instance).await {
             let plugins: Vec<Plugin> = list.into_iter().map(|f| f.plugin).collect();
-            instance.show_plugins(&plugins);
+            let restart = Self::needs_restart(instance, &plugins);
+            instance.show_plugins(&plugins, restart);
             self.publish(Event::Plugins {
                 server: instance.id.clone(),
                 plugins,
+                restart,
             });
         }
     }
@@ -141,7 +155,13 @@ impl Service {
         let offer = self
             .modrinth()
             .offer(project, &minecraft, &projects, &files);
-        let (offer, plan) = offer.await?;
+        let (mut offer, plan) = offer.await?;
+        let list = self.scan(&instance).await?;
+        let off = list
+            .into_iter()
+            .map(|f| f.plugin)
+            .filter(|p| !p.on && p.project.as_ref().is_some_and(|id| plan.have.contains(id)));
+        offer.off = off.map(|p| p.name).collect();
         let mut offers = instance.offers();
         offers.retain(|p| p.picks[0].project != offer.project);
         if offers.len() >= OFFERS {

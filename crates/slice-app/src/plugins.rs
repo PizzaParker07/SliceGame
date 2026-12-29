@@ -21,6 +21,7 @@ pub struct Plugins {
     /// `None`: servis henüz söylemedi.
     pub list: Option<Vec<Plugin>>,
     pub work: Option<Work>,
+    restart: bool,
     /// `None` değer: istendi ama simge yok ya da henüz gelmedi.
     pub icons: HashMap<String, Option<Picture>>,
     /// Ayrıntısı açık olan kurulu eklenti.
@@ -70,7 +71,8 @@ impl Plugins {
         self.looking = false;
     }
 
-    pub fn fill(&mut self, list: Vec<Plugin>) {
+    pub fn fill(&mut self, list: Vec<Plugin>, restart: bool) {
+        self.restart = restart;
         for found in &mut self.found {
             found.installed = list
                 .iter()
@@ -175,6 +177,7 @@ impl Shell {
                 .size(px(side))
                 .flex_none()
                 .rounded(round)
+                .bg(c(0xE8ECE3))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => div()
@@ -198,7 +201,7 @@ impl Shell {
         let running = live
             .server()
             .is_some_and(|s| matches!(s.state, State::Running { .. }));
-        let waits = plugins.list.iter().flatten().any(|p| p.waits);
+        let waits = plugins.restart;
         let (left, right) = if plugins.shop {
             self.shop(window, cx)
         } else {
@@ -317,7 +320,7 @@ impl Shell {
                             .relative()
                             .p(px(5.))
                             .rounded(px(38.))
-                            .when(picked, |d| d.bg(gpui::white()))
+                            .when(picked, |d| d.bg(self.accent()))
                             .child(self.badge(plugin.project.as_ref(), &plugin.name, 108.))
                             .when(plugin.newer.is_some(), |d| {
                                 d.child(
@@ -681,6 +684,9 @@ impl Shell {
             .child(fact("Sürüm", offer.version.clone()))
             .child(fact("Boyut", weight(offer.bytes)))
             .when(!offer.needs.is_empty(), |d| d.child(words(format!("Birlikte kurulacak: {}", offer.needs.join(", ")))))
+            .when(!offer.off.is_empty(), |d| {
+                d.child(words(format!("Çalışması için önce şunu aç: {}", offer.off.join(", "))).text_color(c(AMBER)))
+            })
             .children(trial.map(|text| words(text).text_color(c(AMBER))))
             .child(words("Eklentiler sunucunda her şeyi yapabilir. Yalnızca güvendiğin geliştiricilerinkini kur."))
             .child(div().relative().flex().gap(px(9.)).child(install).child(

@@ -249,6 +249,8 @@ pub struct PluginOffer {
     pub page: String,
     /// Birlikte kurulacak zorunlu eklentiler, kurulu olmayanlar.
     pub needs: Vec<String>,
+    /// Kurulu ama kapalı duran zorunlu eklentiler. Açılmazlarsa bu da yüklenmez.
+    pub off: Vec<String>,
 }
 
 /// Süren iş. `done` 0..=1.
@@ -460,6 +462,8 @@ pub enum Reply {
     },
     Plugins {
         plugins: Vec<Plugin>,
+        /// [`Event::Plugins`] ile aynı.
+        restart: bool,
     },
     FoundPlugins {
         found: Vec<FoundPlugin>,
@@ -504,6 +508,9 @@ pub enum Event {
     Plugins {
         server: ServerId,
         plugins: Vec<Plugin>,
+        /// Açık sunucuda çalışanlar listeden farklı: yeniden başlatmak gerekir. Silinen
+        /// eklenti listede olmasa da yeniden başlatana kadar çalışır.
+        restart: bool,
     },
     /// Eklenti kurma, güncelleme ya da silme ilerledi. `None`: bitti.
     PluginWork {

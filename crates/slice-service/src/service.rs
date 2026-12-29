@@ -120,20 +120,21 @@ pub struct Instance {
     map_seen: AtomicU64,
     pub plugins: Plugins,
     /// Arayüze son gösterilen liste. `None`: hiç sorulmadı.
-    shown_plugins: Mutex<Option<Vec<Plugin>>>,
+    /// Son gösterilen liste ve yeniden başlatmak gerekip gerekmediği.
+    shown_plugins: Mutex<Option<(Vec<Plugin>, bool)>>,
     offers: Mutex<Vec<modrinth::Plan>>,
 }
 
 impl Instance {
-    pub fn show_plugins(&self, plugins: &[Plugin]) {
+    pub fn show_plugins(&self, plugins: &[Plugin], restart: bool) {
         let mut shown = self
             .shown_plugins
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *shown = Some(plugins.to_vec());
+        *shown = Some((plugins.to_vec(), restart));
     }
 
-    pub fn shown_plugins(&self) -> Option<Vec<Plugin>> {
+    pub fn shown_plugins(&self) -> Option<(Vec<Plugin>, bool)> {
         let shown = self.shown_plugins.lock();
         shown.unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -380,10 +381,13 @@ impl Service {
                 let backups = self.backups_event(&instance.id);
                 let data = instance.lock();
                 let work = data.busy.as_ref().and_then(|busy| busy.event(&instance.id));
-                let plugins = instance.shown_plugins().map(|plugins| Event::Plugins {
-                    server: instance.id.clone(),
-                    plugins,
-                });
+                let plugins = instance
+                    .shown_plugins()
+                    .map(|(plugins, restart)| Event::Plugins {
+                        server: instance.id.clone(),
+                        plugins,
+                        restart,
+                    });
                 [
                     Event::Server {
                         server: instance.view(&data),

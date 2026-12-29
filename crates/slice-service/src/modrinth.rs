@@ -132,6 +132,8 @@ pub struct Pick {
 pub struct Plan {
     pub minecraft: String,
     pub picks: Vec<Pick>,
+    /// Zorunlu olup zaten kurulu projeler.
+    pub have: HashSet<String>,
 }
 
 /// Özetinden tanınan dosya.
@@ -345,6 +347,7 @@ impl Modrinth {
             bytes: root.bytes,
             page: format!("https://modrinth.com/plugin/{}", about.slug),
             needs: plan.picks[1..].iter().map(|p| p.title.clone()).collect(),
+            off: Vec::new(),
         };
         Ok((offer, plan))
     }
@@ -359,6 +362,7 @@ impl Modrinth {
         files: &HashSet<String>,
     ) -> Result<Plan> {
         let mut seen = HashSet::from([root.project_id.clone()]);
+        let mut have = HashSet::new();
         let mut chosen = vec![root.clone()];
         let mut at = 0;
         while at < chosen.len() {
@@ -384,7 +388,11 @@ impl Modrinth {
                         "{title}, Modrinth'te olmayan \"{name}\" dosyasını da istiyor. Önce onu elle kurun."
                     ));
                 };
-                if installed.contains(&project) || !seen.insert(project.clone()) {
+                if installed.contains(&project) {
+                    have.insert(project);
+                    continue;
+                }
+                if !seen.insert(project.clone()) {
                     continue;
                 }
                 if seen.len() > MAX_NEEDS {
@@ -420,6 +428,7 @@ impl Modrinth {
         Ok(Plan {
             minecraft: minecraft.into(),
             picks: picks.collect::<Result<_>>()?,
+            have,
         })
     }
 
