@@ -15,7 +15,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slice_proto::{
     Ask, BackupReason, Change, Event, Game, Item, Line, LineKind, MapInfo, NewServer, Player,
-    Plugin, Reply, Server, ServerId, State, World,
+    Plugin, Reply, Server, ServerId, Software, State, World,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -32,6 +32,7 @@ use crate::{
     modrinth::{self, Modrinth},
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
+    rules::Rules,
     work::{self, Busy, not_busy},
 };
 
@@ -128,6 +129,7 @@ pub struct Instance {
     shown_plugins: Mutex<Option<(Vec<Plugin>, bool)>>,
     offers: Mutex<Vec<modrinth::Plan>>,
     pub harms: Harms,
+    pub rules: Rules,
 }
 
 impl Instance {
@@ -219,6 +221,8 @@ impl Instance {
             id: self.id.clone(),
             name: record.name.clone(),
             game: record.game,
+            software: Software::Paper,
+            minecraft: version.cloned().unwrap_or_default(),
             version: version.map_or("Paper".into(), |v| format!("Paper {v}")),
             port: record.port,
             slots: record.slots,
@@ -548,7 +552,13 @@ impl Service {
             }),
             Ask::AcceptEula { server } => self.accept_eula(&server),
             Ask::Configure { server, change } => self.configure(&server, change),
-            Ask::Update { server } => self.update(&server),
+            Ask::Update { server, version } => match version {
+                None => self.update(&server),
+                Some(_) => Err("Sürüm seçimi henüz hazır değil.".into()),
+            },
+            Ask::Versions { .. } => Err("Sürüm listesi henüz hazır değil.".into()),
+            Ask::GameSettings { server } => self.game_settings(&server).await,
+            Ask::SetGame { server, change } => self.set_game(&server, change).await,
             Ask::CancelInstall { server } => self.cancel_install(&server),
             Ask::Delete { server, name } => self.delete(&server, &name).await,
             Ask::Map { server, world } => Ok(Reply::Map {
@@ -607,6 +617,9 @@ impl Service {
         if new.game != Game::Minecraft {
             return Err("Şimdilik yalnızca Minecraft kurulabiliyor.".into());
         }
+        if new.software != Software::Paper {
+            return Err("Şimdilik yalnızca Paper kurulabiliyor.".into());
+        }
         let name = checked_name(&new.name)?;
         check_limits(new.port, new.slots, new.memory_mb)?;
         let mut servers = self
@@ -640,6 +653,7 @@ impl Service {
             shown_plugins: Mutex::default(),
             offers: Mutex::default(),
             harms: Harms::default(),
+            rules: Rules::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
@@ -926,7 +940,7 @@ impl Service {
         };
         // Oyun dosyaları bıraktı: bekleyen eklenti değişiklikleri şimdi uygulanır.
         let settled = instance.clone();
-        let _ = tokio::task::spawn_blocking(move || settle_plugins(&settled)).await;
+        let _ = tokio::task::spawn_blocking(move || settle_changes(&settled)).await;
         let again = {
             let mut data = instance.lock();
             data.input = None;
@@ -968,7 +982,7 @@ impl Service {
         write_properties(&instance.folder, &record, false)?;
         let listed = instance.clone();
         let loaded = tokio::task::spawn_blocking(move || {
-            settle_plugins(&listed);
+            settle_changes(&listed);
             listed.plugins.loaded()
         });
         instance.lock().loaded = Some(loaded.await.unwrap_or_default());
@@ -1129,6 +1143,7 @@ fn load(
         shown_plugins: Mutex::default(),
         offers: Mutex::default(),
         harms: Harms::default(),
+        rules: Rules::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,
@@ -1137,7 +1152,7 @@ fn load(
     let saving_off = orphan.is_some() && instance.folder.join(SAVING_OFF).exists();
     if orphan.is_none() {
         instance.mark_saving_off(false);
-        settle_plugins(&instance);
+        settle_changes(&instance);
     }
     let state = if saving_off {
         State::Crashed {
@@ -1167,8 +1182,11 @@ fn load(
     instance
 }
 
-/// Bekleyen eklenti değişikliklerini uygular; sunucu kapalıyken çağrılır.
-fn settle_plugins(instance: &Instance) {
+/// Bekleyen eklenti ve ayar değişikliklerini uygular; sunucu kapalıyken çağrılır.
+fn settle_changes(instance: &Instance) {
+    if let Err(e) = instance.rules.settle(&instance.folder) {
+        instance.say(LineKind::Warn, format!("Oyun ayarı yazılamadı: {e}"));
+    }
     if let Err(e) = instance.plugins.settle() {
         instance.say(
             LineKind::Warn,

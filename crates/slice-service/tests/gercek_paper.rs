@@ -83,6 +83,7 @@ async fn play(service: Service) {
     let server = NewServer {
         name: "Gerçek deneme".into(),
         game: Game::Minecraft,
+        software: Software::Paper,
         version: None,
         port,
         slots: 5,

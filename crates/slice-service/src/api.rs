@@ -153,6 +153,9 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Delete { .. }
                             | Ask::Allow { .. }
                             | Ask::Harms { .. }
+                            | Ask::GameSettings { .. }
+                            | Ask::SetGame { .. }
+                            | Ask::Versions { .. }
                             | Ask::Plugins { .. }
                             | Ask::FindPlugins { .. }
                             | Ask::PluginOffer { .. }

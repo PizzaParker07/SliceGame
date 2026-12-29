@@ -321,6 +321,7 @@ fn new_server() -> NewServer {
     NewServer {
         name: "Köy SMP".into(),
         game: Game::Minecraft,
+        software: Software::Paper,
         version: None,
         port: free_port(),
         slots: 12,
@@ -708,7 +709,10 @@ async fn settings_updates_and_deleting() {
     let properties = || fs::read_to_string(folder.join("server.properties")).unwrap();
     assert!(properties().contains("max-players=12\n"));
 
-    let update = Ask::Update { server: id.clone() };
+    let update = Ask::Update {
+        server: id.clone(),
+        version: None,
+    };
     let delete = |name: &str| Ask::Delete {
         server: id.clone(),
         name: name.into(),
@@ -1241,7 +1245,10 @@ async fn one_job_at_a_time() {
     let server = id.clone();
     for ask in [
         Ask::Start { server: id.clone() },
-        Ask::Update { server: id.clone() },
+        Ask::Update {
+            server: id.clone(),
+            version: None,
+        },
         Ask::Delete {
             server: id.clone(),
             name: "Köy SMP".into(),
@@ -1279,7 +1286,11 @@ async fn a_full_disk_stops_backups_and_updates() {
     c.stop(&id).await;
 
     w.newer.store(true, Ordering::SeqCst);
-    c.done(Ask::Update { server: id.clone() }).await;
+    c.done(Ask::Update {
+        server: id.clone(),
+        version: None,
+    })
+    .await;
     let error = c.work().await.unwrap_err();
     assert!(error.starts_with("Güncellenmedi"), "{error}");
     let record = fs::read_to_string(folder.join("slice.json")).unwrap();
@@ -1292,7 +1303,11 @@ async fn updating_backs_up_first() {
     let c = &mut w.client;
     let id = installed(c).await;
     w.newer.store(true, Ordering::SeqCst);
-    c.done(Ask::Update { server: id.clone() }).await;
+    c.done(Ask::Update {
+        server: id.clone(),
+        version: None,
+    })
+    .await;
     c.work().await.unwrap();
     let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
     assert_eq!(seen.last(), Some(&State::Stopped));
@@ -2288,4 +2303,198 @@ async fn item_icons_are_fetched_once() {
     assert_eq!(get("bread.png").await, 200);
     assert_eq!(get("yok.png").await, 404);
     assert_eq!(shop.asked.lock().unwrap().len(), before);
+}
+
+// ---- Oyun ayarları ----
+
+impl Client {
+    async fn settings(&mut self, server: &ServerId) -> (GameSettings, bool) {
+        let ask = Ask::GameSettings {
+            server: server.clone(),
+        };
+        match self.ask(ask).await {
+            Ok(Reply::GameSettings { settings, restart }) => (settings, restart),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn game_settings_are_read_and_changed() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let set = |change: GameSettings| Ask::SetGame {
+        server: id.clone(),
+        change,
+    };
+    let none = GameSettings::default();
+    let properties = || fs::read_to_string(folder.join("server.properties")).unwrap();
+
+    // Hiç açılmamış sunucuda bilinmeyen uydurulmaz.
+    assert_eq!(c.settings(&id).await, (none, false));
+    let far = GameSettings {
+        view_distance: Some(12),
+        difficulty: Some(Difficulty::Normal),
+        ..none
+    };
+    c.done(set(far)).await;
+    assert!(properties().contains("view-distance=12\n"));
+    assert_eq!(c.settings(&id).await, (far, false));
+    let keep = GameSettings {
+        keep_inventory: Some(true),
+        ..none
+    };
+    assert!(c.ask(set(keep)).await.unwrap_err().contains("açıp"));
+
+    start(c, &id).await;
+    let (seen, restart) = c.settings(&id).await;
+    assert_eq!(
+        (seen.keep_inventory, seen.pvp, seen.fire_spreads),
+        (Some(false), Some(true), Some(true))
+    );
+    assert_eq!(
+        (seen.growth, seen.sleepers, seen.monsters),
+        (Some(3), Some(100), Some(true))
+    );
+    assert_eq!(
+        (seen.difficulty, seen.view_distance, restart),
+        (Some(Difficulty::Easy), Some(12), false)
+    );
+
+    let change = GameSettings {
+        keep_inventory: Some(true),
+        fire_spreads: Some(false),
+        difficulty: Some(Difficulty::Hard),
+        ..none
+    };
+    c.done(set(change)).await;
+    let (seen, restart) = c.settings(&id).await;
+    // Sahte sunucu zorluğu hep Easy bildirir; kurallar gerçekten değişmiştir.
+    assert_eq!(
+        (seen.keep_inventory, seen.fire_spreads, restart),
+        (Some(true), Some(false), false)
+    );
+    let fire = GameSettings {
+        fire_spreads: Some(true),
+        ..none
+    };
+    c.done(set(fire)).await;
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    assert!(log.contains("fire_spread_radius_around_player 0\n"));
+    assert!(
+        log.contains("fire_spread_radius_around_player 64\n"),
+        "önceki uzaklık geri gelir"
+    );
+
+    // Dosyadaki ayar yeniden başlatmayı bekler; çalışan oyunun dosyasına dokunulmaz.
+    let near = GameSettings {
+        view_distance: Some(6),
+        mode: Some(GameMode::Creative),
+        ..none
+    };
+    c.done(set(near)).await;
+    let (seen, restart) = c.settings(&id).await;
+    assert_eq!(
+        (seen.view_distance, seen.mode, restart),
+        (Some(6), Some(GameMode::Creative), true)
+    );
+    assert!(properties().contains("view-distance=12\n"));
+
+    // Konsolda kullanıcının değişikliği görünür, bizim sorularımız görünmez.
+    let history = Ask::History {
+        server: id.clone(),
+        limit: 1000,
+    };
+    let Ok(Reply::History { lines }) = c.ask(history).await else {
+        panic!()
+    };
+    let count = |text: &str| lines.iter().filter(|l| l.text.contains(text)).count();
+    assert_eq!(
+        (count("currently set"), count("keep_inventory is now set")),
+        (0, 1)
+    );
+    assert_eq!(
+        (
+            count("gamerule keep_inventory true"),
+            count("difficulty is")
+        ),
+        (1, 0)
+    );
+
+    // Oyundan değiştirilen kural da duyurulur.
+    c.events.clear();
+    c.console(&id, "gamerule fall_damage false").await;
+    c.event(|e| match e {
+        Event::GameSettings { settings, .. } => (settings.fall_damage == Some(false)).then_some(()),
+        _ => None,
+    })
+    .await;
+
+    c.stop(&id).await;
+    assert!(
+        properties().contains("view-distance=6\n") && properties().contains("gamemode=creative\n")
+    );
+    let (seen, restart) = c.settings(&id).await;
+    assert_eq!(
+        (seen.view_distance, seen.fall_damage, restart),
+        (Some(6), Some(false), false)
+    );
+    let bad = GameSettings {
+        view_distance: Some(64),
+        ..none
+    };
+    assert!(c.ask(set(bad)).await.is_err());
+}
+
+#[tokio::test]
+async fn older_versions_use_older_names() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let id = installed(c).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("eski.txt"), "").unwrap();
+    let properties = folder.join("server.properties");
+    let text = fs::read_to_string(&properties).unwrap() + "pvp=true\n";
+    fs::write(&properties, text).unwrap();
+    start(c, &id).await;
+    let (seen, _) = c.settings(&id).await;
+    assert_eq!(
+        (seen.keep_inventory, seen.pvp, seen.monsters),
+        (Some(false), Some(true), None)
+    );
+    let set = |change: GameSettings| Ask::SetGame {
+        server: id.clone(),
+        change,
+    };
+    let peace = GameSettings {
+        pvp: Some(false),
+        fire_spreads: Some(false),
+        ..GameSettings::default()
+    };
+    c.done(set(peace)).await;
+    let (seen, restart) = c.settings(&id).await;
+    assert_eq!(
+        (seen.pvp, seen.fire_spreads, restart),
+        (Some(false), Some(false), true)
+    );
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    assert!(log.contains("gamerule doFireTick false\n"));
+    let absent = GameSettings {
+        weather_changes: Some(false),
+        ..GameSettings::default()
+    };
+    assert!(
+        c.ask(set(absent))
+            .await
+            .unwrap_err()
+            .contains("bu ayar yok")
+    );
+    c.stop(&id).await;
+    assert!(
+        fs::read_to_string(&properties)
+            .unwrap()
+            .contains("pvp=false\n")
+    );
 }

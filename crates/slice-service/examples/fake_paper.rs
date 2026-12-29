@@ -20,6 +20,58 @@ fn reply(text: &str) {
     info(&format!("{}{text}", if old { "" } else { "System chat: " }));
 }
 
+type Rules = std::collections::HashMap<String, String>;
+
+/// `eski.txt` varsa eski adlar; o sürümlerde PvP ve canavarlar gamerule değildir.
+fn rules() -> Rules {
+    let new = [
+        ("keep_inventory", "false"),
+        ("mob_griefing", "true"),
+        ("pvp", "true"),
+        ("fire_spread_radius_around_player", "64"),
+        ("random_tick_speed", "3"),
+        ("players_sleeping_percentage", "100"),
+        ("advance_time", "true"),
+        ("advance_weather", "true"),
+        ("spawn_monsters", "true"),
+        ("fall_damage", "true"),
+    ];
+    let old = [
+        ("keepInventory", "false"),
+        ("mobGriefing", "true"),
+        ("doFireTick", "true"),
+        ("randomTickSpeed", "3"),
+    ];
+    let old_names = fs::exists("eski.txt").unwrap_or(false);
+    let rules = if old_names { &old[..] } else { &new[..] };
+    rules
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn game_rule(command: &str, rules: &mut Rules) {
+    let old = fs::exists("eski.txt").unwrap_or(false);
+    let (word, colon) = if old {
+        ("Gamerule", ":")
+    } else {
+        ("Game rule", "")
+    };
+    let mut parts = command.split(' ').skip(1);
+    let name = parts.next().unwrap();
+    let Some(value) = rules.get_mut(name) else {
+        reply("Incorrect argument for command");
+        return reply(&format!("...{command}<--[HERE]"));
+    };
+    match parts.next() {
+        None => reply(&format!("{word} {name} is currently set to{colon} {value}")),
+        Some(new) => {
+            *value = new.into();
+            reply(&format!("{word} {name} is now set to{colon} {value}"));
+        }
+    }
+}
+
 /// CoreProtect gibi: kayıttaki satırları işaretler, dünyaya dokunmaz.
 fn undo(command: &str, mode: &str) {
     let undo = command.starts_with("co rollback ");
@@ -70,6 +122,7 @@ fn main() {
     info("Preparing level \"world\"");
     info("Done (1.234s)! For help, type \"help\"");
     let mut saving = true;
+    let mut rules = rules();
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let mut log = fs::OpenOptions::new();
@@ -106,6 +159,9 @@ fn main() {
                 fs::write("whitelist.json", "[]").unwrap();
                 reply("Removed Ali from the whitelist");
             }
+            rule if rule.starts_with("gamerule ") => game_rule(rule, &mut rules),
+            "difficulty" => reply("The difficulty is Easy"),
+            "difficulty hard" => reply("The difficulty has been set to Hard"),
             co if co.starts_with("co ") => undo(co, &mode),
             "yuk" => {
                 std::thread::spawn(|| {

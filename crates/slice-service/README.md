@@ -69,6 +69,15 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - Açık sunucuda `whitelist` komutları kullanılır. Kapalıda dosya değişir; oyuncunun kimliği Mojang'dan sorulur ve yalnızca ad gönderilir. `online-mode=false` ise kimlik oyunun yaptığı gibi addan hesaplanır.
 - Kapıdan dönen oyuncu `Event::Knock` ile duyurulur, aynı ad için 30 saniyede en çok bir kez. Red iletisi `spigot.yml`'de değiştirilmişse tanınmaz.
 
+## Oyun ayarları
+
+`src/rules.rs`.
+
+- Açık sunucuda `gamerule` ve `difficulty` komutlarıyla okunur ve hemen değişir. Sorularımız konsolda görünmez, kullanıcının değişikliği görünür.
+- Kural adının yeni (`keep_inventory`) mi eski (`keepInventory`) mi olduğu oyuna sorulur ve hatırlanır; sürümden tahmin edilmez.
+- Oyun kipi, uçma ve görüş uzaklığı `server.properties` içindedir. PvP ve canavarlar da gamerule'u olmayan sürümlerde oradadır. Açık oyun bu dosyayı kendi belleğinden baştan yazabildiği için değişiklik `slice-oyun.json`'da bekler, süreç bitince dosyaya geçer; o ana kadar `restart` doğrudur.
+- Kapalı sunucuda gamerule'ların son bilinen hâli gösterilir, hiç okunmadıysa `None` kalır ve değiştirilemez.
+
 ## Yedekler
 
 Dosya işleri `src/backup.rs`, iş akışı `src/work.rs`, kaydı durdurma `src/hold.rs` içindedir.

@@ -26,7 +26,7 @@ const KEY: &str = "white-list";
 /// Oyun, adı Mojang'a sorduğu için ekleme birkaç saniye sürebilir.
 const REPLY: Duration = Duration::from_secs(20);
 
-fn property(folder: &Path, key: &str) -> Option<String> {
+pub fn property(folder: &Path, key: &str) -> Option<String> {
     let text = fs::read_to_string(folder.join("server.properties")).ok()?;
     let lines = text.lines().filter_map(|line| line.split_once('='));
     let mut values = lines.filter(|(k, _)| k.trim() == key);
