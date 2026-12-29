@@ -163,6 +163,9 @@ impl Land {
                 ),
             });
         }
+        if words[5] == "remove" && fs::exists("birakma.txt").unwrap() {
+            return reply("Unknown dimension 'x'");
+        }
         let area = numbers(6);
         let mut count = 0;
         for x in area[0]..=area[2] {
