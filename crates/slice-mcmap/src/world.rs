@@ -20,7 +20,7 @@ use crate::surface::{self, Edits, Surface};
 use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCALE};
 
 /// Çizim değişince artır: eski önbellek geçersiz olur.
-const RENDER_VERSION: u64 = 1;
+const RENDER_VERSION: u64 = 2;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 const CHUNKS: i32 = draw::BLOCKS / 16;
@@ -106,8 +106,34 @@ pub fn region_dir(world: &Path, kind: World) -> PathBuf {
         sibling(world, paper).join(old).join("region"),
         world.join(old).join("region"),
     ];
-    let found = places.iter().find(|dir| dir.is_dir());
-    found.unwrap_or(&places[0]).clone()
+    if paper.is_empty() {
+        // Ana dünyanın eski yeri tektir.
+        let used = if region::any(&places[0]) || !places[1].is_dir() {
+            0
+        } else {
+            1
+        };
+        return places[used].clone();
+    }
+    let full = places.map(|dir| (region::any(&dir), dir));
+    match &full {
+        [(true, dir), ..] | [_, (true, dir), (false, _)] | [_, (false, _), (true, dir)] => {
+            dir.clone()
+        }
+        // İkisi de doluysa sunucu türü değiştirilmiştir (Paper ↔ Vanilla, Fabric, Forge):
+        // oyunun şimdi yazdığı, en son değişendir.
+        [_, (true, paper), (true, vanilla)] => {
+            if region::newest(vanilla) > region::newest(paper) {
+                vanilla.clone()
+            } else {
+                paper.clone()
+            }
+        }
+        _ => {
+            let empty = full.iter().find(|(_, dir)| dir.is_dir());
+            empty.unwrap_or(&full[0]).1.clone()
+        }
+    }
 }
 
 /// `job(0..count)` işlerini çekirdeklere böler ve bitmelerini bekler.
@@ -164,6 +190,39 @@ fn read_chunks<T>(
         }
     }
     (found, whole)
+}
+
+/// `dimensions/<ad alanı>/<ad>/region`; adın içinde `/` olabilir.
+pub fn mod_dimensions(world: &Path) -> Vec<(String, PathBuf)> {
+    const MAX_DEPTH: usize = 5;
+    const MAX_FOUND: usize = 256;
+    let folders = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        // Simge bağları izlenmez: döngüye ya da dünyanın dışına çıkabilir.
+        let entries = entries.filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()));
+        let named = entries.filter_map(|e| Some((e.file_name().to_str()?.to_owned(), e.path())));
+        named.collect::<Vec<_>>()
+    };
+    let mut found = Vec::new();
+    for (space, dir) in folders(&world.join("dimensions")) {
+        let mut open: Vec<(String, PathBuf, usize)> = vec![(String::new(), dir, 0)];
+        while let Some((name, dir, depth)) = open.pop() {
+            for (part, path) in folders(&dir) {
+                if part == "region" && !name.is_empty() {
+                    let own = space == "minecraft"
+                        && matches!(&*name, "overworld" | "the_nether" | "the_end");
+                    if !own && region::any(&path) && found.len() < MAX_FOUND {
+                        found.push((format!("{space}:{name}"), path));
+                    }
+                } else if depth < MAX_DEPTH {
+                    let slash = if name.is_empty() { "" } else { "/" };
+                    open.push((format!("{name}{slash}{part}"), path, depth + 1));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 struct Pixels {

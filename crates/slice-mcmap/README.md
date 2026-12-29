@@ -56,24 +56,38 @@ cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # y
 
 ## Okunan biçimler
 
+Biçim her chunk'ın kendisinden anlaşılır; güncellenmiş dünyada eski ve yeni chunk yan yana çizilir.
+
 | Sürüm | Fark |
 |---|---|
-| 1.18 – 1.21 | `region`, `DIM-1`, `DIM1`; eski Paper'da `<dünya>_nether/DIM-1`, `<dünya>_the_end/DIM1` |
-| 26.1 | Her boyut `dimensions/minecraft/<ad>/region` altında |
+| 1.13 – 1.15 | `Level` sarmalı, dizinleri kelimeler arasında taşan `BlockStates`, sayı biyomlar |
+| 1.16 – 1.17 | `Level` sarmalı, dizinler taşmaz, sayı biyomlar |
+| 1.18 – 26.2 | Kökte `sections`, biyomlar bölüm içinde palet |
 | 26.3 | Palette `Name`/`Properties` yerine `id`/`properties`, varsayılan durum düz metin |
 | 26.4 | `Status` → `status`; biyomlar 4×4×4 hücre yerine blok başına |
 
-Klasör düzeni [Paper duyurusundan](https://papermc.io/news/26-1), chunk alanları
-[Minecraft Wiki](https://minecraft.wiki/w/Chunk_format)'den alındı. `fastanvil` kullanılmadı: son sürümü (0.32)
-26.3 ve sonrasının palet alanlarını tanımıyor.
+Klasör şu sırayla seçilir:
+
+1. `dimensions/minecraft/<ad>/region` (26.1 ve sonrası), içinde bölge dosyası varsa.
+2. Paper'ın `<dünya>_nether/DIM-1/region` ve `<dünya>_the_end/DIM1/region` klasörleri ya da Vanilla,
+   Fabric ve Forge'un `DIM-1/region`, `DIM1/region` klasörleri. İkisi de doluysa en son yazılan.
+
+Ana dünyanın eski yeri `region`'dır. `mod_dimensions()` modların eklediği boyutları listeler ama
+`Map` onları henüz çizmez.
+
+Klasör düzeni [Paper duyurusundan](https://papermc.io/news/26-1), chunk alanları ve biyom numaraları
+[Minecraft Wiki](https://minecraft.wiki/w/Chunk_format)'den alındı. `fastanvil` kullanılmadı: son
+sürümü (0.32) 26.3 ve sonrasının palet alanlarını tanımıyor.
 
 Zlib, gzip, sıkıştırmasız, LZ4 ve ayrı `.mcc` dosyaları okunur. Bozuk, yarım, yanlış yere yazılmış
 ya da üretimi bitmemiş chunk saydam kalır.
 
 ## Renkler
 
-Hepsi `src/blocks.rs` ve `src/biomes.rs` içinde elle seçildi; oyunun dosyalarından alınmadı.
-Tabloda olmayan blok adına bakılarak tahmin edilir, o da olmazsa nötr gri çizilir.
+Hepsi `src/blocks.rs` ve `src/biomes.rs` içinde elle seçildi; oyunun ya da modların dosyalarından
+alınmadı. Tabloda olmayan blok adındaki kelimelerden tahmin edilir: malzeme (`copper`, `marble`,
+`maple`), boya (`red_`), biçim (`_ore`, `_leaves`, `_slab`, `glass`). Hiçbiri tanınmazsa mod bloğu,
+modunun ad alanından türeyen griye yakın bir tonda çizilir; aynı modun blokları birlikte durur.
 
 ## Bilinen eksikler
 
@@ -82,7 +96,8 @@ Tabloda olmayan blok adına bakılarak tahmin edilir, o da olmazsa nötr gri çi
 - LZ4 yalnızca elle yazılmış küçük bir örnekle denendi.
 - Üst zoom'un ilk isteği altındaki bütün karoları çizer. Zoom 5 bin karo demektir; büyük dünyada
   servis bunları önceden, arka planda istemeli.
-- 1.18 öncesi chunk'lar (dünya yükseltilmiş ama o bölgeye gidilmemişse) saydam kalır.
+- 1.13 – 1.17 biçimi yalnızca sentetik dünyada denendi. 1.13 öncesi (sayı bloklar) saydam kalır.
+- 1.18 öncesinde modların eklediği biyomlar ova renginde çizilir: numaraları dünyaya göre değişir.
 - Nether'da tavanın altındaki ilk 8 bloktan yüksek boşluğun zemini çizilir; tavanın üstündeki
   yapılar ve alt kattaki mağaralar görünmez.
 - Zoom 0'da gölge en çok 8 blok uzar. Veri paketiyle eklenen boyutlar okunmaz.

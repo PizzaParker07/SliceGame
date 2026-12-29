@@ -51,6 +51,31 @@ pub fn index(name: &str) -> u8 {
     found.unwrap_or(last) as u8
 }
 
+/// 1.18 öncesindeki sabit sayı numaraları. Mod biyomlarının numarası dünyaya göre değiştiği için
+/// bilinmeyen sayılır.
+pub fn from_number(number: i32) -> u8 {
+    index(match number {
+        2 | 17 | 130 => "desert",
+        3 | 20 | 34 | 131 | 162 => "windswept",
+        4 | 18 => "forest",
+        5 | 19 | 32 | 33 | 133 | 160 | 161 => "taiga",
+        6 | 134 => "swamp",
+        10 | 11 | 50 | 140 => "frozen",
+        12 | 13 | 26 | 30 | 31 | 158 => "snowy",
+        14 | 15 => "mushroom",
+        21..=23 | 149 | 151 | 168 | 169 => "jungle",
+        27 | 28 | 155 | 156 => "birch",
+        29 | 157 => "dark_forest",
+        35 | 36 | 163 | 164 => "savanna",
+        37..=39 | 165..=167 => "badlands",
+        44 | 47 => "warm_ocean",
+        45 | 48 => "lukewarm",
+        46 | 49 => "cold_ocean",
+        132 => "flower_forest",
+        _ => "",
+    })
+}
+
 pub fn get(index: u8) -> &'static Biome {
     &TABLE[(index as usize).min(TABLE.len() - 1)].1
 }
@@ -65,5 +90,8 @@ mod tests {
         assert_eq!(index("minecraft:old_growth_birch_forest"), index("birch"));
         assert_eq!(index("minecraft:plains"), 23);
         assert_eq!(index("mod:unknown"), 23);
+        assert_eq!(from_number(1), index("plains"));
+        assert_eq!(from_number(6), index("swamp"));
+        assert_eq!(from_number(-1), index("plains"));
     }
 }

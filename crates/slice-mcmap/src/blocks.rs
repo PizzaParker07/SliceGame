@@ -174,8 +174,8 @@ const SHAPES: [&str; 5] = ["_stairs", "_slab", "_wall", "_pressure_plate", "_but
 
 /// `name` için görünüş. `minecraft:` öneki olabilir; başka ad alanlarında ad üzerinden tahmin edilir.
 pub fn style(name: &str, props: Props) -> Style {
-    let name = name.rsplit_once(':').map_or(name, |(_, name)| name);
-    let mut style = plain(name, props);
+    let (space, name) = name.split_once(':').unwrap_or(("minecraft", name));
+    let mut style = plain(space, name, props);
     if props.unlit {
         style.glow = false;
     }
@@ -201,8 +201,21 @@ pub fn parse(state: &str) -> Style {
     style(name.trim(), props)
 }
 
-fn plain(name: &str, props: Props) -> Style {
+fn plain(space: &str, name: &str, props: Props) -> Style {
     let name = name.strip_prefix("waxed_").unwrap_or(name);
+    let name = name.strip_prefix("infested_").unwrap_or(name);
+    if let Some(plant) = name.strip_prefix("potted_") {
+        let plant = plain(space, plant, props);
+        let texture = match plant.layer {
+            Layer::Over => plant.texture,
+            _ => Texture::Post,
+        };
+        return Style {
+            texture,
+            layer: Layer::Over,
+            ..plant
+        };
+    }
     if let Some(style) = exact(name, props) {
         return style;
     }
@@ -212,10 +225,10 @@ fn plain(name: &str, props: Props) -> Style {
     if let Some(style) = wooden(name, props) {
         return style;
     }
-    if let Some(style) = shaped(name, props) {
+    if let Some(style) = shaped(space, name, props) {
         return style;
     }
-    guess(name)
+    guess(space, name)
 }
 
 fn exact(name: &str, props: Props) -> Option<Style> {
@@ -236,7 +249,7 @@ fn exact(name: &str, props: Props) -> Option<Style> {
         "mycelium" => solid(0x786a70, Rough),
         "mud" | "muddy_mangrove_roots" => solid(0x3d393c, Rough),
         "packed_mud" => solid(0x8e6b50, Rough),
-        "dirt_path" => solid(0xa88d58, Rough),
+        "dirt_path" | "grass_path" => solid(0xa88d58, Rough),
         "farmland" => solid(0x5f4128, Crop),
         "clay" => solid(0xa0a6b3, Smooth),
         "sand" => solid(0xdccf96, Smooth),
@@ -252,7 +265,7 @@ fn exact(name: &str, props: Props) -> Option<Style> {
         "pale_moss_block" => solid(0x6d7369, Rough),
 
         // Taşlar
-        "stone" | "infested_stone" | "smooth_stone" => solid(0x868686, Rough),
+        "stone" | "smooth_stone" => solid(0x868686, Rough),
         "granite" | "polished_granite" => solid(0x966a58, Rough),
         "diorite" | "polished_diorite" => solid(0xbebebf, Rough),
         "andesite" | "polished_andesite" => solid(0x888a88, Rough),
@@ -293,6 +306,7 @@ fn exact(name: &str, props: Props) -> Option<Style> {
         "nether_bricks" | "cracked_nether_bricks" | "chiseled_nether_bricks" => {
             solid(0x33191d, Bricks)
         }
+        "nether_brick_fence" => over(0x33191d, Post),
         "red_nether_bricks" => solid(0x4d0a0c, Bricks),
         "basalt" | "polished_basalt" | "smooth_basalt" => solid(0x514f54, Rough),
         "blackstone" | "gilded_blackstone" => solid(0x2d272e, Rough),
@@ -523,18 +537,20 @@ fn wooden(name: &str, props: Props) -> Option<Style> {
     })
 }
 
-fn shaped(name: &str, props: Props) -> Option<Style> {
+fn shaped(space: &str, name: &str, props: Props) -> Option<Style> {
     let (shape, base) = SHAPES
         .iter()
         .find_map(|shape| Some((*shape, name.strip_suffix(shape)?)))?;
     // "stone_brick_stairs" → "stone_bricks", "purpur_slab" → "purpur_block".
     let bricks = base.ends_with("brick") || base.ends_with("tile");
     let style = if bricks {
-        plain(&format!("{base}s"), props)
+        plain(space, &format!("{base}s"), props)
     } else {
         exact(base, props)
             .or_else(|| exact(&format!("{base}_block"), props))
-            .unwrap_or_else(|| guess(base))
+            .or_else(|| wooden(base, props))
+            .or_else(|| dyed(base))
+            .unwrap_or_else(|| guess(space, base))
     };
     Some(match shape {
         "_wall" => Style {
@@ -556,113 +572,401 @@ fn shaped(name: &str, props: Props) -> Option<Style> {
     })
 }
 
+/// Adındaki kelimelerden rengi çıkan malzemeler. Önce yazılan kazanır: "exposed_copper" bakır değil
+/// kararmış bakırdır, "copper_ore" ise önce cevher olarak ele alınır.
+const MATERIALS: [(&str, u32); 124] = [
+    ("exposed", 0xa17e68),
+    ("weathered", 0x6c9a6e),
+    ("oxidized", 0x52a284),
+    ("copper", 0xc06b4f),
+    ("deepslate", 0x4f4f54),
+    ("blackstone", 0x2d272e),
+    ("netherrack", 0x7a2b2b),
+    ("nether", 0x7a2b2b),
+    ("basalt", 0x514f54),
+    ("tuff", 0x6c6e66),
+    ("resin", 0xe0641c),
+    ("cinnabar", 0xa53a30),
+    ("sulfur", 0xd6c244),
+    ("soulshale", 0x54443a),
+    ("soul", 0x54443a),
+    ("quartz", 0xece6df),
+    ("purpur", 0xaa7eaa),
+    ("prismarine", 0x639c92),
+    ("calcite", 0xdee0dc),
+    ("sandstone", 0xdacb98),
+    ("sand", 0xdacb98),
+    ("snow", 0xf0f5f8),
+    ("ice", 0x8db1ea),
+    ("moss", 0x5c7030),
+    ("mud", 0x6e5646),
+    ("dirt", 0x866043),
+    ("terracotta", 0x985e44),
+    // Metaller
+    ("rose_gold", 0xe0a08a),
+    ("iron", 0xdcdcdc),
+    ("gold", 0xf4d03c),
+    ("netherite", 0x433e42),
+    ("tin", 0xb9c4c9),
+    ("lead", 0x545a72),
+    ("silver", 0xc9d3dc),
+    ("steel", 0x8e979e),
+    ("brass", 0xd0a24a),
+    ("bronze", 0xb27a3c),
+    ("zinc", 0xa9bcb0),
+    ("nickel", 0xb6b493),
+    ("aluminum", 0xcfd4d8),
+    ("aluminium", 0xcfd4d8),
+    ("titanium", 0xa7abb8),
+    ("tungsten", 0x4c5257),
+    ("platinum", 0xd2dfe4),
+    ("cobalt", 0x2f5fb4),
+    ("uranium", 0x7f9a4a),
+    ("osmium", 0x9fb3c4),
+    ("invar", 0xadb3ac),
+    ("electrum", 0xe6d376),
+    ("constantan", 0xb98552),
+    ("rust", 0x9a5230),
+    ("metal", 0x92989c),
+    // Taşlar ve mücevherler
+    ("coal", 0x2a2a2d),
+    ("diamond", 0x64e0d8),
+    ("emerald", 0x2fc75a),
+    ("lapis", 0x24478f),
+    ("redstone", 0xb01c0a),
+    ("amethyst", 0x8763c0),
+    ("ruby", 0xb8263c),
+    ("sapphire", 0x2f55c0),
+    ("topaz", 0xe0a02e),
+    ("peridot", 0x7fae3c),
+    ("jade", 0x4f9a70),
+    ("amber", 0xd98c22),
+    ("obsidian", 0x1b1428),
+    ("onyx", 0x24222a),
+    ("marble", 0xe4e2de),
+    ("limestone", 0xcfc6ad),
+    ("chalk", 0xe8e6de),
+    ("travertine", 0xd8c4a4),
+    ("slate", 0x525a62),
+    ("shale", 0x5d6066),
+    ("gneiss", 0x9a938c),
+    ("schist", 0x6f7470),
+    ("gabbro", 0x57595a),
+    ("scoria", 0x4d3632),
+    ("scorchia", 0x37323a),
+    ("granite", 0x966a58),
+    ("diorite", 0xbebebf),
+    ("andesite", 0x888a88),
+    ("salt", 0xe8dcd8),
+    ("ash", 0x6a6764),
+    ("peat", 0x43301f),
+    ("silt", 0x9a8a70),
+    ("clay", 0xa0a6b3),
+    ("gravel", 0x857f7c),
+    ("soil", 0x745238),
+    ("rock", 0x868686),
+    ("cobblestone", 0x808080),
+    ("stone", 0x868686),
+    // İşlenmiş
+    ("asphalt", 0x3c3d40),
+    ("concrete", 0xa4a5a2),
+    ("cement", 0xa4a5a2),
+    ("plaster", 0xe6e0d2),
+    ("porcelain", 0xeeeae4),
+    ("thatch", 0xb99a4e),
+    ("straw", 0xcfae4a),
+    ("hay", 0xc6a22c),
+    ("wicker", 0xb08a52),
+    ("leather", 0x8a5632),
+    ("paper", 0xe8e0c8),
+    ("cardboard", 0xb08c5c),
+    ("rubber", 0x35332f),
+    ("plastic", 0xd5d5d0),
+    ("wool", 0xe6e8e8),
+    ("cloth", 0xd9d4c8),
+    ("bone", 0xdcd8c0),
+    ("wax", 0xe6c46c),
+    ("honey", 0xe59a2c),
+    ("cheese", 0xf0c44e),
+    ("chocolate", 0x5a341f),
+    ("sugar", 0xf0eeea),
+    ("flesh", 0xa8504c),
+    ("slime", 0x70bd5c),
+    ("coral", 0xe07a70),
+    ("mushroom", 0x9c7553),
+    ("bamboo", 0xc4ad53),
+    ("brick", 0x97604f),
+    ("oil", 0x1c1a1c),
+    ("lava", 0xd9601a),
+    ("plank", 0xa9804c),
+    ("wood", 0x8a6a40),
+    ("wooden", 0xa9804c),
+    ("log", 0x6b5230),
+];
+
+/// Modların sık eklediği ağaçlar: tahta, kabuk.
+const MOD_WOODS: [(&str, u32, u32); 20] = [
+    ("maple", 0xb98552, 0x6f5a44),
+    ("pine", 0xc49a5e, 0x5c4430),
+    ("fir", 0xb08a5c, 0x54402e),
+    ("cedar", 0xb06a42, 0x6e4a36),
+    ("redwood", 0x9c4a34, 0x6a3626),
+    ("willow", 0xa39a62, 0x5a5640),
+    ("palm", 0xc89a58, 0x8a7350),
+    ("mahogany", 0x7e3a2a, 0x54342a),
+    ("walnut", 0x6e4c34, 0x4a3828),
+    ("ebony", 0x3a302e, 0x2a2422),
+    ("teak", 0xa8783e, 0x6e5a40),
+    ("cypress", 0xc0a070, 0x6a5444),
+    ("aspen", 0xd8c69a, 0xcfcabb),
+    ("elm", 0xb4905c, 0x64523e),
+    ("beech", 0xd0ac7a, 0x9a948a),
+    ("hazel", 0xb58e60, 0x7a6a56),
+    ("chestnut", 0x9a6a42, 0x5e4a3a),
+    ("baobab", 0xb08a60, 0x86705a),
+    ("eucalyptus", 0xc28a6a, 0xb4a690),
+    ("jacaranda", 0xcab09a, 0x7a6a62),
+];
+
+const PLANTS: [&str; 22] = [
+    "sapling",
+    "vine",
+    "bush",
+    "shrub",
+    "grass",
+    "fern",
+    "clover",
+    "sprout",
+    "reed",
+    "cattail",
+    "root",
+    "weed",
+    "plant",
+    "berry",
+    "barley",
+    "herb",
+    "ivy",
+    "lichen",
+    "stalk",
+    "sedge",
+    "moss_carpet",
+    "propagule",
+];
+const FLOWERS: [&str; 14] = [
+    "flower", "tulip", "mushroom", "rose", "lily", "daisy", "orchid", "lavender", "iris", "violet",
+    "petal", "blossom", "bloom", "fungus",
+];
+const THIN: [&str; 24] = [
+    "fence", "gate", "bar", "chain", "sign", "head", "skull", "door", "pot", "rod", "pipe",
+    "cable", "wire", "conduit", "duct", "lever", "post", "pole", "statue", "banner", "railing",
+    "ladder", "shaft", "cogwheel",
+];
+
+/// Ad, `_`, `/`, `.` ve `-` ile ayrılmış kelimelerdir; "device" içinde "ice" aranmaz.
+struct Words<'a>(Vec<&'a str>);
+
+impl Words<'_> {
+    /// `word` "rose_gold" gibi birden çok kelime olabilir. Çoğul `s` yok sayılır.
+    fn has(&self, word: &str) -> bool {
+        let count = word.split('_').count();
+        let same = |a: &str, b: &str| a == b || a.strip_suffix('s') == Some(b);
+        let mut groups = self.0.windows(count);
+        groups.any(|group| group.iter().zip(word.split('_')).all(|(a, b)| same(a, b)))
+    }
+
+    fn ends(&self, words: &[&str]) -> bool {
+        let last = Words(self.0.last().copied().into_iter().collect());
+        words.iter().any(|word| last.has(word))
+    }
+
+    fn find<'t, T>(&self, table: &'t [T], name: impl Fn(&T) -> &str) -> Option<&'t T> {
+        table.iter().find(|row| self.has(name(row)))
+    }
+}
+
+fn blend(a: [u8; 3], b: [u8; 3], percent: u32) -> [u8; 3] {
+    std::array::from_fn(|i| ((a[i] as u32 * (100 - percent) + b[i] as u32 * percent) / 100) as u8)
+}
+
 /// Tablodan sonra eklenen ya da mod blokları için ada bakan son çare.
-fn guess(name: &str) -> Style {
+fn guess(space: &str, name: &str) -> Style {
     use Texture::*;
-    let has = |part: &str| name.contains(part);
-    let ends = |part: &str| name.ends_with(part);
-    if ends("_air") {
+    let words = Words(
+        name.split(['_', '/', '.', '-'])
+            .filter(|w| !w.is_empty())
+            .collect(),
+    );
+    let paint = |rgb: [u8; 3], style: Style| Style { rgb, ..style };
+    // "light_blue", "blue"dan önce denenmeli.
+    let dye = DYES
+        .iter()
+        .filter(|(dye, _)| words.has(dye))
+        .max_by_key(|(dye, _)| dye.len())
+        .map(|(_, rgb)| hex(*rgb));
+    if words.ends(&["air"]) {
         return AIR;
     }
-    if ends("_leaves") {
-        return tinted(solid(0x3f7d2a, Leaves), Tint::Foliage);
+
+    // Bitkiler
+    if words.ends(&["leaves", "leaf", "foliage"]) {
+        return match dye {
+            // Sonbahar ve çiçekli ağaçlar; yeşil olan biyoma uyar.
+            Some(rgb) if !words.has("green") => {
+                paint(blend(rgb, hex(0x5a7a30), 25), solid(0, Leaves))
+            }
+            _ => tinted(solid(0x3f7d2a, Leaves), Tint::Foliage),
+        };
     }
-    if ends("_sapling") || ends("_vines") || ends("_vine") || ends("_bush") || ends("_grass") {
-        return over(0x4c8a30, Tuft);
+    if name.ends_with("grass_block") {
+        return tinted(solid(0x6ea83c, Grass), Tint::Grass);
     }
-    if ends("_flower") || ends("_tulip") || ends("_mushroom") || name.starts_with("potted_") {
-        return over(0xd98f3a, Flower);
+    if words.ends(&["crop"]) {
+        return over(0x5b9a34, Crop);
     }
-    if ends("_torch") || ends("_lantern") || ends("_candle") || ends("candle_cake") {
-        return glowing(over(0xffe9a8, Torch));
+    if words.ends(&FLOWERS) {
+        let purple = ["lavender", "violet", "iris"]
+            .iter()
+            .any(|word| words.has(word));
+        let rgb = if purple { 0x9a7ad8 } else { 0xd98f3a };
+        return paint(dye.unwrap_or(hex(rgb)), over(0, Flower));
     }
-    if ends("_fence") || ends("_fence_gate") || ends("_bars") || ends("_chain") || ends("_sign") {
-        return over(0x7d6a50, Post);
+    if words.ends(&PLANTS) {
+        return paint(dye.unwrap_or(hex(0x4c8a30)), over(0, Tuft));
     }
-    if ends("_carpet") {
-        return over(0xb0a890, Cover);
+
+    // İnce ya da saydam şeyler
+    if words.ends(&["torch", "lantern", "candle", "lamp"]) || name.ends_with("candle_cake") {
+        let style = if words.ends(&["lamp"]) {
+            solid(0xe0c890, Bricks)
+        } else {
+            over(0xffe9a8, Torch)
+        };
+        return glowing(style);
     }
-    if has("glass") {
-        return over(0xcfe6ea, Glass);
+    if words.ends(&["carpet", "rug", "mat"]) {
+        return paint(dye.unwrap_or(hex(0xb0a890)), over(0, Cover));
     }
-    if ends("_rail") {
+    if words.has("glass") || words.ends(&["pane", "window"]) {
+        return paint(dye.unwrap_or(hex(0xcfe6ea)), over(0, Glass));
+    }
+    if words.ends(&["rail", "track"]) {
         return over(0x9a8f80, Rail);
     }
-    if ends("_head") || ends("_skull") || ends("_door") || ends("_pot") || ends("lightning_rod") {
-        return over(0x8d8272, Post);
-    }
-    if has("amethyst") {
+    if words.has("amethyst") && words.ends(&["cluster", "bud"]) {
         return over(0xa98ae0, Tuft);
     }
-    if has("icicle") || has("ice_crystal") || has("dripstone") || ends("_spike") {
-        return over(if has("ic") { 0xa9c8f4 } else { 0x9c8a60 }, Torch);
+    if words.ends(&["icicle", "crystal", "spike", "dripstone", "stalactite"]) {
+        let cold = words.has("ice") || words.has("icicle");
+        let rgb = if cold {
+            hex(0xa9c8f4)
+        } else {
+            dye.unwrap_or(hex(0x9c8a60))
+        };
+        return paint(rgb, over(0, Torch));
     }
-    if has("coral") {
+    if words.has("coral") {
         let rgb = [
             ("dead", 0x847c78),
             ("tube", 0x3258cc),
             ("brain", 0xcc5a9c),
             ("bubble", 0xa31aa0),
             ("fire", 0xa8252e),
+            ("horn", 0xd6c644),
         ];
-        let rgb = rgb
-            .iter()
-            .find(|c| name.starts_with(c.0))
-            .map_or(0xd6c644, |c| c.1);
-        return if ends("_block") {
-            solid(rgb, Rough)
-        } else {
-            over(rgb, Tuft)
-        };
+        let rgb = words.find(&rgb, |c| c.0).map(|c| hex(c.1));
+        let rgb = rgb.or(dye).unwrap_or(hex(0xe07a70));
+        let block = words.ends(&["block"]);
+        return paint(
+            rgb,
+            if block {
+                solid(0, Rough)
+            } else {
+                over(0, Tuft)
+            },
+        );
     }
 
-    let texture = if has("brick") || has("tile") || has("cobble") || has("chiseled") {
+    // Kaynağa göre renk: önce bilinen ağaç, sonra malzeme, sonra boya.
+    let own = tone(space, name);
+    let wood = words.find(&MOD_WOODS, |w| w.0).map(|w| (w.1, w.2));
+    let wood = wood.or(words.find(&WOODS, |w| w.0).map(|w| (w.1, w.2)));
+    let bark = words.ends(&["log", "wood", "stem", "bark", "trunk"]);
+    let known = words.find(&MATERIALS, |m| m.0).map(|m| hex(m.1));
+    let rgb = if let Some((planks, log)) = wood {
+        // Dik kütüğün üstünden iç rengi görünür.
+        let inside = !bark || words.has("stripped") || words.ends(&["log", "stem"]);
+        Some(hex(if inside { planks } else { log }))
+    } else if words.ends(&["planks", "plank"]) || bark {
+        // Tanınmayan ağaç: tahtaya benzesin ama öbürlerinden ayrılsın.
+        Some(blend(hex(if bark { 0x6b5230 } else { 0xa9804c }), own, 22))
+    } else {
+        known
+    };
+    let rgb = match (rgb, dye) {
+        // "red_marble": boyanmış malzeme.
+        (Some(rgb), Some(dye)) => Some(blend(rgb, dye, 65)),
+        (rgb, dye) => rgb.or(dye.map(|dye| blend(dye, hex(0x868686), 15))),
+    };
+
+    if words.ends(&["ore"]) {
+        let host = [
+            ("deepslate", 0x4f4f54),
+            ("netherrack", 0x7a2b2b),
+            ("nether", 0x7a2b2b),
+            ("end", 0xe0dfa6),
+        ];
+        let host = words.find(&host, |h| h.0).map_or(0x868686, |h| h.1);
+        return paint(blend(hex(host), rgb.unwrap_or(own), 25), solid(0, Rough));
+    }
+    if words.ends(&THIN) {
+        return paint(rgb.unwrap_or(hex(0x8d8272)), over(0, Post));
+    }
+
+    let any = |list: &[&str]| list.iter().any(|word| words.has(word));
+    let texture = if any(&[
+        "brick",
+        "tile",
+        "cobble",
+        "cobbled",
+        "cobblestone",
+        "chiseled",
+        "pillar",
+    ]) {
         Bricks
-    } else if ends("_planks") || has("wood") {
-        Planks
-    } else if ends("_log") || ends("_stem") {
+    } else if words.ends(&["log", "stem", "trunk"]) {
         LogTop
-    } else if ends("_wool") || has("polished") || has("smooth") || ends("concrete") {
+    } else if wood.is_some() || any(&["planks", "plank", "wood", "wooden", "crate", "barrel"]) {
+        Planks
+    } else if words.ends(&["wool", "concrete", "block", "casing", "metal"])
+        || any(&["polished", "smooth", "cut"])
+    {
         Smooth
     } else {
         Rough
     };
-    const PARTS: [(&str, u32); 30] = [
-        ("exposed", 0xa17e68),
-        ("weathered", 0x6c9a6e),
-        ("oxidized", 0x52a284),
-        ("copper", 0xc06b4f),
-        ("deepslate", 0x4f4f54),
-        ("nether", 0x7a2b2b),
-        ("blackstone", 0x2d272e),
-        ("basalt", 0x514f54),
-        ("tuff", 0x6c6e66),
-        ("resin", 0xe0641c),
-        ("cinnabar", 0xa53a30),
-        ("sulfur", 0xd6c244),
-        ("soul", 0x54443a),
-        ("quartz", 0xece6df),
-        ("purpur", 0xaa7eaa),
-        ("prismarine", 0x639c92),
-        ("calcite", 0xdee0dc),
-        ("red_sand", 0xb9631f),
-        ("sand", 0xdacb98),
-        ("snow", 0xf0f5f8),
-        ("ice", 0x8db1ea),
-        ("moss", 0x5c7030),
-        ("mud", 0x6e5646),
-        ("dirt", 0x866043),
-        ("wool", 0xe6e8e8),
-        ("planks", 0xa9804c),
-        ("log", 0x6b5230),
-        ("wood", 0x8a6a40),
-        ("terracotta", 0x985e44),
-        ("stone", 0x868686),
-    ];
-    match PARTS.iter().find(|(part, _)| has(part)) {
-        Some((_, rgb)) => solid(*rgb, texture),
-        None => UNKNOWN,
+    match rgb {
+        Some(rgb) => paint(rgb, solid(0, texture)),
+        None if space == "minecraft" => UNKNOWN,
+        None => paint(own, solid(0, texture)),
     }
+}
+
+/// Hiç tanınmayan mod bloğu: griye yakın, her modun kendi soluk tonunda. Belirli bir malzeme sanılmaz
+/// ama aynı modun yapıları birlikte durur, komşu blokların tonu da biraz ayrılır.
+fn tone(space: &str, name: &str) -> [u8; 3] {
+    let hash = |text: &str| {
+        let bytes = text.bytes();
+        let hash = bytes.fold(0x811c_9dc5u32, |h, b| {
+            (h ^ b as u32).wrapping_mul(0x0100_0193)
+        });
+        hash ^ hash >> 15
+    };
+    let hue = (hash(space) % 360) as f32;
+    let light = 118.0 + (hash(name) % 36) as f32;
+    [0.0, 120.0, 240.0].map(|angle: f32| {
+        let wave = (hue - angle).to_radians().cos();
+        (light * (1.0 + 0.08 * wave)) as u8
+    })
 }
 
 #[cfg(test)]
@@ -693,8 +997,45 @@ mod tests {
         assert_eq!(of("mod:maple_planks").texture, Texture::Planks);
         assert_eq!(of("mod:maple_leaves").tint, Tint::Foliage);
         assert_eq!(of("mod:azure_wool").texture, Texture::Smooth);
-        assert_eq!(of("mod:zorp"), UNKNOWN);
+        // Tanınmayan: griye yakın, modun kendi tonu, tekrarlanabilir.
+        let zorp = of("mod:zorp");
+        assert_eq!(zorp, of("mod:zorp"));
+        assert_ne!(zorp.rgb, of("other:zorp").rgb);
+        let [low, high] = [zorp.rgb.iter().min(), zorp.rgb.iter().max()].map(|v| *v.unwrap());
+        assert!(high - low < 45 && low > 85 && high < 180, "{zorp:?}");
+        assert_eq!(of("minecraft:zorp"), UNKNOWN);
         assert_eq!(of(""), UNKNOWN);
+    }
+
+    #[test]
+    fn mod_blocks_look_like_their_names() {
+        let near = |name: &str, rgb: u32, limit: i32| {
+            let style = of(name);
+            let far = |i: usize| (style.rgb[i] as i32 - hex(rgb)[i] as i32).abs();
+            assert!((0..3).all(|i| far(i) <= limit), "{name}: {style:?}");
+        };
+        near("create:zinc_block", 0xa9bcb0, 0);
+        near("quark:limestone_brick_stairs", 0xcfc6ad, 0);
+        near("mod:marble_slab", 0xe4e2de, 0);
+        near("mod:silver_ore", 0x868686, 30);
+        near("mod:deepslate_tin_ore", 0x4f4f54, 32);
+        near("mod:stripped_maple_log", 0xb98552, 0);
+        near("mod:maple_wood", 0x6f5a44, 0);
+        near("mod:dark_oak_crate", 0x4f331b, 0);
+        assert_eq!(of("mod:limestone_bricks").texture, Texture::Bricks);
+        assert_eq!(of("mod:maple_slab").texture, Texture::Planks);
+        let red = of("mod:red_marble").rgb;
+        assert!(red[0] > red[1] + 50 && red[0] > red[2] + 50);
+        assert_eq!(of("mod:light_blue_stained_glass").rgb, hex(0x4aaed8));
+        assert_eq!(of("mod:light_blue_glass").rgb, hex(0x4aaed8));
+        assert_eq!(of("mod:light_blue_glass").layer, Layer::Over);
+        assert_eq!(of("mod:orange_maple_leaves").tint, Tint::None);
+        assert_eq!(of("mod:alpine_grass_block").tint, Tint::Grass);
+        assert_eq!(of("mod:copper_pipe").layer, Layer::Over);
+        assert_ne!(of("mod:purple_heart_planks").rgb, of("mod:zorp_planks").rgb);
+        // Kelime içinde geçen parça sayılmaz.
+        assert_eq!(of("mod:device").rgb, tone("mod", "device"));
+        assert_eq!(of("mod:sandwich_maker").rgb, tone("mod", "sandwich_maker"));
     }
 
     #[test]

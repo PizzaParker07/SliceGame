@@ -62,6 +62,12 @@ pub fn last_write(world: &Path) -> Option<(std::time::SystemTime, u64)> {
     stats.reduce(|a, b| (a.0.max(b.0), a.1 + b.1))
 }
 
+/// Modların ve veri paketlerinin eklediği, en az bir bölgesi olan boyutlar: ("aether:the_aether",
+/// bölge klasörü), ada göre sıralı. [`Map`] bunları henüz çizmez.
+pub fn mod_dimensions(world: &Path) -> Vec<(String, PathBuf)> {
+    world::mod_dimensions(world)
+}
+
 /// Diskteki dünyanın üstüne konan tek blok.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockChange {

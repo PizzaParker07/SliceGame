@@ -67,6 +67,22 @@ pub fn scan(dir: &Path) -> io::Result<Vec<Found>> {
     Ok(found)
 }
 
+/// Klasördeki bölge dosyalarının en yenisinin zamanı; hiç yoksa `None`.
+pub fn newest(dir: &Path) -> Option<SystemTime> {
+    let found = scan(dir).ok()?;
+    let times = found
+        .iter()
+        .map(|f| f.stamp.0.unwrap_or(SystemTime::UNIX_EPOCH));
+    times.max()
+}
+
+/// Klasörde en az bir bölge dosyası var mı?
+pub fn any(dir: &Path) -> bool {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut names = entries.map(|entry| entry.file_name());
+    names.any(|name| name.to_str().and_then(parse_name).is_some())
+}
+
 pub fn file_name((x, z): (i32, i32)) -> String {
     format!("r.{x}.{z}.mca")
 }
