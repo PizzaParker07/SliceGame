@@ -179,7 +179,12 @@ fn home() -> Option<PathBuf> {
     if cfg!(windows) {
         return Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("SliceGame"));
     }
-    Some(PathBuf::from(env::var_os("HOME")?).join(".local/share/slicegame"))
+    let place = if cfg!(target_os = "macos") {
+        "Library/Application Support/SliceGame"
+    } else {
+        ".local/share/slicegame"
+    };
+    Some(PathBuf::from(env::var_os("HOME")?).join(place))
 }
 
 fn knock() -> Option<(TcpStream, Door)> {

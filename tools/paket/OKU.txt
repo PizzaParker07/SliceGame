@@ -1,0 +1,15 @@
+SliceGame (Windows)
+
+1. Zip'in tamamını bir klasöre çıkar. İki program (slicegame.exe ve
+   slice-service.exe) aynı klasörde durmalı.
+2. slicegame.exe'yi aç.
+
+Windows "Bilgisayarınızı korudu" derse: "Ek bilgi" yazısına, sonra
+"Yine de çalıştır" düğmesine bas. Program imzasız olduğu için sorar.
+
+Pencereyi kapatınca oyun sunucun çalışmaya devam eder. Onu durdurmak için
+uygulamadaki Durdur düğmesini kullan.
+
+Sunucuların ve yedeklerin yeri: %LOCALAPPDATA%\SliceGame
+
+SliceGame, Mojang ya da Microsoft ile bağlantılı değildir.

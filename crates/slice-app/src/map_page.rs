@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, PathBuilder,
-    ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
+    PinchEvent, ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
 };
 
 use crate::{
@@ -46,6 +46,13 @@ impl Shell {
                     this.area,
                 );
                 this.views[this.dim].zoom(amount, at, area);
+                cx.notify();
+            }))
+            // Dokunmatik yüzeyde iki parmakla açma.
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                let at = (f32::from(e.position.x), f32::from(e.position.y));
+                let area = this.area;
+                this.views[this.dim].zoom(e.delta, at, area);
                 cx.notify();
             }))
             .child(self.trail())

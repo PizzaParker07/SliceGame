@@ -940,9 +940,15 @@ impl Service {
             return Ok(java);
         }
         java::install(&self.0.web, &config.home, major, progress).await?;
-        java::find(&config.home, major, false)
-            .await
-            .ok_or_else(|| format!("İndirilen Java {major} çalışmıyor."))
+        java::find(&config.home, major, false).await.ok_or_else(|| {
+            let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+            let hint = if apple && matches!(major, 8 | 16) {
+                " Bu eski sürüm Rosetta ister. Terminal'de: softwareupdate --install-rosetta"
+            } else {
+                ""
+            };
+            format!("İndirilen Java {major} çalışmıyor.{hint}")
+        })
     }
 
     fn accept_eula(&self, id: &ServerId) -> Result<Reply> {

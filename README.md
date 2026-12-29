@@ -18,6 +18,7 @@ cargo run --release --bin slicegame
 
 Gerekenler:
 
+- **macOS:** Xcode
 - **Windows:** Visual Studio Build Tools (C++) ve Windows SDK
 - **Linux:** `clang`, `libxkbcommon-x11-dev`, `libwayland-dev`, `libx11-xcb-dev`, `libfontconfig-dev` ve Vulkan sürücüsü
 
