@@ -70,7 +70,7 @@ impl Piece {
             return None;
         }
         let two = |b: &[u8], i: usize| [b[i], b[i + 1]];
-        let mut all = bytes[12..].chunks_exact(16).map(|b| Vertex {
+        let mut all = bytes[12..].as_chunks::<16>().0.iter().map(|b| Vertex {
             at: [0, 2, 4].map(|i| i16::from_le_bytes(two(b, i))),
             uv: [6, 8].map(|i| u16::from_le_bytes(two(b, i))),
             tint: [b[10], b[11], b[12]],
