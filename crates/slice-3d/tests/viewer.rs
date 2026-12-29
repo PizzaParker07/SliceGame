@@ -1,0 +1,194 @@
+//! Gerçek çizim: ekran kartı (ya da yazılım çizicisi) olan makinede çalışır, yoksa atlanır.
+
+#[path = "../examples/demo/mod.rs"]
+mod demo;
+
+use std::time::{Duration, Instant};
+
+use demo::Demo;
+use slice_3d::{DVec3, Frame, Pose, Quality, Size, Viewer, World};
+use slice_proto::solid::Piece;
+
+const SIZE: Size = Size {
+    width: 320.0,
+    height: 200.0,
+    scale: 1.0,
+};
+
+/// Koşulu sağlayan ilk kare; ekran kartı yoksa `None`.
+fn wait(viewer: &Viewer, want: impl Fn(&Frame) -> bool) -> Option<Frame> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
+        if let Some(why) = viewer.trouble() {
+            assert!(why.contains("bulunamadı"), "{why}");
+            eprintln!("atlandı: {why}");
+            return None;
+        }
+        if let Some(frame) = viewer.frame()
+            && want(&frame)
+        {
+            return Some(frame);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("kare gelmedi");
+}
+
+fn village(world: World) -> (Viewer, Demo) {
+    let viewer = Viewer::start(SIZE);
+    viewer.set_quality(Quality::Low);
+    viewer.animate(false);
+    viewer.set_atlas(demo::atlas());
+    viewer.set_world(world);
+    let demo = Demo::new(world, 4);
+    for (x, z) in demo.places() {
+        viewer.put(x, z, demo.piece(x, z));
+    }
+    viewer.jump(Pose {
+        pivot: DVec3::new(6.0, 59.0, 6.0),
+        distance: 60.0,
+        ..Pose::default()
+    });
+    (viewer, demo)
+}
+
+/// Ortalama renk, BGRA'dan RGB'ye.
+fn average(frame: &Frame) -> [f32; 3] {
+    let mut sum = [0.0; 3];
+    for p in frame.image.pixels() {
+        for (sum, c) in sum.iter_mut().zip([p.0[2], p.0[1], p.0[0]]) {
+            *sum += f32::from(c);
+        }
+    }
+    sum.map(|s| s / (frame.image.width() * frame.image.height()) as f32)
+}
+
+#[test]
+fn draws_labels_picks_and_then_rests() {
+    let (viewer, demo) = village(World::Overworld);
+    let Some(frame) = wait(&viewer, |f| f.settled) else {
+        return;
+    };
+    assert_eq!(frame.image.dimensions(), (320, 200));
+    assert!(frame.image.pixels().all(|p| p.0[3] == 255));
+    let [r, g, b] = average(&frame);
+    assert!(
+        g > r && g > b && g > 60.0,
+        "çayır yeşil olmalı: {r} {g} {b}"
+    );
+
+    // Ekrandan seçilen blok gerçekten orada ve yüzeyde.
+    let hit = viewer.pick([160.0, 150.0]).expect("zemin");
+    let [x, y, z] = hit.block;
+    assert!(y <= demo.top(x, z), "{hit:?}");
+    // Seçilen bloğun yeri ekranda aynı noktaya düşer.
+    let middle = hit.block.map(|n| f64::from(n) + 0.5);
+    let spot = viewer.project(middle).expect("önde");
+    let miss = (spot.at[0] - 160.0).hypot(spot.at[1] - 150.0);
+    assert!(miss < 8.0, "{spot:?}");
+    // Havadaki nokta görünür, yerin altındaki gizlidir.
+    assert!(!viewer.project([6.0, 80.0, 6.0]).expect("önde").hidden);
+    assert!(viewer.project([6.0, 40.0, 6.0]).expect("önde").hidden);
+
+    // Bir şey değişmezse yeni kare gelmez.
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(viewer.frame().is_none());
+    viewer.look(10.0, 0.0);
+    wait(&viewer, |f| f.settled);
+
+    // Gece karanlıktır.
+    viewer.set_hour(0.0);
+    let night = wait(&viewer, |f| f.settled).expect("çizdi");
+    let dark = average(&night);
+    assert!(dark[1] < g * 0.6, "{dark:?}");
+
+    // Boyut ve ölçek.
+    viewer.resize(Size {
+        width: 100.0,
+        height: 70.0,
+        scale: 1.5,
+    });
+    wait(&viewer, |f| f.image.dimensions() == (150, 105)).expect("çizdi");
+}
+
+#[test]
+fn wants_near_pieces_first_and_forgets_far_ones() {
+    let viewer = Viewer::start(SIZE);
+    viewer.set_quality(Quality::Low);
+    viewer.jump(Pose {
+        pivot: DVec3::new(16.0, 64.0, 16.0),
+        ..Pose::default()
+    });
+    if wait(&viewer, |f| f.settled).is_none() {
+        return;
+    }
+    assert_eq!(viewer.loaded_near(), 0.0);
+    let wanted = viewer.wanted();
+    assert_eq!(wanted[0], (0, 0));
+    assert!(wanted.len() > 150);
+    viewer.put(0, 0, Piece::default());
+    // Yolda olan bir daha istenmez.
+    assert!(!viewer.wanted().contains(&(0, 0)));
+    viewer.drop(0, 0);
+    assert_eq!(viewer.wanted()[0], (0, 0));
+
+    viewer.put(0, 0, Piece::default());
+    viewer.jump(Pose {
+        pivot: DVec3::new(9000.0, 64.0, 16.0),
+        ..Pose::default()
+    });
+    wait(&viewer, |f| f.settled);
+    viewer.jump(Pose {
+        pivot: DVec3::new(16.0, 64.0, 16.0),
+        ..Pose::default()
+    });
+    wait(&viewer, |f| f.settled);
+    assert_eq!(viewer.wanted()[0], (0, 0));
+}
+
+#[test]
+fn landing_glides_and_every_quality_draws() {
+    let (viewer, _) = village(World::Overworld);
+    if wait(&viewer, |f| f.settled).is_none() {
+        return;
+    }
+    assert!(viewer.loaded_near() > 0.4, "{}", viewer.loaded_near());
+    viewer.land([6.0, 58.0, 6.0], 0.5);
+    let first = wait(&viewer, |f| f.gliding).expect("çizdi");
+    let last = wait(&viewer, |f| f.settled).expect("çizdi");
+    assert!(!last.gliding && first.image != last.image);
+    let pose = viewer.pose().expect("çizdi");
+    assert!(
+        pose.pitch < 1.2 && (pose.pivot.x - 6.0).abs() < 1.0,
+        "{pose:?}"
+    );
+    let mut have = average(&last);
+    for quality in [Quality::Medium, Quality::High, Quality::Ultra] {
+        viewer.set_quality(quality);
+        let frame = wait(&viewer, |f| f.settled).expect("çizdi");
+        let now = average(&frame);
+        let far = have.iter().zip(now).any(|(a, b)| (a - b).abs() > 14.0);
+        assert!(!far, "{quality:?}: {have:?} {now:?}");
+        have = now;
+    }
+}
+
+#[test]
+fn the_nether_opens_when_cut() {
+    let (viewer, _) = village(World::Nether);
+    viewer.jump(Pose {
+        pivot: DVec3::new(0.0, 40.0, 0.0),
+        pitch: 1.0,
+        distance: 130.0,
+        ..Pose::default()
+    });
+    let Some(closed) = wait(&viewer, |f| f.settled) else {
+        return;
+    };
+    let above = viewer.pick([160.0, 100.0]).expect("tavan");
+    viewer.set_ceiling(Some(70.0));
+    let open = wait(&viewer, |f| f.settled).expect("çizdi");
+    let below = viewer.pick([160.0, 100.0]).expect("zemin");
+    assert!(above.block[1] > 100 && below.block[1] < 70);
+    assert!(open.image != closed.image);
+}

@@ -79,6 +79,8 @@ pub enum Field {
     Plugin,
     /// İzin listesine eklenecek ad.
     Guest,
+    /// Yeni dünyanın tohumu.
+    Seed,
 }
 
 /// Fareyle sürüklenen şey.
@@ -144,7 +146,12 @@ pub struct Shell {
     islands: Rc<Islands>,
     stage: Stage,
     pub erasing: bool,
-    notice: Option<(SharedString, u32)>,
+    pub notice: Option<(SharedString, u32)>,
+    /// 3B görünümün tuş odağı.
+    pub wings: FocusHandle,
+    /// Geçen tur sayısı (saniyede 30) ve 3B yardım yazısının çıktığı tur.
+    pub turn: u32,
+    pub told: u32,
     pub page: Page,
     pub dim: usize,
     pub grounds: [Option<Ground>; 3],
@@ -175,8 +182,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    texts: [String; 7],
-    focus: [FocusHandle; 7],
+    texts: [String; 8],
+    focus: [FocusHandle; 8],
     pub clock: u32,
     pub searching: bool,
 }
@@ -239,6 +246,9 @@ impl Shell {
             stage: Stage::default(),
             erasing: false,
             notice: None,
+            wings: cx.focus_handle(),
+            turn: 0,
+            told: 0,
             page: Page::Map,
             dim: 0,
             grounds: [None, None, None],
@@ -327,6 +337,7 @@ impl Shell {
     }
 
     fn tick(&mut self, frame: u32, cx: &mut Context<Self>) {
+        self.turn = frame;
         if self.live.is_some() {
             self.live_tick(frame, cx);
         } else {
@@ -522,8 +533,8 @@ impl Shell {
                     Field::Say if text.trim().is_empty() => {}
                     Field::Say if self.live.is_some() => self.run(&format!("say {text}")),
                     Field::Say => self.speak(None, text),
-                    Field::Name => {
-                        self.texts[Field::Name as usize] = text;
+                    Field::Name | Field::Seed => {
+                        self.texts[field as usize] = text;
                         self.create_server();
                     }
                     Field::Guest => {
@@ -1347,6 +1358,12 @@ impl Render for Shell {
             window.request_animation_frame();
         }
 
+        if self.page != Page::Map {
+            self.close_deep();
+        }
+        if self.deep_step(window) {
+            window.request_animation_frame();
+        }
         let scene = self.scene();
         if !self.ready() {
             let body = self.front_page(window, cx);
@@ -1367,6 +1384,7 @@ impl Render for Shell {
             Page::Backups if live => self.real_backups_page(cx),
             Page::Settings if self.live.as_ref().is_some_and(|l| l.game_tab) => self.game_page(cx),
             Page::Settings if live => self.server_page(window, cx),
+            Page::Map if self.deep().is_some_and(|d| d.picture.is_some()) => self.deep_page(cx),
             Page::Map => self.map_page(cx),
             Page::Players => self.players_page(cx),
             Page::Chat => self.chat_page(window, cx),
@@ -1427,7 +1445,10 @@ impl Shell {
             .child(self.drag_listener(cx))
             .map(|d| match scene {
                 Some(scene) => d.child(self.islands.show(scene)),
-                None => d.child(self.backdrop(blurred)),
+                None => match self.deep().and_then(|deep| deep.picture.clone()) {
+                    Some(picture) => d.child(gpui::img(picture).absolute().size_full()),
+                    None => d.child(self.backdrop(blurred)),
+                },
             })
             .child(body)
             // Pencere üstten tutulup taşınır.
