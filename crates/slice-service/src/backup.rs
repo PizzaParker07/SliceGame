@@ -13,7 +13,7 @@ use std::{
 use slice_proto::{Backup, BackupPlan, ServerId};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use crate::{Result, files};
+use crate::{Result, files, software::is_runtime};
 
 const PARTIAL: &str = ".yarim-";
 const PLAN: &str = "plan.json";
@@ -22,7 +22,8 @@ const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Sunucu klasörünün kökünde yedeklenmeyenler: yeniden indirilen ya da üretilenler.
 /// Geri dönüşte eski klasörden yenisine geçerler.
-pub const REMADE: [&str; 7] = [
+pub const REMADE: [&str; 8] = [
+    ".fabric",
     "libraries",
     "versions",
     "cache",
@@ -32,10 +33,9 @@ pub const REMADE: [&str; 7] = [
     ".console_history",
 ];
 /// Yedekten hiçbir zaman geri yazılmayanlar.
-const OWN: [&str; 5] = [
+const OWN: [&str; 4] = [
     crate::plugins::WORKSHOP,
     "eula.txt",
-    crate::service::JAR,
     "slice-calisan.json",
     "slice-kayit-kapali",
 ];
@@ -44,7 +44,7 @@ fn skipped(parts: &[&str]) -> bool {
     let Some(last) = parts.last() else {
         return true;
     };
-    let root = REMADE.contains(&parts[0]) || OWN.contains(&parts[0]);
+    let root = REMADE.contains(&parts[0]) || OWN.contains(&parts[0]) || is_runtime(parts[0]);
     // `session.lock` Windows'ta okunamaz; `.paper-remapped` eklentilerin üretilen kopyasıdır.
     root || *last == "session.lock"
         || parts.contains(&".paper-remapped")

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slice_proto::{Event as News, Harm, HarmState, Recorder, Reply, ServerId, State};
+use slice_proto::{Event as News, Harm, HarmState, Recorder, Reply, ServerId, Software, State};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -183,6 +183,9 @@ impl Wait {
 
 impl Service {
     async fn read_harms(&self, instance: &Arc<Instance>) -> Result<(Recorder, Vec<Harm>)> {
+        if instance.lock().record.software != Software::Paper {
+            return Ok((Recorder::Unsupported, Vec::new()));
+        }
         let list = self.scan(instance).await?;
         let plugin = list.iter().map(|found| &found.plugin).find(|p| {
             p.project.as_deref() == Some(RECORDER) || p.name.eq_ignore_ascii_case("CoreProtect")

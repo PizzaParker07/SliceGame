@@ -109,24 +109,51 @@ fn clean(raw: &str) -> String {
     out
 }
 
-/// `[12:34:56 INFO]: metin` ya da `[12:34:56] [Server thread/INFO]: metin`
+/// Satırın başlığını ayırır. Tanınan biçimler:
+/// - Paper: `[12:34:56 INFO]: metin`
+/// - Vanilla: `[12:34:56] [Server thread/INFO]: metin`
+/// - Fabric: `[12:34:56] [main/INFO] (FabricLoader) metin`
+/// - Forge ve NeoForge: `[12:34:56] [Server thread/INFO] [minecraft/MinecraftServer]: metin`,
+///   saat yerine `29Dec2026 21:00:00.000` da olabilir
 fn header(line: &str) -> Option<(LineKind, &str)> {
-    let (inside, text) = line.strip_prefix('[')?.split_once("]: ").or_else(|| {
-        // Boş iletinin sondaki boşluğu kırpılmış olabilir.
-        Some((line.strip_prefix('[')?.strip_suffix("]:")?, ""))
-    })?;
-    let time = inside.as_bytes();
-    if time.len() < 9 || time[2] != b':' || time[5] != b':' || !time[0].is_ascii_digit() {
+    let (time, rest) = line.strip_prefix('[')?.split_once(']')?;
+    let clock = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_digit()) && text.matches(':').count() == 2
+    };
+    if let Some((time, level)) = time.rsplit_once(' ')
+        && let Some(kind) = level_kind(level)
+    {
+        return clock(time).then_some((kind, after_colon(rest)?));
+    }
+    if !clock(time.rsplit(' ').next()?) {
         return None;
     }
-    let level = inside.rsplit([' ', '/']).next()?;
-    let kind = match level {
-        "INFO" | "DEBUG" | "TRACE" => LineKind::Info,
-        "WARN" => LineKind::Warn,
-        "ERROR" | "FATAL" => LineKind::Error,
-        _ => return None,
-    };
-    Some((kind, text))
+    let (thread, rest) = rest.strip_prefix(" [")?.split_once(']')?;
+    let kind = level_kind(thread.rsplit('/').next()?)?;
+    if let Some(text) = after_colon(rest) {
+        return Some((kind, text));
+    }
+    if let Some(logger) = rest.strip_prefix(" [") {
+        let (_, rest) = logger.split_once(']')?;
+        return Some((kind, after_colon(rest)?));
+    }
+    let (_, said) = rest.strip_prefix(" (")?.split_once(')')?;
+    Some((kind, said.strip_prefix(' ').unwrap_or(said)))
+}
+
+/// Boş iletinin sondaki boşluğu kırpılmış olabilir.
+fn after_colon(rest: &str) -> Option<&str> {
+    let text = rest.strip_prefix(':')?;
+    Some(text.strip_prefix(' ').unwrap_or(text))
+}
+
+fn level_kind(level: &str) -> Option<LineKind> {
+    match level {
+        "INFO" | "DEBUG" | "TRACE" => Some(LineKind::Info),
+        "WARN" => Some(LineKind::Warn),
+        "ERROR" | "FATAL" => Some(LineKind::Error),
+        _ => None,
+    }
 }
 
 /// `<Ad> söz`, `[Not Secure] <Ad> söz` ve takım ön ekli `<[VIP] Ad> söz`.
@@ -259,6 +286,28 @@ mod tests {
             assert_eq!(chat.text, "selam <b> x");
         }
         assert_eq!(read("[12:34:56 INFO]: <--[HERE]").kind, LineKind::Info);
+    }
+
+    #[test]
+    fn every_kind_of_server_is_read() {
+        for raw in [
+            "[12:34:56 INFO]: <Ali> selam [x]: y",
+            "[12:34:56] [Server thread/INFO]: <Ali> selam [x]: y",
+            "[12:34:56] [Server thread/INFO] (Minecraft) <Ali> selam [x]: y",
+            "[12:34:56] [Server thread/INFO] [minecraft/MinecraftServer]: <Ali> selam [x]: y",
+            "[29Dec2026 21:00:00.000] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: <Ali> selam [x]: y",
+        ] {
+            let line = read(raw);
+            assert_eq!(
+                (line.who.as_deref(), line.text.as_str()),
+                (Some("Ali"), "selam [x]: y"),
+                "{raw}"
+            );
+        }
+        let auth = read("[12:34:56] [User Authenticator #1/WARN] [minecraft/X]: uyarı");
+        assert_eq!((auth.kind, auth.text.as_str()), (LineKind::Warn, "uyarı"));
+        assert!(!read("[ALSOFT] [x/INFO]: y").logged);
+        assert!(!read("[Ali: Saved the game]").logged);
     }
 
     #[test]

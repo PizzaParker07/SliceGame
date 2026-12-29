@@ -2,15 +2,16 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use slice_proto::{BackupReason, Event, Plugin, Reply, ServerId, State};
+use slice_proto::{BackupReason, Event, LineKind, Plugin, Reply, ServerId, Software, State};
 
 use crate::{
     Result,
     harmwork::{RECORDER, prefer_sqlite},
-    modrinth::{Pick, Plan},
+    modrinth::{Pick, Plan, Target},
     plugins::{Change, Found, Loaded, Plugins},
     process::Running,
     service::{Data, Instance, Service},
+    software,
     work::{Job, Kind, blocking, end_job, until_cancelled},
 };
 
@@ -31,11 +32,21 @@ fn changeable(data: &Data) -> Result<bool> {
     }
 }
 
-fn minecraft(data: &Data) -> Result<String> {
+fn target(data: &Data) -> Result<Target> {
+    let software = data.record.software;
+    if software::addons(software).is_none() {
+        return Err(
+            "Vanilla sunucu eklenti ya da mod çalıştırmaz. Eklenti için Paper, mod için \
+                    Fabric, Forge ya da NeoForge kurun."
+                .into(),
+        );
+    }
     let installed = data.record.installed.as_ref();
-    installed
-        .map(|i| i.version.clone())
-        .ok_or_else(|| "Sunucu henüz kurulu değil.".into())
+    let installed = installed.ok_or("Sunucu henüz kurulu değil.")?;
+    Ok(Target {
+        software,
+        minecraft: installed.version.clone(),
+    })
 }
 
 impl Service {
@@ -43,21 +54,21 @@ impl Service {
     pub(crate) async fn scan(&self, instance: &Arc<Instance>) -> Result<Vec<Found>> {
         let (service, instance) = (self.clone(), instance.clone());
         let scan = move || {
-            let (loaded, minecraft) = {
+            let (loaded, target) = {
                 let data = instance.lock();
                 let open = matches!(
                     data.state,
                     State::Starting | State::Running { .. } | State::Stopping
                 );
-                (data.loaded.clone().filter(|_| open), minecraft(&data).ok())
+                (data.loaded.clone().filter(|_| open), target(&data).ok())
             };
             let mut list = instance.plugins.list(loaded.as_ref());
             for found in &mut list {
                 let Some(hash) = &found.sha512 else { continue };
                 let modrinth = service.modrinth();
                 found.plugin.project = modrinth.known(hash).map(|k| k.project);
-                if let (Some(minecraft), false) = (&minecraft, found.queued) {
-                    found.plugin.newer = modrinth.newer(hash, minecraft);
+                if let (Some(target), false) = (&target, found.queued) {
+                    found.plugin.newer = modrinth.newer(hash, target);
                 }
             }
             list
@@ -81,6 +92,9 @@ impl Service {
     /// Listeyi hemen verir; Modrinth'ten yeni bir şey öğrenilirse `Event::Plugins` gelir.
     pub(crate) async fn plugins(&self, server: &ServerId) -> Result<Reply> {
         let instance = self.instance(server)?;
+        if software::addons(instance.lock().record.software).is_none() {
+            target(&instance.lock())?;
+        }
         let list = self.scan(&instance).await?;
         let hashes: Vec<String> = list.iter().filter_map(|f| f.sha512.clone()).collect();
         let plugins: Vec<Plugin> = list.into_iter().map(|f| f.plugin).collect();
@@ -91,8 +105,8 @@ impl Service {
         }
         let service = self.clone();
         tokio::spawn(async move {
-            let minecraft = minecraft(&instance.lock()).ok();
-            let learned = service.modrinth().look_up(&hashes, minecraft.as_deref());
+            let target = target(&instance.lock()).ok();
+            let learned = service.modrinth().look_up(&hashes, target.as_ref());
             // Ağ yoksa liste zaten gitti.
             if learned.await == Ok(true) {
                 service.publish_plugins(&instance).await;
@@ -118,6 +132,57 @@ impl Service {
         }
     }
 
+    /// Sürüm değişince: uymayan modlar silinmez, konsolda adlarıyla söylenir.
+    pub(crate) async fn report_misfits(&self, instance: &Arc<Instance>) {
+        let Ok(target) = target(&instance.lock()) else {
+            return;
+        };
+        let Ok(list) = self.scan(instance).await else {
+            return;
+        };
+        let on: Vec<&Found> = list.iter().filter(|f| f.plugin.on).collect();
+        let hashes: Vec<String> = on.iter().filter_map(|f| f.sha512.clone()).collect();
+        if hashes.is_empty() {
+            return;
+        }
+        let _ = self.modrinth().look_up(&hashes, None).await;
+        let what = if target.software == Software::Paper {
+            "eklenti"
+        } else {
+            "mod"
+        };
+        let (lost, old) = match self.modrinth().misfits(&hashes, &target).await {
+            Ok(found) => found,
+            Err(e) => {
+                let text = format!("Kurulu {what} dosyalarının yeni sürüme uyumu sorulamadı: {e}");
+                return instance.say(LineKind::Warn, text);
+            }
+        };
+        let names = |of: &HashSet<String>| {
+            let ours = on
+                .iter()
+                .filter(|f| f.sha512.as_ref().is_some_and(|h| of.contains(h)));
+            ours.map(|f| f.plugin.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let minecraft = &target.minecraft;
+        if !lost.is_empty() {
+            let text = format!(
+                "Minecraft {minecraft} için sürümü bulunamayan {what}: {}. Sunucu açılmazsa bunları kapatın.",
+                names(&lost)
+            );
+            instance.say(LineKind::Warn, text);
+        }
+        if !old.is_empty() {
+            let text = format!(
+                "Minecraft {minecraft} için güncellenmesi gereken {what}: {}.",
+                names(&old)
+            );
+            instance.say(LineKind::Warn, text);
+        }
+    }
+
     async fn installed(
         &self,
         instance: &Arc<Instance>,
@@ -140,8 +205,8 @@ impl Service {
         skip: u32,
     ) -> Result<Reply> {
         let instance = self.instance(server)?;
-        let minecraft = minecraft(&instance.lock())?;
-        let (mut found, total) = self.modrinth().search(&minecraft, text, skip).await?;
+        let target = target(&instance.lock())?;
+        let (mut found, total) = self.modrinth().search(&target, text, skip).await?;
         let (projects, _) = self.installed(&instance).await?;
         for plugin in &mut found {
             plugin.installed = projects.contains(&plugin.project);
@@ -151,11 +216,9 @@ impl Service {
 
     pub(crate) async fn plugin_offer(&self, server: &ServerId, project: &str) -> Result<Reply> {
         let instance = self.instance(server)?;
-        let minecraft = minecraft(&instance.lock())?;
+        let target = target(&instance.lock())?;
         let (projects, files) = self.installed(&instance).await?;
-        let offer = self
-            .modrinth()
-            .offer(project, &minecraft, &projects, &files);
+        let offer = self.modrinth().offer(project, &target, &projects, &files);
         let (mut offer, plan) = offer.await?;
         let list = self.scan(&instance).await?;
         let off = list
@@ -183,13 +246,13 @@ impl Service {
         let instance = self.instance(server)?;
         let mut data = instance.lock();
         changeable(&data)?;
-        let minecraft = minecraft(&data)?;
+        let target = target(&data)?;
         let plan = instance
             .offers()
             .iter()
             .find(|plan| {
                 let root = &plan.picks[0];
-                root.project == project && root.release == release && plan.minecraft == minecraft
+                root.project == project && root.release == release && plan.target == target
             })
             .cloned();
         let plan =
@@ -238,12 +301,12 @@ impl Service {
             let mine = modrinth
                 .known(&hash)
                 .ok_or("Bu dosya Modrinth'te tanınmıyor, elle güncellenmeli.")?;
-            let minecraft = minecraft(&job.instance.lock())?;
-            let latest = modrinth.latest(&mine.project, &minecraft).await?;
+            let target = target(&job.instance.lock())?;
+            let latest = modrinth.latest(&mine.project, &target).await?;
             let (projects, files) = service.installed(&job.instance).await?;
             let name = &found.plugin.name;
             let plan = modrinth
-                .plan(name, &latest, &minecraft, &projects, &files)
+                .plan(name, &latest, &target, &projects, &files)
                 .await?;
             // Aynı projenin elle konmuş ikinci jar'ı da gider.
             let list = service.scan(&job.instance).await?;
@@ -375,7 +438,8 @@ impl Service {
             }
             done += pick.bytes;
             let path = draft.0.clone();
-            blocking(job, move |_| Plugins::check(&path)).await?;
+            let software = job.instance.lock().record.software;
+            blocking(job, move |_| Plugins::check(&path, software)).await?;
             let staged = draft.0.file_name().unwrap_or_default().to_string_lossy();
             changes.push(Change::Place {
                 old: old.clone(),

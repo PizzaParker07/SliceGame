@@ -35,7 +35,8 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - **Java:** Ana sürüm Mojang'ın sürüm bilgisinden okunur ve birebir aranır: önce `java/`, sonra `JAVA_HOME` ve `PATH`, yoksa indirilir.
 - **EULA:** `eula.txt` yalnızca `AcceptEula` ile yazılır.
 - **Kurulum:** Hata ve iptal `Failed` olur, `Start` baştan dener. Jar en son değiştiği için yarıda kalan güncelleme eski sürümü bozmaz.
-- **Güncelleme:** `Update`, sürümü seçilmemiş sunucuyu en yeni kararlı sürüme, sürümü seçilmiş olanı o sürümün en yeni yapısına geçirir. Önce yedek alır, alamazsa güncellemez. Zaten günceldeyse yedek de almaz.
+- **Güncelleme:** `Update` seçilen Minecraft sürümüne, seçilmediyse en yeni kararlıya geçirir. Şimdiki sürümden eskisi reddedilir. En yeni kararlı şimdikinden eskiyse aynı sürümün en yeni yapısı kurulur. Önce yedek alır, alamazsa güncellemez; zaten günceldeyse yedek de almaz.
+- **Eksik dosya:** Dosyaları eksilmiş sunucu başlatılınca aynı yapı yeniden kurulur, sürüm değişmez.
 - **Ayar:** `Configure` hemen kaydedilir, `server.properties` dosyasına ve belleğe sonraki açılışta yansır.
 - **Silme:** `Delete` yalnızca kapalı sunucuda ve ad birebir tutunca çalışır. Klasör önce `.siliniyor-...` adına taşınır, sonra silinir. Sembolik bağlar izlenmez; sunucu klasörünün kendisi bağ ise silinmez.
 - **Bellek:** `memory_mb`, Java yığınının sınırıdır (`-Xmx`). Süreç toplamda bundan biraz fazlasını kullanır.
@@ -60,6 +61,17 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - kimse `save-off` yazmamış; yazdıysa büyük olasılıkla yedek alıyordur ve kopyalanan dünyaya yazmak yedeği bozar.
 
 `flush` kullanılmaz, çünkü sunucuyu bütün yazma bitene kadar durdurur. Gerçek sunucuda TPS etkisi ölçülmedi.
+
+## Sunucu türleri
+
+`src/software.rs`. Kaynaklar: [`docs/turler.md`](../../docs/turler.md).
+
+- **Kurulum** `slice-kurulum/` içinde hazırlanır, dosyalar tamamsa yerine geçer. Forge, NeoForge ve Fabric kendi kurucularıyla kurulur; kurucunun özeti maven'daki `.sha256`'dan, yoksa `.sha1`'den doğrulanır. Kurucu 5 dakika susarsa ya da 40 dakikayı aşarsa durdurulur.
+- **Güncellemede** Forge, NeoForge ve Fabric'in `libraries` klasörü tümüyle değişir. `user_jvm_args.txt` korunur.
+- **Başlatma:** Forge ve NeoForge kurucunun yazdığı `unix_args.txt` ya da `win_args.txt` ile açılır, 1.16.5 düz jar ile. `memory_mb`, `user_jvm_args.txt` içindeki `-Xmx`'ten üstündür.
+- **Sürümler** 1.16.5'ten başlar ve yarım saat saklanır. NeoForge 1.20.2'den başlar; 1.20.1 yapıları başka bir adla yayımlandığı için listede yoktur.
+- **TPS:** Paper `tps`, Forge `forge tps`, NeoForge `neoforge tps`; Vanilla ve Fabric'te `tick query` ile ortalama tick süresinden hesaplanır, 1.20.3 öncesinde bilinmez.
+- **Modlar** `mods/` klasöründedir ve Modrinth'te yükleyiciye göre aranır. Yalnız oyuncunun bilgisayarında çalışanlar gösterilmez. Sürüm değişince uymayan modlar silinmez, konsola adlarıyla yazılır.
 
 ## İzin listesi
 
@@ -137,6 +149,8 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 
 ## Bilinen eksikler
 
+- **Vanilla, Fabric, Forge ve NeoForge gerçekte kuruldu ama açılmadı.** Denenen kurulumlar: her birinin en yeni kararlısı, Forge 1.16.5 ve 1.20.1, Fabric 1.16.5, NeoForge 1.21.1. Konsol ve TPS biçimleri jar'ların kendi dosyalarından okundu.
+- Kurucuların indirdiği kütüphaneleri kurucu kendisi doğrular; biz yalnızca kurucuyu doğrularız.
 - İzin listesi gerçek Paper 26.3'te denendi. Zararlar ve geri alma denenmedi. CoreProtect'in kayıt düzeni ve iletileri 25.0 jar'ından okundu, testler yapay veritabanı kullanır.
 - Nether ve End'de geri alma komutuna `r:#<dünya>` eklenir; gerçek sunucuda doğrulanmadı.
 - **Gerçek Paper'da denenen:** 26.3 ile kurulum, başlatma, konsol, TPS ve durdurma; 26.1.2 ile bot oyuncuların girişi, konumu, canı, kipi, envanteri ve sohbeti. Gerçek oyun istemcisiyle ve 26.3'te oyuncuyla denenmedi. `gercek_paper` testinin kendisi henüz koşturulmadı.

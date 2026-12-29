@@ -21,9 +21,13 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 # plugin.yml okumak için.
 # CoreProtect'in kayıtlarını salt okunur okumak için.
 rusqlite = { version = "0.44", features = ["bundled"] }
+# Forge ve NeoForge modlarının bilgisi.
+toml = "1"
 serde-saphyr = "3"
 # Çevrimdışı kipteki oyuncu kimliği için; oyun da böyle hesaplar.
 md-5 = "0.11"
+# Mojang'ın ve eski Forge'un verdiği özet.
+sha1 = "0.11"
 sha2 = "0.11"
 getrandom = "0.3"
 flate2 = "1"
@@ -31,6 +35,7 @@ tar = { version = "0.4", default-features = false }
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # gpui'nin çektiği 0.31, Linux'ta tek sürecin işlemci kullanımını hep 0 veriyor.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

@@ -10,8 +10,45 @@ use std::{
 
 const UUID: &str = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
 
+/// Satır başlığı türe göre değişir; hangi tür olduğu başlatma argümanlarından anlaşılır.
+static HEADER: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+
 fn info(text: &str) {
-    println!("[12:00:00 INFO]: {text}");
+    let header = HEADER.get().unwrap_or(&"[12:00:00 INFO]");
+    println!("{header}: {text}");
+}
+
+/// Forge, NeoForge ve Fabric kurucusu gibi: dosyaları bulunduğu klasöre koyar.
+fn install(args: &[String]) {
+    let installer = fs::read_to_string("kurucu.jar").unwrap();
+    println!("Downloading libraries");
+    let put = |path: &str| {
+        let path = std::path::Path::new(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+    };
+    let words: Vec<_> = installer.split(' ').collect();
+    match words.as_slice() {
+        ["cokecek", ..] => {
+            println!("Failed to install: disk hatası");
+            exit(1);
+        }
+        ["eksik", ..] => {}
+        ["fabric", ..] => {
+            assert!(args.iter().any(|a| a == "-downloadMinecraft"), "{args:?}");
+            put("./fabric-server-launch.jar");
+            put("./server.jar");
+        }
+        [group, version] => {
+            assert!(args.iter().any(|a| a == "--installServer"), "{args:?}");
+            put(&format!("libraries/{group}/{version}/unix_args.txt"));
+            put(&format!("libraries/{group}/{version}/win_args.txt"));
+            put("./user_jvm_args.txt");
+            put("./run.sh");
+        }
+        _ => panic!("{installer}"),
+    }
+    println!("The server installed successfully");
 }
 
 /// Gerçek Paper 26.3 komut yanıtlarının başına bunu koyar, eskiler koymaz.
@@ -105,8 +142,22 @@ fn main() {
         eprintln!("Property settings:\n    java.specification.version = 25\n");
         return;
     }
-    assert!(args.iter().any(|a| a.starts_with("-Xmx")), "{args:?}");
-    assert!(fs::exists("server.jar").unwrap());
+    if args.iter().any(|a| a == "kurucu.jar") {
+        return install(&args);
+    }
+    let at = |start: &str| args.iter().position(|a| a.contains(start));
+    let memory = at("-Xmx").unwrap();
+    // Kullanıcının ayarları < bizim bellek sınırımız < oyunun kendisi.
+    assert!(at("@user_").is_none_or(|user| user < memory), "{args:?}");
+    let forge = at("_args.txt").is_some() && at("@libraries/").is_some_and(|at| at > memory);
+    if forge {
+        let _ = HEADER.set("[29Dec2026 12:00:00.000] [Server thread/INFO] [net.minecraft.X/]");
+    } else if !fs::read_to_string("slice.json")
+        .unwrap()
+        .contains("\"paper\"")
+    {
+        let _ = HEADER.set("[12:00:00] [Server thread/INFO]");
+    }
     let mode = fs::read_to_string("sahte.txt").unwrap_or_default();
     println!("Starting org.bukkit.craftbukkit.Main");
     if !fs::read_to_string("eula.txt").is_ok_and(|t| t.contains("eula=true")) {
@@ -190,6 +241,18 @@ fn main() {
                 reply("Saving the game (this may take a moment!)");
                 reply("Saved the game");
             }
+            "forge tps" => {
+                reply("Dim minecraft:overworld: Mean tick time: 0.4 ms. Mean TPS: 20.000");
+                reply("Overall: Mean tick time: 0.4 ms. Mean TPS: 20.000");
+            }
+            "neoforge tps" => reply("Overall: 20.000 TPS (0.4 ms/tick)"),
+            "tick query" => {
+                reply("The game is running normally");
+                reply(
+                    "Target tick rate: 20.0 per second.\nAverage time per tick: 1.0ms (Target: 50.0ms)",
+                );
+                reply("Percentiles: P50: 1.0ms P95: 1.0ms P99: 1.0ms. Sample: 100");
+            }
             "tps" => reply("TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0"),
             "data get entity Ali Dimension" => {
                 reply("Ali has the following entity data: \"minecraft:overworld\"");
@@ -207,7 +270,7 @@ fn main() {
     // Paper, konsolu kapanınca da çalışmayı sürdürür.
     // Test bitince (hatayla da olsa) klasörü silinir; o zaman geride kalma.
     for _ in 0..600 {
-        if !fs::exists("server.jar").unwrap_or(false) {
+        if !fs::exists("slice.json").unwrap_or(false) {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));

@@ -263,7 +263,9 @@ fn rule_line(text: &str) -> Option<(&str, &str, bool)> {
     let rest = text
         .strip_prefix("Game rule ")
         .or_else(|| text.strip_prefix("Gamerule "))?;
-    let (name, value, set) = match rest.split_once(" is currently set to") {
+    // Zaten öyle olan kural `is already set to` diye yanıtlanır.
+    let now = [" is currently set to", " is already set to"];
+    let (name, value, set) = match now.iter().find_map(|word| rest.split_once(word)) {
         Some((name, value)) => (name, value, false),
         None => {
             let (name, value) = rest.split_once(" is now set to")?;
@@ -651,6 +653,10 @@ mod tests {
 
     #[test]
     fn both_generations_are_understood() {
+        assert_eq!(
+            rule_line("Game rule pvp is already set to true"),
+            Some(("pvp", "true", false))
+        );
         assert_eq!(
             rule_line("Game rule pvp is currently set to true"),
             Some(("pvp", "true", false))

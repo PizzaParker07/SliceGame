@@ -101,6 +101,38 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
     let root = format!("http://{}", listener.local_addr().unwrap());
     let base = root.clone();
     let router = Router::new().fallback(move |request: Request| {
+        let stable = request.uri().query() == Some("channel=STABLE");
+        let broken = corrupt.load(Ordering::SeqCst);
+        // Kurucunun içeriği sahte Java'ya ne yapacağını söyler.
+        let installers = [
+            ("fabric-installer/2.0.1", "fabric".to_owned()),
+            (
+                "forge/26.3-66.1.13",
+                "net/minecraftforge/forge 26.3-66.1.13".into(),
+            ),
+            (
+                "forge/26.2-65.0.1",
+                "net/minecraftforge/forge 26.2-65.0.1".into(),
+            ),
+            ("forge/26.1-62.0.1", "cokecek x".into()),
+            (
+                "neoforge/26.3.0.119",
+                "net/neoforged/neoforge 26.3.0.119".into(),
+            ),
+            ("neoforge/26.1.0.1-beta", "eksik x".into()),
+        ];
+        let path = request.uri().path();
+        if let Some((_, text)) = installers.iter().find(|(name, _)| path.contains(name)) {
+            let reply = match path.rsplit('.').next() {
+                // Forge'un eski yapılarında yalnız SHA-1 vardır.
+                Some("sha256") if path.contains("26.2") => StatusCode::NOT_FOUND.into_response(),
+                Some("sha256") => sha(text.as_bytes()).into_response(),
+                Some("sha1") => files::hex(&sha1::Sha1::digest(text)).into_response(),
+                _ if broken => "bozuk".into_response(),
+                _ => text.clone().into_response(),
+            };
+            return std::future::ready(reply);
+        }
         let build = |id: u32, channel: &str| {
             serde_json::json!({"id": id, "channel": channel, "downloads": {"server:default": {
                 "name": "paper.jar", "url": format!("{base}/jar"), "size": JAR.len(),
@@ -109,20 +141,48 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         let json = match request.uri().path() {
             "/projects/paper" => serde_json::json!({"versions": {
                 "1.21": ["1.21.11", "1.21"], "26.4": ["26.4.1", "26.4-rc-1"], "26.3": ["26.3"]}}),
+            "/projects/paper/versions/26.4.1/builds"
+            | "/projects/paper/versions/1.21.11/builds"
+                if stable =>
+            {
+                serde_json::json!([])
+            }
             "/projects/paper/versions/26.4.1/builds" => serde_json::json!([build(94, "BETA")]),
             "/projects/paper/versions/26.3/builds/7" => build(7, "STABLE"),
+            "/projects/paper/versions/26.3/builds/8" => build(8, "STABLE"),
+            "/fabric/v2/versions/game" => serde_json::json!([
+                {"version": "26.4-rc-1", "stable": false}, {"version": "26.3", "stable": true},
+                {"version": "1.15", "stable": true}]),
+            "/fabric/v2/versions/loader" => serde_json::json!([
+                {"version": "0.21.0", "stable": false}, {"version": "0.20.1", "stable": true}]),
+            "/fabric/v2/versions/installer" => serde_json::json!([
+                {"version": "2.0.1", "stable": true}]),
+            "/promos.json" => serde_json::json!({"promos": {"26.3-latest": "66.1.14",
+                "26.3-recommended": "66.1.13", "26.2-latest": "65.0.1", "26.1-latest": "62.0.1",
+                "1.7.10-latest": "1"}}),
+            "/neo/net/neoforged/neoforge/maven-metadata.xml" => {
+                let xml = "<version>26.3.0.20</version><version>26.3.0.119</version>\
+                           <version>26.3.0.120-beta</version><version>26.1.0.1-beta</version>";
+                return std::future::ready(xml.into_response());
+            }
             "/projects/paper/versions/26.3/builds" if newer.load(Ordering::SeqCst) => {
                 serde_json::json!([build(8, "STABLE"), build(10, "STABLE")])
             }
             "/projects/paper/versions/26.3/builds" => {
                 serde_json::json!([build(9, "ALPHA"), build(7, "STABLE"), build(8, "STABLE")])
             }
-            "/mc/game/version_manifest_v2.json" => serde_json::json!({"versions": [
-                {"id": "26.3", "url": format!("{base}/26.3.json")},
-                {"id": "1.21", "url": format!("{base}/26.3.json")}]}),
+            "/mc/game/version_manifest_v2.json" => {
+                let releases = ["26.3", "26.2", "26.1", "1.21"].map(|id| {
+                    serde_json::json!({"id": id, "type": "release",
+                        "url": format!("{base}/26.3.json")})
+                });
+                serde_json::json!({"versions": releases})
+            }
             "/minecraft/profile/lookup/name/notch" => serde_json::json!({
                 "id": "069a79f444e94726a5befca90e38aaf5", "name": "Notch"}),
-            "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25}}),
+            "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25},
+                "downloads": {"server": {"url": format!("{base}/jar"), "size": JAR.len(),
+                    "sha1": files::hex(&sha1::Sha1::digest(JAR))}}}),
             "/assets/latest/25/hotspot" => serde_json::json!([{"binary": {"package": {
                 "name": java_name, "link": format!("{base}/java"),
                 "checksum": sha(&java), "size": java.len()}}}]),
@@ -159,6 +219,11 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         adoptium: root.clone(),
         // Eklenti testleri kendi sahte Modrinth'ini kurar; ötekiler ağa çıkmasın.
         profiles: root.clone(),
+        fabric: format!("{root}/fabric"),
+        fabric_files: format!("{root}/fabric-maven"),
+        forge: format!("{root}/forge"),
+        forge_promotions: format!("{root}/promos.json"),
+        neoforge: format!("{root}/neo"),
         modrinth: "http://127.0.0.1:9".into(),
         modrinth_files: "http://127.0.0.1:9".into(),
         items: "http://127.0.0.1:9".into(),
@@ -634,7 +699,7 @@ async fn an_install_can_be_cancelled() {
         .await;
     assert_eq!(
         names(&folder),
-        ["server.indiriliyor", "server.properties", "slice.json"]
+        ["server.properties", "slice-kurulum", "slice.json"]
     );
     let delete = Ask::Delete {
         server: id.clone(),
@@ -1428,6 +1493,18 @@ fn plugin_jar(name: &str, version: &str) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+fn mod_jar(name: &str, version: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("fabric.mod.json", options).unwrap();
+    write!(
+        zip,
+        r#"{{"id":"{name}","name":"{name}","version":"{version}"}}"#
+    )
+    .unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
 fn sha512(bytes: &[u8]) -> String {
     files::hex(&sha2::Sha512::digest(bytes))
 }
@@ -1442,7 +1519,16 @@ type Release = (
     &'static [&'static str],
 );
 
-const RELEASES: [Release; 10] = [
+const RELEASES: [Release; 12] = [
+    ("modapi", "1.0", "release", "2026-01-01", "Api.jar", &[]),
+    (
+        "modana",
+        "1.0",
+        "release",
+        "2026-01-01",
+        "Mod.jar",
+        &["modapi"],
+    ),
     (
         "Lu3KuzdV",
         "25.0",
@@ -1494,6 +1580,7 @@ const RELEASES: [Release; 10] = [
 fn release_file(project: &str, version: &str) -> Vec<u8> {
     match project {
         "eklentidegil" => b"duz dosya".to_vec(),
+        _ if project.starts_with("mod") => mod_jar(project, version),
         _ => plugin_jar(project, version),
     }
 }
@@ -1509,6 +1596,8 @@ impl Shop {
         }
         let project = |id: &str| {
             serde_json::json!({"id": id, "slug": id, "title": format!("Adı {id}"), "downloads": 7,
+                "client_side": if id == "modapi" { "required" } else { "optional" },
+                "server_side": if id == "modistemci" { "unsupported" } else { "required" },
                 "icon_url": (id == "ana").then(|| format!("{base}/simge"))})
         };
         let version = |r: &Release| {
@@ -1529,7 +1618,7 @@ impl Shop {
             });
             serde_json::json!({"id": format!("{}-{}", r.0, r.1.replace('.', "")),
                 "project_id": r.0, "version_number": r.1, "version_type": r.2,
-                "date_published": r.3, "loaders": ["paper"], "game_versions": ["26.3"],
+                "date_published": r.3, "loaders": [if r.0.starts_with("mod") { "fabric" } else { "paper" }], "game_versions": ["26.3"],
                 "dependencies": needs.collect::<Vec<_>>(),
                 "files": [{"url": format!("{host}/dosya/{}/{}", r.0, r.1), "filename": r.4,
                     "primary": true, "size": file.len(), "hashes": {"sha512": hash}}]})
@@ -1544,7 +1633,10 @@ impl Shop {
                  "downloads": 7, "icon_url": format!("{base}/simge")}]}),
             ["project", "yok"] => return StatusCode::NOT_FOUND.into_response(),
             ["project", id] => project(id),
-            ["projects"] => ["ana", "bir", "iki"].map(project).as_slice().into(),
+            ["projects"] => ["ana", "bir", "iki", "modana", "modapi"]
+                .map(project)
+                .as_slice()
+                .into(),
             ["project", id, "version"] => shown.filter(|r| r.0 == *id).map(version).collect(),
             ["version_files"] => {
                 let found = RELEASES
@@ -2496,5 +2588,292 @@ async fn older_versions_use_older_names() {
         fs::read_to_string(&properties)
             .unwrap()
             .contains("pvp=false\n")
+    );
+}
+
+// ---- Türler ----
+
+/// EULA adımına kadar kurar.
+async fn create(
+    client: &mut Client,
+    software: Software,
+    version: Option<&str>,
+) -> (ServerId, State) {
+    let server = NewServer {
+        name: "Tür".into(),
+        software,
+        version: version.map(Into::into),
+        ..new_server()
+    };
+    let Ok(Reply::Created { server }) = client.ask(Ask::Create { server }).await else {
+        panic!()
+    };
+    let seen = client
+        .states(|s| !matches!(s, State::Installing { .. }))
+        .await;
+    (server.id, seen.last().unwrap().clone())
+}
+
+async fn accept(client: &mut Client, id: &ServerId) {
+    client.done(Ask::AcceptEula { server: id.clone() }).await;
+    client.states(|s| *s == State::Stopped).await;
+}
+
+#[tokio::test]
+async fn every_kind_installs_and_runs() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    for (software, label) in [
+        (Software::Vanilla, "Vanilla 26.3"),
+        (Software::Fabric, "Fabric 26.3"),
+        (Software::Forge, "Forge 26.3"),
+        (Software::NeoForge, "NeoForge 26.3"),
+    ] {
+        let (id, state) = create(c, software, None).await;
+        assert_eq!(state, State::NeedsEula, "{label}");
+        let server = w
+            .service
+            .servers()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap();
+        assert_eq!(
+            (server.version.as_str(), server.minecraft.as_str()),
+            (label, "26.3")
+        );
+        assert_eq!(server.software, software);
+        let folder = w.home.0.join("servers").join(&id.0);
+        assert!(!folder.join("slice-kurulum").exists() && !folder.join("kurucu.jar").exists());
+        accept(c, &id).await;
+        c.events.clear();
+        start(c, &id).await;
+        c.console(&id, "gir").await;
+        let chat = c.event(|e| match e {
+            Event::Line { line, .. } if line.kind == LineKind::Chat => line.who.clone(),
+            _ => None,
+        });
+        assert_eq!(chat.await, "Ali", "{label}");
+        let tps = c.event(|e| match e {
+            Event::Stats { stats, .. } => stats.tps,
+            _ => None,
+        });
+        assert_eq!(tps.await, 20.0, "{label}");
+        assert_eq!(c.harms(&id).await.0, Recorder::Unsupported);
+        let plugins = c.ask(Ask::Plugins { server: id.clone() }).await;
+        match software {
+            Software::Vanilla => assert!(plugins.unwrap_err().contains("Vanilla")),
+            _ => assert!(plugins.is_ok()),
+        }
+        c.stop(&id).await;
+
+        // Yedek türü korur ve geri dönüş dosyaları eksiltmez.
+        c.done(back_up(&id)).await;
+        c.work().await.unwrap();
+        let backup = c.backups(&id).await.remove(0);
+        assert_eq!(backup.version, label);
+        c.done(restore(&id, &backup.id)).await;
+        c.work().await.unwrap();
+        c.events.clear();
+        start(c, &id).await;
+        c.stop(&id).await;
+    }
+}
+
+#[tokio::test]
+async fn versions_come_from_each_source() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    for (software, wanted) in [
+        (
+            Software::Paper,
+            vec![
+                ("26.4.1", false),
+                ("26.3", true),
+                ("1.21.11", false),
+                ("1.21", true),
+            ],
+        ),
+        (
+            Software::Vanilla,
+            vec![
+                ("26.3", true),
+                ("26.2", true),
+                ("26.1", true),
+                ("1.21", true),
+            ],
+        ),
+        (Software::Fabric, vec![("26.3", true)]),
+        (
+            Software::Forge,
+            vec![("26.3", true), ("26.2", false), ("26.1", false)],
+        ),
+        (Software::NeoForge, vec![("26.3", true), ("26.1", false)]),
+    ] {
+        let Ok(Reply::Versions { versions }) = c.ask(Ask::Versions { software }).await else {
+            panic!("{software:?}")
+        };
+        let found: Vec<_> = versions.iter().map(|v| (v.id.as_str(), v.stable)).collect();
+        assert_eq!(found, wanted, "{software:?}");
+    }
+}
+
+#[tokio::test]
+async fn failing_installers_are_explained() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let reason = |state: State| match state {
+        State::Failed { reason } => reason,
+        other => panic!("{other:?}"),
+    };
+    let (_, state) = create(c, Software::Forge, Some("26.1")).await;
+    assert!(reason(state).contains("disk hatası"));
+    let (id, state) = create(c, Software::NeoForge, Some("26.1")).await;
+    assert!(reason(state).contains("eksik"));
+    let left = names(&w.home.0.join("servers").join(&id.0));
+    assert_eq!(left, ["server.properties", "slice.json"]);
+    let (_, state) = create(c, Software::Forge, Some("1.7.10")).await;
+    assert!(reason(state).contains("sürümü yok"));
+    w.corrupt.store(true, Ordering::SeqCst);
+    for software in [
+        Software::Vanilla,
+        Software::Fabric,
+        Software::Forge,
+        Software::NeoForge,
+    ] {
+        let (_, state) = create(c, software, None).await;
+        assert!(reason(state).contains("bozuk indi"), "{software:?}");
+    }
+}
+
+#[tokio::test]
+async fn versions_only_move_forward() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let (id, _) = create(c, Software::Forge, Some("26.2")).await;
+    accept(c, &id).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("user_jvm_args.txt"), "-XX:+UseZGC").unwrap();
+    let old = folder.join("libraries/net/minecraftforge/forge/26.2-65.0.1");
+    assert!(old.exists());
+    let update = |version: &str| Ask::Update {
+        server: id.clone(),
+        version: Some(version.into()),
+    };
+    assert!(c.ask(update("26.1")).await.unwrap_err().contains("eski"));
+    assert!(c.ask(update("26.x")).await.is_err());
+    c.done(update("26.3")).await;
+    c.work().await.unwrap();
+    let seen = c.states(|s| !matches!(s, State::Installing { .. })).await;
+    assert_eq!(seen.last(), Some(&State::Stopped));
+    assert_eq!(w.service.servers()[0].version, "Forge 26.3");
+    assert!(!old.exists(), "eski kütüphaneler kaldı");
+    let args = fs::read_to_string(folder.join("user_jvm_args.txt")).unwrap();
+    assert_eq!(args, "-XX:+UseZGC", "kullanıcının Java ayarı korunur");
+    c.events.clear();
+    start(c, &id).await;
+    c.stop(&id).await;
+
+    // Yedek eski sürüme döner.
+    let backup = c.backups(&id).await.remove(0);
+    assert_eq!(
+        (backup.reason, backup.version.as_str()),
+        (BackupReason::BeforeUpdate, "Forge 26.2")
+    );
+    c.done(restore(&id, &backup.id)).await;
+    c.work().await.unwrap();
+    assert!(old.exists());
+    assert_eq!(w.service.servers()[0].minecraft, "26.2");
+    c.events.clear();
+    start(c, &id).await;
+    c.stop(&id).await;
+}
+
+#[tokio::test]
+async fn mods_go_to_their_own_folder() {
+    let (mut w, shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let (id, _) = create(c, Software::Fabric, None).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let find = Ask::FindPlugins {
+        server: id.clone(),
+        text: "a".into(),
+        skip: 0,
+    };
+    assert!(c.ask(find).await.is_ok());
+    let asked = shop.asked.lock().unwrap().join("\n");
+    for part in [
+        "project_type%3Amod",
+        "categories%3Afabric",
+        "server_side%3Aoptional",
+    ] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
+    assert!(
+        c.offer(&id, "modistemci")
+            .await
+            .unwrap_err()
+            .contains("sunucuda çalışmaz")
+    );
+    assert!(
+        c.offer(&id, "ana")
+            .await
+            .unwrap_err()
+            .contains("sürümü yok"),
+        "Paper eklentisi"
+    );
+    let offer = c.offer(&id, "modana").await.unwrap();
+    assert_eq!(
+        (offer.needs, offer.players_too),
+        (vec!["Adı modapi".into()], vec!["Adı modapi".into()])
+    );
+    c.install(&id, "modana").await.unwrap();
+    assert_eq!(names(&folder.join("mods")), ["Api.jar", "Mod.jar"]);
+    assert!(!folder.join("plugins").exists());
+    let list = c.plugins(&id).await;
+    assert!(
+        list.iter()
+            .all(|p| p.project.is_some() && p.version == "1.0")
+    );
+}
+
+/// Sürüm değişince uymayan mod silinmez, konsolda söylenir.
+#[tokio::test]
+async fn mods_that_do_not_fit_are_reported() {
+    let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let (id, _) = create(c, Software::Forge, Some("26.2")).await;
+    let mods = w.home.0.join("servers").join(&id.0).join("mods");
+    fs::create_dir_all(&mods).unwrap();
+    fs::write(mods.join("elle.jar"), mod_jar("Elle", "1")).unwrap();
+    c.done(Ask::Update {
+        server: id,
+        version: Some("26.3".into()),
+    })
+    .await;
+    let said = |e: &Event| match e {
+        Event::Line { line, .. } => line.text.contains("bulunamayan mod: Elle").then_some(()),
+        _ => None,
+    };
+    c.event(said).await;
+    assert!(mods.join("elle.jar").exists());
+}
+
+/// Tür alanı olmayan eski kayıt Paper'dır.
+#[tokio::test]
+async fn old_records_are_paper() {
+    let mut w = world().await;
+    let id = installed(&mut w.client).await;
+    let record = w.home.0.join("servers").join(&id.0).join("slice.json");
+    let text = fs::read_to_string(&record).unwrap();
+    let old = text.replace("  \"software\": \"paper\",\n", "");
+    let old: serde_json::Value = serde_json::from_str(&old).unwrap();
+    assert!(old.get("software").is_none());
+    fs::write(&record, old.to_string()).unwrap();
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    let server = &again.servers()[0];
+    assert_eq!(
+        (server.software, server.version.as_str()),
+        (Software::Paper, "Paper 26.3")
     );
 }

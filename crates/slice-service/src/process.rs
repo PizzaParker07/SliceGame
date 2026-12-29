@@ -126,9 +126,20 @@ pub fn hide_window(command: &mut Command) {
 }
 
 /// Süreci başlatır. Servise gelen Ctrl+C oyuna ulaşmasın diye ayrı gruptadır.
-pub fn spawn(java: &Path, folder: &Path, memory_mb: u32) -> Result<tokio::process::Child> {
+///
+/// `start`: türün kendi argümanları. Kullanıcının Java ayarları bizim bellek sınırımızdan
+/// önce gelir; ikisi de `-Xmx` verirse Java sonuncuyu kullanır.
+pub fn spawn(
+    java: &Path,
+    folder: &Path,
+    memory_mb: u32,
+    start: &[String],
+) -> Result<tokio::process::Child> {
     let mut command = Command::new(java);
+    let own = start.iter().filter(|arg| arg.starts_with("@user_")).count();
+    let (user, start) = start.split_at(own);
     command
+        .args(user)
         .arg(format!("-Xms{}M", memory_mb.min(512)))
         .arg(format!("-Xmx{memory_mb}M"))
         .args([
@@ -138,10 +149,9 @@ pub fn spawn(java: &Path, folder: &Path, memory_mb: u32) -> Result<tokio::proces
             "-Dstderr.encoding=UTF-8",
             "-Dterminal.jline=false",
             "-Dterminal.ansi=false",
-            "-jar",
-            crate::service::JAR,
-            "--nogui",
         ])
+        .args(start)
+        .arg("--nogui")
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -191,7 +201,7 @@ pub async fn supervise(
     let mut watch = Watch {
         instance,
         reader: console::Reader::default(),
-        tracker: Tracker::default(),
+        tracker: Tracker::new(instance.lock().record.software),
         ready: false,
         eula: false,
         errors: VecDeque::new(),

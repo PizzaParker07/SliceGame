@@ -15,11 +15,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
-use slice_proto::Plugin;
+use slice_proto::{Plugin, Software};
 
 use crate::{Result, files};
 
-const FOLDER: &str = "plugins";
 const OFF: &str = ".kapali";
 /// Yarım inenler ve bekleyen değişiklikler. Yedeğe girmez.
 pub const WORKSHOP: &str = "slice-eklenti";
@@ -84,6 +83,8 @@ enum Trouble {
 /// Bir sunucunun eklentileri.
 pub struct Plugins {
     root: PathBuf,
+    /// `plugins` ya da `mods`. Vanilla'da yoktur.
+    folder: Option<&'static str>,
     /// Aynı anda tek değişiklik; önbellek de burada.
     infos: Mutex<HashMap<String, (Stamp, Info)>>,
     /// Dosya şu an değiştirilemez mi? Testler kilitli dosyayı bununla taklit eder.
@@ -91,9 +92,10 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    pub fn new(root: PathBuf, locked: fn(&Path) -> bool) -> Self {
+    pub fn new(root: PathBuf, folder: Option<&'static str>, locked: fn(&Path) -> bool) -> Self {
         Self {
             root,
+            folder,
             infos: Mutex::default(),
             locked,
         }
@@ -101,6 +103,10 @@ impl Plugins {
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, (Stamp, Info)>> {
         self.infos.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.root.join(self.folder.unwrap_or("plugins"))
     }
 
     fn workshop(&self) -> PathBuf {
@@ -113,12 +119,15 @@ impl Plugins {
         } else {
             format!("{file}{OFF}")
         };
-        self.root.join(FOLDER).join(name)
+        self.folder().join(name)
     }
 
     /// Diskte duran jar'lar. Bağlar ve klasörler sayılmaz.
     fn files(&self) -> Vec<(String, bool, Stamp)> {
-        let folder = self.root.join(FOLDER);
+        if self.folder.is_none() {
+            return Vec::new();
+        }
+        let folder = self.folder();
         // Klasörün kendisi bağ ise başka bir yerin dosyalarına dokunmayalım.
         if !fs::symlink_metadata(&folder).is_ok_and(|data| data.is_dir()) {
             return Vec::new();
@@ -232,11 +241,15 @@ impl Plugins {
         Ok(files::Temporary(folder.join(name)))
     }
 
-    /// İnen dosya gerçekten eklenti mi?
-    pub fn check(path: &Path) -> Result<()> {
-        manifest(path)
+    /// İnen dosya gerçekten eklenti ya da mod mu?
+    pub fn check(path: &Path, software: Software) -> Result<()> {
+        let paper = software == Software::Paper;
+        let fits = |kind| (kind == Kind::Plugin) == paper;
+        let what = if paper { "sunucu eklentisi" } else { "mod" };
+        let found = manifest(path).filter(|(kind, _)| fits(*kind));
+        found
             .map(|_| ())
-            .ok_or_else(|| "İnen dosya bir sunucu eklentisi değil.".into())
+            .ok_or_else(|| format!("İnen dosya bir {what} değil."))
     }
 
     fn queue(&self) -> Vec<Change> {
@@ -304,7 +317,10 @@ impl Plugins {
     }
 
     fn allowed(&self, change: &Change) -> Result<()> {
-        let folder = self.root.join(FOLDER);
+        if self.folder.is_none() {
+            return Err("Bu sunucu türü eklenti ya da mod çalıştırmaz.".into());
+        }
+        let folder = self.folder();
         match fs::symlink_metadata(&folder) {
             Ok(data) if !data.is_dir() => {
                 return Err("Eklenti klasörü başka bir yere bağlı, dokunulmadı.".into());
@@ -525,24 +541,100 @@ enum Authors {
     None,
 }
 
-/// Jar'ın içindeki `paper-plugin.yml` ya da `plugin.yml`. Bozuk jar `None`.
-fn manifest(path: &Path) -> Option<Manifest> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Plugin,
+    Mod,
+}
+
+type Jar = zip::ZipArchive<io::BufReader<File>>;
+
+/// Jar'ın içindeki metin dosyası. Bildirilen boyuta güvenilmez, açılırken de sınırlanır.
+fn inside(jar: &mut Jar, name: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let entry = jar.by_name(name).ok()?;
+    entry.take(MAX_MANIFEST).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    Some(text.trim_start_matches('\u{feff}').to_owned())
+}
+
+/// Eklentinin ya da modun kendi bilgisi. Bozuk jar `None`.
+fn manifest(path: &Path) -> Option<(Kind, Manifest)> {
     let read = || {
         let file = File::open(path).ok()?;
         if file.metadata().ok()?.len() > MAX_JAR {
             return None;
         }
         let mut jar = zip::ZipArchive::new(io::BufReader::new(file)).ok()?;
-        ["paper-plugin.yml", "plugin.yml"].iter().find_map(|name| {
-            let mut text = String::new();
-            // Bildirilen boyuta güvenme: açılırken de sınırla.
-            let entry = jar.by_name(name).ok()?;
-            entry.take(MAX_MANIFEST).read_to_string(&mut text).ok()?;
-            serde_saphyr::from_str(text.trim_start_matches('\u{feff}')).ok()
-        })
+        for name in ["paper-plugin.yml", "plugin.yml"] {
+            if let Some(found) = inside(&mut jar, name)
+                && let Ok(found) = serde_saphyr::from_str(&found)
+            {
+                return Some((Kind::Plugin, found));
+            }
+        }
+        if let Some(found) = inside(&mut jar, "fabric.mod.json").and_then(|t| fabric(&t)) {
+            return Some((Kind::Mod, found));
+        }
+        for name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+            if let Some(mut found) = inside(&mut jar, name).and_then(|t| forge(&t)) {
+                // `${file.jarVersion}`: sürüm jar'ın kendi bilgisindedir.
+                if found.version.as_ref().is_none_or(|v| v.contains("${")) {
+                    let about = inside(&mut jar, "META-INF/MANIFEST.MF");
+                    found.version = about.and_then(|text| {
+                        let mut lines = text.lines();
+                        let line = lines.find_map(|l| l.strip_prefix("Implementation-Version:"));
+                        line.map(|v| v.trim().to_owned())
+                    });
+                }
+                return Some((Kind::Mod, found));
+            }
+        }
+        // Başka modların kullandığı kütüphaneler kendini yalnızca burada tanıtabilir.
+        let about = inside(&mut jar, "META-INF/MANIFEST.MF")?;
+        about
+            .contains("FMLModType:")
+            .then(|| (Kind::Mod, Manifest::default()))
     };
     // Kütüphanenin beklemediği bir bozukluk bütün listeyi düşürmesin.
     std::panic::catch_unwind(read).ok().flatten()
+}
+
+fn fabric(text: &str) -> Option<Manifest> {
+    let found: serde_json::Value = serde_json::from_str(text).ok()?;
+    let word = |key: &str| Some(found.get(key)?.as_str()?.to_owned());
+    let people = found.get("authors").and_then(|a| a.as_array());
+    // Kişi düz ad ya da `{"name": ...}` olabilir.
+    let name = |p: &serde_json::Value| Some(p.as_str().or(p.get("name")?.as_str())?.to_owned());
+    let name = |p: &serde_json::Value| p.as_str().map(str::to_owned).or_else(|| name(p));
+    Some(Manifest {
+        name: word("name").or_else(|| word("id"))?,
+        version: word("version"),
+        description: word("description"),
+        author: None,
+        authors: Authors::Many(people.into_iter().flatten().filter_map(name).collect()),
+    })
+}
+
+fn forge(text: &str) -> Option<Manifest> {
+    let found: toml::Table = text.parse().ok()?;
+    let first = found.get("mods")?.as_array()?.first()?.as_table()?;
+    let word = |key: &str| Some(first.get(key)?.as_str()?.to_owned());
+    let people = match first.get("authors").or_else(|| found.get("authors")) {
+        Some(toml::Value::String(name)) => name.split(',').map(|n| n.trim().to_owned()).collect(),
+        Some(toml::Value::Array(list)) => {
+            let names = list.iter().filter_map(|n| n.as_str());
+            names.map(str::to_owned).collect()
+        }
+        _ => Vec::new(),
+    };
+    Some(Manifest {
+        name: word("displayName").or_else(|| word("modId"))?,
+        version: word("version"),
+        description: word("description"),
+        author: None,
+        authors: Authors::Many(people),
+    })
 }
 
 fn inspect(path: &Path, file: &str) -> Info {
@@ -554,7 +646,7 @@ fn inspect(path: &Path, file: &str) -> Info {
             .collect();
         Some(text.trim().to_owned()).filter(|t| !t.is_empty())
     };
-    let found = manifest(path).unwrap_or_default();
+    let found = manifest(path).map(|(_, m)| m).unwrap_or_default();
     let (stem, tail) = split_name(file);
     let mut authors = match found.authors {
         Authors::Many(list) => list,
@@ -625,21 +717,21 @@ mod tests {
     fn place() -> Place {
         let name = format!("slice-eklenti-test-{}", files::random_hex(8).unwrap());
         let dir = std::env::temp_dir().join(name);
-        fs::create_dir_all(dir.join(FOLDER)).unwrap();
+        fs::create_dir_all(dir.join("plugins")).unwrap();
         Place(files::Temporary(dir))
     }
 
     impl Place {
         fn plugins(&self) -> Plugins {
-            Plugins::new(self.0.0.clone(), |_| false)
+            Plugins::new(self.0.0.clone(), Some("plugins"), |_| false)
         }
 
         fn put(&self, name: &str, bytes: &[u8]) {
-            fs::write(self.0.0.join(FOLDER).join(name), bytes).unwrap();
+            fs::write(self.0.0.join("plugins").join(name), bytes).unwrap();
         }
 
         fn names(&self) -> Vec<String> {
-            let entries = fs::read_dir(self.0.0.join(FOLDER)).unwrap();
+            let entries = fs::read_dir(self.0.0.join("plugins")).unwrap();
             let mut names: Vec<_> = entries
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
                 .collect();
@@ -698,6 +790,53 @@ mod tests {
         assert_eq!(list[3].sha512.as_ref().unwrap().len(), 128);
     }
 
+    #[test]
+    fn mods_say_who_they_are() {
+        let p = place();
+        let fabric = r#"{"schemaVersion":1,"id":"lithium","version":"0.15.0","name":"Lithium","authors":["Ali",{"name":"Veli"}]}"#;
+        p.put("f.jar", &jar("fabric.mod.json", fabric.as_bytes()));
+        let toml = "modLoader=\"javafml\"\n[[mods]]\nmodId=\"jei\"\nversion=\"${file.jarVersion}\"\ndisplayName=\"JEI\"\nauthors=\"mezz, x\"\n";
+        let mut zip = ZipWriter::new(io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            ("META-INF/neoforge.mods.toml", toml),
+            (
+                "META-INF/MANIFEST.MF",
+                "Manifest-Version: 1.0\r\nImplementation-Version: 19.2\r\n",
+            ),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        p.put("n.jar", &zip.finish().unwrap().into_inner());
+        let list = p.plugins().list(None);
+        let brief: Vec<_> = list
+            .iter()
+            .map(|f| {
+                (
+                    f.plugin.name.as_str(),
+                    f.plugin.version.as_str(),
+                    f.plugin.authors.len(),
+                )
+            })
+            .collect();
+        assert_eq!(brief, [("JEI", "19.2", 2), ("Lithium", "0.15.0", 2)]);
+        let path = p.0.0.join("plugins/f.jar");
+        assert!(Plugins::check(&path, Software::Fabric).is_ok());
+        assert!(Plugins::check(&path, Software::Paper).is_err());
+        let vanilla = Plugins::new(p.0.0.clone(), None, |_| false);
+        assert!(vanilla.list(None).is_empty());
+        assert!(
+            vanilla
+                .change(
+                    vec![Change::Delete {
+                        file: "f.jar".into()
+                    }],
+                    false
+                )
+                .is_err()
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_are_not_followed() {
@@ -708,8 +847,8 @@ mod tests {
         assert!(p.plugins().list(None).is_empty());
         assert!(p.plugins().find("bag.jar").is_err());
 
-        fs::remove_dir_all(p.0.0.join(FOLDER)).unwrap();
-        std::os::unix::fs::symlink("/tmp", p.0.0.join(FOLDER)).unwrap();
+        fs::remove_dir_all(p.0.0.join("plugins")).unwrap();
+        std::os::unix::fs::symlink("/tmp", p.0.0.join("plugins")).unwrap();
         let change = Change::Delete {
             file: "x.jar".into(),
         };
@@ -809,7 +948,7 @@ mod tests {
         let p = place();
         p.put("a-1.jar", b"1");
         p.put("b.jar", b"b");
-        let running = Plugins::new(p.0.0.clone(), |path| {
+        let running = Plugins::new(p.0.0.clone(), Some("plugins"), |path| {
             path.ends_with("a-1.jar") || path.ends_with("b.jar")
         });
         let staged = p.stage(&running, b"2");
@@ -862,7 +1001,9 @@ mod tests {
     fn a_locked_file_of_a_closed_server_is_an_error() {
         let p = place();
         p.put("a.jar", b"1");
-        let held = Plugins::new(p.0.0.clone(), |path| path.ends_with("a.jar"));
+        let held = Plugins::new(p.0.0.clone(), Some("plugins"), |path| {
+            path.ends_with("a.jar")
+        });
         let staged = p.stage(&held, b"2");
         let error = held
             .change(vec![update("a.jar", staged, "a.jar")], false)

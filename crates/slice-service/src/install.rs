@@ -3,10 +3,11 @@
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use serde::{Deserialize, de::DeserializeOwned};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use crate::{Result, files};
+use crate::{Result, files, software::Catalog};
 
 /// Kaynakların kök adresleri. Testler yerel bir sunucuya yönlendirir.
 #[derive(Clone, Debug)]
@@ -19,6 +20,12 @@ pub struct Sources {
     pub modrinth: String,
     /// Eklentiler ve simgeler yalnızca buradan iner.
     pub modrinth_files: String,
+    pub fabric: String,
+    pub fabric_files: String,
+    pub forge: String,
+    /// Forge'un önerdiği yapılar.
+    pub forge_promotions: String,
+    pub neoforge: String,
     /// Eşya simgeleri.
     pub items: String,
 }
@@ -32,6 +39,13 @@ impl Default for Sources {
             profiles: "https://api.minecraftservices.com".into(),
             modrinth: "https://api.modrinth.com/v2".into(),
             modrinth_files: "https://cdn.modrinth.com".into(),
+            fabric: "https://meta.fabricmc.net".into(),
+            fabric_files: "https://maven.fabricmc.net".into(),
+            forge: "https://maven.minecraftforge.net".into(),
+            forge_promotions:
+                "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+                    .into(),
+            neoforge: "https://maven.neoforged.net/releases".into(),
             items: "https://mcitemgallery.com".into(),
         }
     }
@@ -42,8 +56,15 @@ impl Default for Sources {
 pub struct Download {
     pub name: String,
     pub url: String,
-    pub sha256: String,
-    pub size: u64,
+    pub hash: Hash,
+    /// Bilinmiyorsa indirme yine de sınırlıdır.
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hash {
+    Sha256(String),
+    Sha1(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +78,7 @@ pub struct PaperBuild {
 pub struct Web {
     client: reqwest::Client,
     sources: Sources,
+    pub catalog: Catalog,
 }
 
 impl Web {
@@ -71,7 +93,11 @@ impl Web {
             .read_timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Ağ istemcisi kurulamadı: {e}"))?;
-        Ok(Self { client, sources })
+        Ok(Self {
+            client,
+            sources,
+            catalog: Catalog::default(),
+        })
     }
 
     pub fn sources(&self) -> &Sources {
@@ -84,6 +110,79 @@ impl Web {
             reply.error_for_status()?.json().await
         };
         get.await.map_err(|e| web_error(&e))
+    }
+
+    /// Küçük metin dosyası.
+    pub async fn text(&self, url: &str) -> Result<String> {
+        const MOST: usize = 8 * 1024 * 1024;
+        let reply = (self.client.get(url).send().await)
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| web_error(&e))?;
+        let bytes = crate::modrinth::body(reply, MOST).await?;
+        String::from_utf8(bytes).map_err(|_| "İndirme sunucusunun yanıtı anlaşılamadı.".into())
+    }
+
+    /// Paper sürümleri ve kararlı yapıları olup olmadığı.
+    pub async fn paper_versions(&self, wanted: fn(&str) -> bool) -> Result<Vec<(String, bool)>> {
+        let root = format!("{}/projects/paper", self.sources.paper);
+        let project: Project = self.json(&root).await?;
+        let versions = project
+            .versions
+            .into_values()
+            .flatten()
+            .filter(|v| wanted(v));
+        // Kararlılık yalnızca yapılarda yazar; sürümler birlikte sorulur.
+        let turns = tokio::sync::Semaphore::new(8);
+        let asked: Vec<_> = versions
+            .map(|version| {
+                let (root, turns) = (&root, &turns);
+                async move {
+                    let _turn = turns.acquire().await;
+                    let url = format!("{root}/versions/{version}/builds?channel=STABLE");
+                    let builds: Vec<serde::de::IgnoredAny> = self.json(&url).await?;
+                    Ok::<_, String>((version, !builds.is_empty()))
+                }
+            })
+            .collect();
+        futures_util::future::try_join_all(asked).await
+    }
+
+    async fn details(&self, version: &str) -> Result<VersionDetails> {
+        let entry = (self.manifest().await?.versions.into_iter())
+            .find(|v| v.id == version)
+            .ok_or_else(|| format!("Mojang'ın listesinde Minecraft {version} yok."))?;
+        self.json(&entry.url).await
+    }
+
+    async fn manifest(&self) -> Result<Manifest> {
+        let root = &self.sources.mojang;
+        self.json(&format!("{root}/mc/game/version_manifest_v2.json"))
+            .await
+    }
+
+    /// Yayımlanmış Minecraft sürümleri.
+    pub async fn game_releases(&self) -> Result<Vec<String>> {
+        let versions = self.manifest().await?.versions.into_iter();
+        Ok(versions
+            .filter(|v| v.kind == "release")
+            .map(|v| v.id)
+            .collect())
+    }
+
+    /// Mojang'ın kendi sunucusu.
+    pub async fn vanilla(&self, version: &str) -> Result<Download> {
+        let server = self
+            .details(version)
+            .await?
+            .downloads
+            .and_then(|d| d.server);
+        let server = server.ok_or_else(|| format!("Minecraft {version} için sunucu yok."))?;
+        Ok(Download {
+            name: format!("Minecraft {version}"),
+            url: server.url,
+            hash: Hash::Sha1(server.sha1),
+            size: Some(server.size),
+        })
     }
 
     /// Mojang'daki (kimlik, doğru yazılmış ad). Yalnızca ad gönderilir.
@@ -135,20 +234,34 @@ impl Web {
         let mut out = tokio::fs::File::create(partial)
             .await
             .map_err(|e| disk_error(&e))?;
-        let mut hash = Sha256::new();
+        const LARGEST: u64 = 1 << 30;
+        let (mut sha256, mut sha1) = (Sha256::new(), Sha1::new());
+        // Boyutu kaynak vermediyse yanıtın söylediği yalnızca ilerleme içindir.
+        let hint = file
+            .size
+            .or(reply.content_length())
+            .unwrap_or(LARGEST)
+            .max(1);
+        let most = file.size.unwrap_or(LARGEST);
         let mut done = 0u64;
         while let Some(chunk) = reply.chunk().await.map_err(|e| web_error(&e))? {
             done += chunk.len() as u64;
-            if done > file.size {
+            if done > most {
                 break;
             }
-            hash.update(&chunk);
+            match file.hash {
+                Hash::Sha256(_) => sha256.update(&chunk),
+                Hash::Sha1(_) => sha1.update(&chunk),
+            }
             out.write_all(&chunk).await.map_err(|e| disk_error(&e))?;
-            progress(done as f32 / file.size as f32);
+            progress((done as f32 / hint as f32).min(1.0));
         }
         out.sync_all().await.map_err(|e| disk_error(&e))?;
-        let found = files::hex(&hash.finalize());
-        if done != file.size || !found.eq_ignore_ascii_case(&file.sha256) {
+        let (found, wanted) = match &file.hash {
+            Hash::Sha256(wanted) => (files::hex(&sha256.finalize()), wanted),
+            Hash::Sha1(wanted) => (files::hex(&sha1.finalize()), wanted),
+        };
+        if file.size.is_some_and(|size| size != done) || !found.eq_ignore_ascii_case(wanted) {
             return Err(format!(
                 "{} bozuk indi, dosya silindi. Yeniden deneyin.",
                 file.name
@@ -157,33 +270,14 @@ impl Web {
         Ok(())
     }
 
-    /// `wanted` yoksa kararlı yapısı olan en yeni sürüm. Sürüm açıkça istendiyse
-    /// kararlı yapısı olmasa da en yeni yapısı verilir.
-    pub async fn paper(&self, wanted: Option<&str>) -> Result<PaperBuild> {
+    /// Sürümün en yeni kararlı yapısı; kararlısı yoksa en yenisi.
+    pub async fn paper(&self, version: &str) -> Result<PaperBuild> {
         let root = format!("{}/projects/paper", self.sources.paper);
-        let project: Project = self.json(&root).await?;
-        let versions = project.versions.into_values().flatten();
-        if let Some(wanted) = wanted {
-            // Adrese yalnızca kaynağın bildirdiği sürüm girer.
-            let version = versions
-                .into_iter()
-                .find(|v| v == wanted)
-                .ok_or_else(|| format!("Paper'ın {wanted} sürümü yok."))?;
-            let builds: Vec<Build> = self
-                .json(&format!("{root}/versions/{version}/builds"))
-                .await?;
-            return newest(version, builds)
-                .ok_or_else(|| format!("Paper {wanted} için indirilebilir yapı yok."));
-        }
-        for version in releases(versions) {
-            let builds: Vec<Build> = self
-                .json(&format!("{root}/versions/{version}/builds"))
-                .await?;
-            if let Some(build) = newest(version, builds).filter(|b| b.stable) {
-                return Ok(build);
-            }
-        }
-        Err("Paper'ın kararlı bir sürümü bulunamadı.".into())
+        let builds: Vec<Build> = self
+            .json(&format!("{root}/versions/{version}/builds"))
+            .await?;
+        newest(version.into(), builds)
+            .ok_or_else(|| format!("Paper {version} için indirilebilir yapı yok."))
     }
 
     /// Belirli bir yapı; yedeğe dönerken.
@@ -204,36 +298,12 @@ impl Web {
 
     /// Mojang'ın bu sürüm için bildirdiği Java ana sürümü.
     pub async fn java_for(&self, version: &str) -> Result<u32> {
-        let manifest: Manifest = self
-            .json(&format!(
-                "{}/mc/game/version_manifest_v2.json",
-                self.sources.mojang
-            ))
-            .await?;
-        let entry = (manifest.versions.into_iter())
-            .find(|v| v.id == version)
-            .ok_or_else(|| format!("Mojang'ın listesinde Minecraft {version} yok."))?;
-        let details: VersionDetails = self.json(&entry.url).await?;
+        let details = self.details(version).await?;
         details
             .java
             .map(|java| java.major)
             .ok_or_else(|| format!("Mojang, Minecraft {version} için Java sürümü bildirmiyor."))
     }
-}
-
-/// Ön sürümleri atar, yeniden eskiye sıralar.
-fn releases(versions: impl Iterator<Item = String>) -> Vec<String> {
-    let mut found: Vec<(Vec<u32>, String)> = versions
-        .filter_map(|v| {
-            let parts = v
-                .split('.')
-                .map(|p| p.parse().ok())
-                .collect::<Option<_>>()?;
-            Some((parts, v))
-        })
-        .collect();
-    found.sort_by(|a, b| b.cmp(a));
-    found.into_iter().map(|(_, v)| v).collect()
 }
 
 /// En yeni kararlı yapı; hiç yoksa en yeni yapı.
@@ -249,8 +319,8 @@ fn newest(version: String, builds: Vec<Build>) -> Option<PaperBuild> {
         jar: Download {
             name: jar.name,
             url: jar.url,
-            sha256: jar.checksums.sha256,
-            size: jar.size,
+            hash: Hash::Sha256(jar.checksums.sha256),
+            size: Some(jar.size),
         },
     })
 }
@@ -305,6 +375,8 @@ struct Manifest {
 #[derive(Deserialize)]
 struct ManifestVersion {
     id: String,
+    #[serde(rename = "type", default)]
+    kind: String,
     url: String,
 }
 
@@ -312,24 +384,23 @@ struct ManifestVersion {
 struct VersionDetails {
     #[serde(rename = "javaVersion")]
     java: Option<JavaVersion>,
+    downloads: Option<GameDownloads>,
+}
+
+#[derive(Deserialize)]
+struct GameDownloads {
+    server: Option<GameJar>,
+}
+
+#[derive(Deserialize)]
+struct GameJar {
+    sha1: String,
+    size: u64,
+    url: String,
 }
 
 #[derive(Deserialize)]
 struct JavaVersion {
     #[serde(rename = "majorVersion")]
     major: u32,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn versions_sort_by_number_not_text() {
-        let list = ["1.9.4", "26.4-rc-1", "1.21", "26.3", "1.21.11", "26.4"];
-        assert_eq!(
-            releases(list.iter().map(|v| v.to_string())),
-            ["26.4", "26.3", "1.21.11", "1.21", "1.9.4"]
-        );
-    }
 }
