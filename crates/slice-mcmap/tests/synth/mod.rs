@@ -2,6 +2,8 @@
 //! Testler ve `examples/sentetik.rs` kullanır.
 #![allow(dead_code)]
 
+pub mod rays;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
@@ -35,6 +37,8 @@ pub struct Synth {
     biomes: HashMap<(i32, i32), &'static str>,
     /// Yarım üretilmiş yazılacak chunk'lar.
     pub proto: Vec<(i32, i32)>,
+    /// Hesaplanmış gök ışığı; boşsa her yer 15 yazılır.
+    light: HashMap<(i32, i32), Vec<u8>>,
     /// Chunk'ta başlayan yapılar: ad ve ilk parçanın kutusu (`x0, z0, x1, z1`).
     pub starts: Vec<((i32, i32), &'static str, [i32; 4])>,
 }
@@ -83,6 +87,79 @@ impl Synth {
 
     pub fn biome(&mut self, x: i32, z: i32, name: &'static str) {
         self.biomes.insert((x >> 2, z >> 2), name);
+    }
+
+    /// Gök ışığını oyundaki gibi yayar: dik inen azalmaz, yana ve yapraktan geçen bir azalır.
+    pub fn shine(&mut self) {
+        // 0 geçirmez, 1 yaprak ve su, 2 hava ve bitki.
+        let clear: Vec<u8> = self
+            .states
+            .iter()
+            .map(|state| {
+                let name = state.split('[').next().unwrap();
+                let thin = [
+                    "air", "grass", "litter", "poppy", "roots", "fence", "lantern", "torch",
+                ];
+                if name.ends_with("_leaves") || name == "water" {
+                    1
+                } else if thin.iter().any(|end| name.ends_with(end)) && name != "mangrove_roots" {
+                    2
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let blank = |_| vec![0u8; 256 * HEIGHT];
+        self.light = self.chunks.keys().map(|at| (*at, blank(at))).collect();
+        let mut edge = Vec::new();
+        for (at, chunk) in &self.chunks {
+            let light = self.light.get_mut(at).unwrap();
+            for column in 0..256 {
+                let mut level = 15u8;
+                for y in (0..HEIGHT).rev() {
+                    let cell = y * 256 + column;
+                    match clear[chunk.blocks[cell] as usize] {
+                        0 => break,
+                        1 => level = level.saturating_sub(1),
+                        _ => {}
+                    }
+                    light[cell] = level;
+                    let (x, z) = ((column % 16) as i32, (column / 16) as i32);
+                    edge.push((at.0 * 16 + x, y as i32, at.1 * 16 + z));
+                }
+            }
+        }
+        while !edge.is_empty() {
+            let mut next = Vec::new();
+            for (x, y, z) in edge {
+                let find = |x: i32, y: i32, z: i32| (y * 256 + (z & 15) * 16 + (x & 15)) as usize;
+                let level = self.light[&(x >> 4, z >> 4)][find(x, y, z)];
+                for (dx, dy, dz) in [
+                    (1, 0, 0),
+                    (-1, 0, 0),
+                    (0, 1, 0),
+                    (0, -1, 0),
+                    (0, 0, 1),
+                    (0, 0, -1),
+                ] {
+                    let (x, y, z) = (x + dx, y + dy, z + dz);
+                    let Some(chunk) = self.chunks.get(&(x >> 4, z >> 4)) else {
+                        continue;
+                    };
+                    if !(0..HEIGHT as i32).contains(&y)
+                        || clear[chunk.blocks[find(x, y, z)] as usize] == 0
+                    {
+                        continue;
+                    }
+                    let light = self.light.get_mut(&(x >> 4, z >> 4)).unwrap();
+                    if light[find(x, y, z)] + 1 < level {
+                        light[find(x, y, z)] = level - 1;
+                        next.push((x, y, z));
+                    }
+                }
+            }
+            edge = next;
+        }
     }
 
     /// Chunk yeniden kaydedilmiş gibi zaman damgasını ilerletir.
@@ -208,7 +285,13 @@ impl Synth {
             n.end();
             n.tag(7, "SkyLight");
             n.0.extend(2048u32.to_be_bytes());
-            n.0.extend([0xff; 2048]);
+            match self.light.get(&at) {
+                Some(light) => {
+                    let pairs = light[i * 4096..][..4096].as_chunks::<2>().0;
+                    n.0.extend(pairs.iter().map(|p| p[1] << 4 | p[0]));
+                }
+                None => n.0.extend([0xff; 2048]),
+            }
             n.end();
         }
         n.end();
@@ -698,6 +781,29 @@ fn tree(w: &mut Synth, x: i32, y: i32, z: i32, radius: i32, kind: &str) {
     w.column(x, z, y, y + trunk, &format!("{kind}_log[axis=y]"));
 }
 
+/// Yüksek, seyrek yapraklı ağaç: taçlar arasından eğik bakınca zemin görünür.
+fn tall_tree(w: &mut Synth, x: i32, y: i32, z: i32) {
+    let trunk = 8 + (hash(x, z, 50) * 7.0) as i32;
+    for (i, j) in (-4..=4).flat_map(|i| (-4..=4).map(move |j| (i, j))) {
+        for level in -2..=1 {
+            let near = i * i + j * j + level * level * 3 < 17;
+            let at = [x + i, y + trunk + level, z + j];
+            if near
+                && hash(at[0], at[2], 60 + at[1] as u32) > 0.12
+                && w.get(at[0], at[1], at[2]) == "air"
+            {
+                w.set(
+                    at[0],
+                    at[1],
+                    at[2],
+                    "dark_oak_leaves[distance=1,persistent=false]",
+                );
+            }
+        }
+    }
+    w.column(x, z, y, y + trunk, "dark_oak_log[axis=y]");
+}
+
 /// Kapalı tavan, lav denizi, kızıl orman, ruh kumu vadisi ve kalın duvarlar.
 pub fn nether() -> Synth {
     let mut w = Synth::new();
@@ -788,5 +894,78 @@ pub fn end() -> Synth {
         }
         w.set(x, 76 + k * 3, z, "bedrock");
     }
+    w
+}
+
+/// Gerçek arazinin zor yanları: kesintisiz sık orman, otlu zemin, dev obruk ve ona bağlı salon,
+/// yüzeye açılan tüneller, mangrov kökleri. x ve z −96..96.
+pub fn wilds() -> Synth {
+    let mut w = Synth::new();
+    let height = |x: i32, z: i32| 62 + (fbm(x as f32 * 0.02, z as f32 * 0.02, 1) * 22.0) as i32;
+    for (x, z) in (-96..96).flat_map(|x| (-96..96).map(move |z| (x, z))) {
+        let y = height(x, z);
+        for deep in -64..y - 3 {
+            let r = hash(x, z, deep as u32);
+            let rock = if r > 0.96 { "coal_ore" } else { "stone" };
+            w.set(x, deep, z, rock);
+        }
+        w.set(x, -64, z, "bedrock");
+        w.column(x, z, y - 3, y, "dirt");
+        w.set(x, y, z, "grass_block[snowy=false]");
+        w.biome(x, z, "dark_forest");
+    }
+    // Taçlar birbirine değer: altı onlarca blok boyunca gök görmez.
+    for (i, j) in (-19..19).flat_map(|i| (-19..19).map(move |j| (i, j))) {
+        let shift = |salt| (hash(i, j, salt) * 3.0) as i32;
+        let (x, z) = (i * 5 + shift(1), j * 5 + shift(2));
+        if (-90..90).contains(&x) && (-90..90).contains(&z) {
+            tall_tree(&mut w, x, height(x, z) + 1, z);
+        }
+    }
+    for (x, z) in (-96..96).flat_map(|x| (-96..96).map(move |z| (x, z))) {
+        let y = height(x, z) + 1;
+        if w.get(x, y, z) == "air" {
+            match hash(x, z, 35) {
+                r if r > 0.8 => w.set(x, y, z, "short_grass"),
+                r if r > 0.7 => w.set(x, y, z, "leaf_litter[facing=north,segment_amount=3]"),
+                r if r > 0.68 => w.set(x, y, z, "mangrove_roots[waterlogged=false]"),
+                _ => {}
+            }
+        }
+    }
+    // Obruk, dibinde geniş salon ve salondan çıkan uzun tüneller.
+    let dig = |w: &mut Synth, x: i32, y: i32, z: i32| {
+        if (-95..95).contains(&x) && (-95..95).contains(&z) && y > -60 {
+            w.set(x, y, z, "air");
+        }
+    };
+    for y in 8..110 {
+        let reach = if y < 28 { 24 } else { 8 + (y - 28) / 12 };
+        for (x, z) in (-24..=24).flat_map(|x| (-24..=24).map(move |z| (x, z))) {
+            let rough = (hash(x / 2, z / 2, y as u32 / 3) * 3.0) as i32;
+            if x * x + z * z < (reach - rough).max(1).pow(2) {
+                dig(&mut w, x - 30, y, z - 25);
+            }
+        }
+    }
+    for t in 0..150 {
+        let (fx, turn) = (t as f32, (t as f32 * 0.05).sin());
+        let places = [
+            (
+                -30 + t,
+                14 + (turn * 5.0) as i32,
+                -25 + (turn * 12.0) as i32,
+            ),
+            (40 - t / 3, 78 - t / 2, 40 - (fx * 0.6) as i32),
+        ];
+        for (x, y, z) in places {
+            for (i, j, k) in (0..343).map(|n| (n % 7 - 3, n / 7 % 7 - 3, n / 49 - 3)) {
+                if i * i + j * j + k * k < 9 {
+                    dig(&mut w, x + i, y + j, z + k);
+                }
+            }
+        }
+    }
+    w.shine();
     w
 }

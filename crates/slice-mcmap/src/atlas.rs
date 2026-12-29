@@ -325,8 +325,9 @@ impl Atlas {
             0
         };
         if own.group == 2 {
+            // Dokusunun boşlukları dolduruldu: `covers` modelden geldiği gibi kalır.
             model.group = 2;
-            model.covers = [false; 6];
+            model.airy = own.airy;
         }
         model
     }
@@ -647,6 +648,10 @@ impl Atlas {
                         std::array::from_fn(|k| if k == axis { sheet[i][k] } else { full[i][k] })
                     });
                     model::add_sheet(&mut model, at, side, dir as u8);
+                    if dir == model::DOWN {
+                        // Yere serilenin altı görünmez.
+                        model.quads.retain(|q| q.dir != model::DOWN as u8);
+                    }
                 }
                 model
             }
@@ -659,8 +664,10 @@ impl Atlas {
             }
             model.group = own_group(name);
         }
-        if style.tint == Tint::Foliage || pattern == Leaves {
+        // Sarmaşık da yaprak rengindedir ama yaprağın yüzünü kapatmaz.
+        if model.cube.is_some() && (style.tint == Tint::Foliage || pattern == Leaves) {
             model.group = 2;
+            model.airy = name.ends_with("leaves");
         }
         model
     }

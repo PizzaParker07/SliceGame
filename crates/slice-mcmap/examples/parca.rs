@@ -5,13 +5,17 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
+#[path = "../tests/synth/rays.rs"]
+mod rays;
+
 use slice_mcmap::{Atlas, Map, Piece, World};
 use slice_proto::solid::Vertex;
 
 const USAGE: &str = "Kullanım: parca <dünya klasörü> <çıktı.png> [--dunya overworld|nether|end]
              [--merkez X Z] [--yaricap PARÇA] [--uzaklik BLOK] [--don DERECE] [--egim DERECE]
              [--dokular KLASÖR] [--uzak KARO]
---uzak: çevreyi 128×128 blokluk kaba parçalarla doldurur.";
+--uzak: çevreyi 128×128 blokluk kaba parçalarla doldurur.
+--denetle: yukarıdan ve dört yandan 45° ışınlarla zeminde delik arar (yarıçap en az 3).";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -25,7 +29,7 @@ struct View {
 fn main() -> Result<(), Failure> {
     let mut args = std::env::args().skip(1);
     let (world, target) = (args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?);
-    let mut kind = World::Overworld;
+    let (mut kind, mut check) = (World::Overworld, false);
     let (mut textures, mut far) = (None, 0);
     let (mut centre, mut radius) = ([0i32, 0], 3);
     let (mut distance, mut turn, mut tilt) = (110.0f32, 35.0f32, 38.0f32);
@@ -44,6 +48,7 @@ fn main() -> Result<(), Failure> {
             "--yaricap" => radius = value()?.parse::<i32>()?.clamp(0, 16),
             "--uzaklik" => distance = value()?.parse()?,
             "--don" => turn = value()?.parse()?,
+            "--denetle" => check = true,
             "--uzak" => far = value()?.parse::<i32>()?.clamp(0, 32),
             "--dokular" => textures = Some(value()?),
             "--egim" => tilt = value()?.parse()?,
@@ -85,6 +90,31 @@ fn main() -> Result<(), Failure> {
         times[times.len() - 1],
         sizes.iter().max().unwrap_or(&0) / 1024
     );
+
+    if check {
+        let (width, rgba) = {
+            let atlas = decode(&map.atlas().png())?;
+            (atlas.width, atlas.rgba)
+        };
+        let picture = rays::Picture { width, rgba };
+        let mut total = 0;
+        // Işın yandan girip çıkmasın: yalnızca çevresinde iki parça olanlara bakılır.
+        for z in pz - radius + 2..=pz + radius - 2 {
+            for x in px - radius + 2..=px + radius - 2 {
+                for look in rays::LOOKS {
+                    let holes = rays::holes(&pieces, &picture, [x * 32, z * 32], 64.0, look);
+                    total += holes.len();
+                    if let Some(first) = holes.first() {
+                        println!(
+                            "delik: parça {x} {z}, yön {look:?}: {} ışın, ilki {first:?}",
+                            holes.len()
+                        );
+                    }
+                }
+            }
+        }
+        println!("denetim: {total} ışın boşa gitti");
+    }
 
     if far > 0 {
         let near: Vec<[i32; 2]> = pieces.iter().map(|(corner, _)| *corner).collect();
@@ -231,7 +261,8 @@ fn triangle(
     }
     // Ekranda y aşağı: dışarıdan saat yönünün tersi olan üçgenin alanı eksidir.
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    if area >= 0.0 {
+    // Çapraz bitki iki yandan görünür.
+    if area == 0.0 || (area > 0.0 && va.face & 7 != 6) {
         return;
     }
     let range = |i: usize, most: usize| {
