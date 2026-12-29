@@ -50,6 +50,24 @@ pub fn addons(software: Software) -> Option<&'static str> {
     }
 }
 
+/// Hata metinleri "eklenti" diye yazılmıştır; modlu sunucuda kullanıcıya "mod" denir.
+pub fn wording(software: Software, text: String) -> String {
+    const WORDS: [(&str, &str); 8] = [
+        ("Eklentinin", "Modun"),
+        ("eklentinin", "modun"),
+        ("Eklentiyi", "Modu"),
+        ("eklentiyi", "modu"),
+        ("Eklentiler", "Modlar"),
+        ("eklentiler", "modlar"),
+        ("Eklenti", "Mod"),
+        ("eklenti", "mod"),
+    ];
+    if addons(software) != Some("mods") {
+        return text;
+    }
+    (WORDS.iter()).fold(text, |text, (old, new)| text.replace(old, new))
+}
+
 /// "26.4.1" → [26, 4, 1]; ön sürümler `None`.
 pub fn numbers(version: &str) -> Option<[u32; 3]> {
     let mut found = [0; 3];
@@ -629,6 +647,17 @@ mod tests {
         for bad in ["", "../x", "a/b", ".x", "a..b"] {
             assert!(plain(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn modded_servers_say_mod() {
+        let text = "Eklentinin dosya adı bozuk. Eklentiyi arayın, eklenti zaten güncel.";
+        let modded = wording(Software::Fabric, text.into());
+        assert_eq!(
+            modded,
+            "Modun dosya adı bozuk. Modu arayın, mod zaten güncel."
+        );
+        assert_eq!(wording(Software::Paper, text.into()), text);
     }
 
     #[test]

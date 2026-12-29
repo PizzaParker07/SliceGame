@@ -149,7 +149,7 @@ SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignore
 
 ## Bilinen eksikler
 
-- **Vanilla, Fabric, Forge ve NeoForge gerçekte kuruldu ama açılmadı.** Denenen kurulumlar: her birinin en yeni kararlısı, Forge 1.16.5 ve 1.20.1, Fabric 1.16.5, NeoForge 1.21.1. Konsol ve TPS biçimleri jar'ların kendi dosyalarından okundu.
+- **Gerçekten açılıp denenen türler:** Vanilla, Fabric, Forge ve NeoForge 26.3, Forge 1.16.5, Paper 1.20.1, NeoForge 1.21.1, bot oyuncularla Vanilla ve Fabric 26.1.2. Forge ve NeoForge kurucusu Windows'ta çalıştırılmadı.
 - Kurucuların indirdiği kütüphaneleri kurucu kendisi doğrular; biz yalnızca kurucuyu doğrularız.
 - İzin listesi gerçek Paper 26.3'te denendi. Zararlar ve geri alma denenmedi. CoreProtect'in kayıt düzeni ve iletileri 25.0 jar'ından okundu, testler yapay veritabanı kullanır.
 - Nether ve End'de geri alma komutuna `r:#<dünya>` eklenir; gerçek sunucuda doğrulanmadı.
