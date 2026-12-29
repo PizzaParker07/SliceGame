@@ -263,10 +263,10 @@ impl Shell {
             game.growth = change.growth.or(game.growth);
             game.sleepers = change.sleepers.or(game.sleepers);
         }
-        let missing = if running {
-            "Bu sürümde yok"
-        } else {
-            "Sunucu açılınca"
+        let missing = match (running, game.keep_inventory) {
+            (false, _) => "Sunucu açılınca",
+            (true, None) => "Okunuyor",
+            (true, Some(_)) => "Bu sürümde yok",
         };
         let bars = [
             ("Görüş", "eye", 0x8FB4FF),
@@ -602,6 +602,23 @@ impl Shell {
         let Some(versions) = versions else {
             return div().relative().child(soft(15., "Sürümler alınıyor"));
         };
+        if versions.is_empty() {
+            let again = pill("versions-again", "Yeniden dene", white(0.14), gpui::white())
+                .h(px(38.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(live) = &mut this.live {
+                        live.versions.retain(|_, list| !list.is_empty());
+                    }
+                    cx.notify();
+                }));
+            return div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(soft(15., "Sürüm listesi alınamadı"))
+                .child(again);
+        }
         let best = suggested(versions).map(|v| v.id.as_str());
         let now = picked.or(best);
         let chips = versions.iter().map(|version| {

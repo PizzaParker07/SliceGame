@@ -411,19 +411,17 @@ impl Shell {
                     self.take_harms(Recorder::Broken { reason }, Vec::new());
                     return;
                 }
+                if let Some(Wait::Versions(software)) = wait {
+                    // Boş liste "alınamadı" demek; kullanıcı isteyince yeniden sorulur.
+                    live.versions.insert(software, Vec::new());
+                }
                 if matches!(wait, Some(Wait::Offer)) {
                     live.plugins.wanted = None;
                 }
                 // Arka plan soruları kullanıcıyı ilgilendirmez.
                 if matches!(
                     wait,
-                    Some(
-                        Wait::Create
-                            | Wait::Versions(_)
-                            | Wait::Find(..)
-                            | Wait::Offer
-                            | Wait::Other
-                    )
+                    Some(Wait::Create | Wait::Find(..) | Wait::Offer | Wait::Other)
                 ) {
                     self.tell(message);
                 }
