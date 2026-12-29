@@ -5,7 +5,7 @@ use slice_proto::{Ask, Change};
 
 use crate::{
     icons::icon,
-    shell::{Field, Shell},
+    shell::{Field, Page, Shell},
     ui::{LIME, bold, c, ink, pill, soft, white},
 };
 
@@ -36,19 +36,22 @@ impl Shell {
     pub fn knock(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let name = self.live.as_ref()?.knocks.first()?.clone();
         let (yes, no) = (name.clone(), name.clone());
+        // Haritada üstte durur; öbür ekranlarda içeriği örtmesin diye sağ alt köşede.
+        let corner = self.page != Page::Map;
         let card = self
             .glass(24.)
             .relative()
             .flex()
-            .items_center()
-            .gap(px(18.))
+            .gap(px(if corner { 12. } else { 18. }))
             .pl(px(24.))
             .pr(px(12.))
             .py(px(12.))
+            .when(corner, |d| d.flex_col().max_w(px(330.)).p(px(16.)))
+            .when(!corner, |d| d.items_center())
             .child(
                 div()
                     .relative()
-                    .child(bold(17., format!("{name} girmek istiyor")))
+                    .child(bold(17., format!("{name} girmek istiyor")).truncate())
                     .child(soft(14.5, "İzin listende yok")),
             )
             .child(
@@ -79,11 +82,10 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .left_0()
-                .right_0()
-                .top(px(104.))
-                .flex()
-                .justify_center()
+                .when(corner, |d| d.right(px(28.)).bottom(px(24.)))
+                .when(!corner, |d| {
+                    d.left_0().right_0().top(px(104.)).flex().justify_center()
+                })
                 .child(card)
                 .into_any_element(),
         )

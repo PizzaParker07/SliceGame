@@ -7,7 +7,7 @@ use gpui::{
 use slice_proto::{Ask, Game, State};
 
 use crate::{
-    game::{newer, suggested},
+    game::{install_step, newer, suggested},
     icons::icon,
     live::{MEMORY, Status},
     shell::{Field, Grab, Page, Shell},
@@ -355,7 +355,7 @@ impl Shell {
             State::Running { .. } => return None,
             State::Installing { step, done } => card
                 .child(title(30., format!("{} kuruluyor", server.name)))
-                .child(note(step.clone()))
+                .child(note(install_step(step).to_string()))
                 .child(bar(*done, 12., accent).relative())
                 .child(self.act(calm("cancel", "Vazgeç"), |server| Ask::CancelInstall { server }, cx)),
             State::NeedsEula => card

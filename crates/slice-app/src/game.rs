@@ -45,6 +45,12 @@ pub const SOFTWARE: [(Software, &str, &str, u32); 5] = [
     ),
 ];
 
+/// Kurucu programın kendi satırları kullanıcıya bir şey anlatmaz; işin adı kalır.
+pub fn install_step(step: &str) -> &str {
+    step.split_once(" kuruluyor: ")
+        .map_or(step, |(name, _)| &step[..name.len() + " kuruluyor".len()])
+}
+
 pub fn modded(software: Software) -> bool {
     matches!(
         software,
@@ -205,6 +211,14 @@ impl Shell {
             "Modlar"
         } else {
             "Eklentiler"
+        }
+    }
+
+    pub fn addon(&self) -> &'static str {
+        if self.software().is_some_and(modded) {
+            "mod"
+        } else {
+            "eklenti"
         }
     }
 
@@ -696,6 +710,15 @@ mod tests {
             "26.4.1"
         );
         assert!(suggested(&[]).is_none());
+    }
+
+    #[test]
+    fn installer_chatter_is_hidden() {
+        assert_eq!(
+            install_step("NeoForge kuruluyor: load patch bundle [412ms]"),
+            "NeoForge kuruluyor"
+        );
+        assert_eq!(install_step("Java 21 indiriliyor"), "Java 21 indiriliyor");
     }
 
     #[test]

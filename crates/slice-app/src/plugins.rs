@@ -455,20 +455,21 @@ impl Shell {
                             }
                             cx.notify();
                         }));
-                    card.child(words(
-                        "Önce yedek alınır, sonra eklenti silinir. Ayarları yerinde kalır.",
-                    ))
+                    card.child(words(format!(
+                        "Önce yedek alınır, sonra {} silinir. Ayarları yerinde kalır.",
+                        self.addon()
+                    )))
                     .child(div().relative().flex().gap(px(9.)).child(no).child(yes))
                 }
                 (newer, false) => {
-                    let bin = round("bin-own", "trash", "Eklentiyi sil", white(0.14)).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    let bin = round("bin-own", "trash", "Sil", white(0.14)).on_click(cx.listener(
+                        |this, _, _, cx| {
                             if let Some(plugins) = this.plugins_mut() {
                                 plugins.doubt = true;
                             }
                             cx.notify();
-                        }),
-                    );
+                        },
+                    ));
                     let update = newer.as_ref().map(|version| {
                         pill(
                             "newer",
@@ -508,7 +509,7 @@ impl Shell {
             return (div().into_any_element(), None);
         };
         let plugins = &live.plugins;
-        let back = round("back-shop", "x", "Kurulu eklentilere dön", white(0.14))
+        let back = round("back-shop", "x", "Kurulu olanlara dön", white(0.14))
             .size(px(46.))
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(plugins) = this.plugins_mut() {
@@ -626,7 +627,7 @@ impl Shell {
         let note = if plugins.looking {
             Some("Aranıyor")
         } else if plugins.found.is_empty() {
-            Some("Bu sürüme uyan eklenti bulunamadı")
+            Some("Bu sürüme uyan bir şey bulunamadı")
         } else {
             None
         };
@@ -698,25 +699,65 @@ impl Shell {
                 cx.notify();
             }))
         });
-        self.glass(26.).relative().p(px(28.)).flex().flex_col().gap(px(11.))
-            .child(div().relative().flex().items_center().gap(px(16.))
-                .child(self.badge(Some(&offer.project), &offer.name, 78.))
-                .child(div().flex_1().min_w_0().child(heading(24., offer.name.clone())).child(soft(15., offer.author.clone()))))
+        self.glass(26.)
+            .relative()
+            .p(px(28.))
+            .flex()
+            .flex_col()
+            .gap(px(11.))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(self.badge(Some(&offer.project), &offer.name, 78.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(heading(24., offer.name.clone()))
+                            .child(soft(15., offer.author.clone())),
+                    ),
+            )
             .child(fact("İndirilme", amount(offer.downloads)))
             .child(fact("Sürüm", offer.version.clone()))
             .child(fact("Boyut", weight(offer.bytes)))
-            .when(!offer.needs.is_empty(), |d| d.child(words(format!("Birlikte kurulacak: {}", offer.needs.join(", ")))))
+            .when(!offer.needs.is_empty(), |d| {
+                d.child(words(format!(
+                    "Birlikte kurulacak: {}",
+                    offer.needs.join(", ")
+                )))
+            })
             .when(!offer.players_too.is_empty(), |d| {
-                d.child(words(format!("Oyuncuların da bilgisayarına kurması gerekenler: {}", offer.players_too.join(", "))).text_color(c(AMBER)))
+                d.child(
+                    words(format!(
+                        "Oyuncuların da bilgisayarına kurması gerekenler: {}",
+                        offer.players_too.join(", ")
+                    ))
+                    .text_color(c(AMBER)),
+                )
             })
             .when(!offer.off.is_empty(), |d| {
-                d.child(words(format!("Çalışması için önce şunu aç: {}", offer.off.join(", "))).text_color(c(AMBER)))
+                d.child(
+                    words(format!(
+                        "Çalışması için önce şunu aç: {}",
+                        offer.off.join(", ")
+                    ))
+                    .text_color(c(AMBER)),
+                )
             })
             .children(trial.map(|text| words(text).text_color(c(AMBER))))
-            .child(words("Eklentiler sunucunda her şeyi yapabilir. Yalnızca güvendiğin geliştiricilerinkini kur."))
-            .child(div().relative().flex().gap(px(9.)).child(install).child(
-                pill("page", "Sayfası", white(0.14), gpui::white()).on_click(move |_, _, cx| cx.open_url(&page)),
-            ))
+            .child(words(format!(
+                "{} sunucunda her şeyi yapabilir. Yalnızca güvendiğin geliştiricilerinkini kur.",
+                self.addons()
+            )))
+            .child(
+                div().relative().flex().gap(px(9.)).child(install).child(
+                    pill("page", "Sayfası", white(0.14), gpui::white())
+                        .on_click(move |_, _, cx| cx.open_url(&page)),
+                ),
+            )
             .into_any_element()
     }
 }
