@@ -20,6 +20,7 @@ mod modtex;
 pub mod plugins;
 mod plugwork;
 mod process;
+mod region;
 pub mod replace;
 pub mod rules;
 mod service;
