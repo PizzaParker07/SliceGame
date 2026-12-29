@@ -1,5 +1,7 @@
 //! Sahte dünya: gerçek `.map` dosyası ve sunucu eklentisi gelene kadar haritayı besler.
 
+use std::collections::VecDeque;
+
 use glam::{Vec2, Vec3};
 
 use crate::{Instance, Shape};
@@ -63,47 +65,21 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Deniz seviyesi 0. Kuzey (−z) karlı dağlar, güney çöl.
-pub fn height(p: Vec2) -> f32 {
-    let warp = Vec2::new(fbm(p * 0.012, 3, 11), fbm(p * 0.012, 3, 29)) - Vec2::splat(0.5);
-    let shore = ((p + warp * 90.0) / HALF).length();
-    let land = 1.0 - smooth(0.60, 0.93, shore);
-    let hills = fbm(p * 0.016, 4, 3);
-    let ridge = 1.0 - (fbm(p * 0.0115 + warp, 3, 71) * 2.0 - 1.0).abs();
-    let north = smooth(40.0, -120.0, p.y);
-    let mountain = ridge.powi(4) * (0.12 + 0.88 * north) * 38.0;
-    let river = smooth(0.0, 0.035, (fbm(p * 0.0085, 3, 131) - 0.5).abs());
-    let ground = 2.2 + hills * 9.0 + mountain;
-    let h = land * ground * (0.12 + 0.88 * river) - (1.0 - land) * 9.0;
-    h - (1.0 - river) * land * 2.6
+/// Bir adanın biçimi. Aynı değerler hep aynı adayı verir.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Terrain {
+    pub seed: u32,
+    /// Eksi değerler karı güneye, artı değerler çölü kuzeye yayar.
+    pub climate: f32,
 }
 
-/// Işının araziye ya da denize ilk değdiği yer.
-pub fn pick_ground(origin: Vec3, dir: Vec3) -> Option<Vec3> {
-    let surface = |p: Vec3| height(Vec2::new(p.x, p.z)).max(0.0);
-    let (mut t, step) = (0.0, 0.8);
-    while t < 1400.0 {
-        let p = origin + dir * t;
-        if p.y <= surface(p) {
-            let inside = p.x.abs() < HALF && p.z.abs() < HALF;
-            return inside.then(|| Vec3::new(p.x, surface(p), p.z));
+impl Default for Terrain {
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            climate: 0.0,
         }
-        t += step + (p.y - 50.0).max(0.0) * 0.5;
     }
-    None
-}
-
-/// Oyundaki gibi kare adı: soldan sağa harf, yukarıdan aşağı sayı.
-pub fn grid_name(pos: Vec3) -> String {
-    let cell = |v: f32| (((v + HALF) / (2.0 * HALF) * 26.0) as i32).clamp(0, 25);
-    format!("{}{}", (b'A' + cell(pos.x) as u8) as char, cell(pos.z))
-}
-
-fn slope(p: Vec2) -> f32 {
-    let e = 0.8;
-    let dx = height(p + Vec2::X * e) - height(p - Vec2::X * e);
-    let dz = height(p + Vec2::Y * e) - height(p - Vec2::Y * e);
-    Vec2::new(dx, dz).length() / (2.0 * e)
 }
 
 fn rgb(hex: u32) -> Vec3 {
@@ -118,74 +94,124 @@ pub enum Biome {
     Desert,
 }
 
-pub fn biome(p: Vec2) -> Biome {
-    let line = p.y + (fbm(p * 0.02, 3, 53) - 0.5) * 70.0;
-    if line < -72.0 {
-        Biome::Arctic
-    } else if line > 88.0 {
-        Biome::Desert
-    } else {
-        Biome::Temperate
+/// Oyundaki gibi kare adı: soldan sağa harf, yukarıdan aşağı sayı.
+pub fn grid_name(pos: Vec3) -> String {
+    let cell = |v: f32| (((v + HALF) / (2.0 * HALF) * 26.0) as i32).clamp(0, 25);
+    format!("{}{}", (b'A' + cell(pos.x) as u8) as char, cell(pos.z))
+}
+
+impl Terrain {
+    fn fbm(&self, p: Vec2, octaves: u32, layer: u32) -> f32 {
+        fbm(p, octaves, layer + self.seed * 1009)
     }
-}
 
-fn ground_color(p: Vec2, h: f32, steep: f32) -> Vec3 {
-    let speck = 0.90 + 0.20 * hash((p.x * 3.0) as i32, (p.y * 3.0) as i32, 5);
-    let base = if h < -0.4 {
-        rgb(0x9C9A78).lerp(rgb(0x1E4A55), smooth(-0.4, -5.0, h))
-    } else if h < 0.9 {
-        rgb(0xC9B88D)
-    } else {
-        let flat = match biome(p) {
-            Biome::Arctic => rgb(0xDDE4E8),
-            Biome::Temperate => rgb(0x62773F).lerp(rgb(0x7D8549), fbm(p * 0.05, 3, 91)),
-            Biome::Desert => rgb(0xC09A6B),
-        };
-        let rock = match biome(p) {
-            Biome::Arctic => rgb(0x7C828A),
-            Biome::Temperate => rgb(0x7A7468),
-            Biome::Desert => rgb(0xA8744E),
-        };
-        let mut c = flat.lerp(rock, smooth(0.55, 1.0, steep));
-        c = c.lerp(
-            rgb(0xF2F6F8),
-            smooth(27.0, 33.0, h) * (1.0 - smooth(0.9, 1.5, steep)),
-        );
-        c
-    };
-    base * speck
-}
+    /// Deniz seviyesi 0. Kuzey (−z) karlı dağlar, güney çöl.
+    pub fn height(&self, p: Vec2) -> f32 {
+        let warp =
+            Vec2::new(self.fbm(p * 0.012, 3, 11), self.fbm(p * 0.012, 3, 29)) - Vec2::splat(0.5);
+        let shore = ((p + warp * 90.0) / HALF).length();
+        let land = 1.0 - smooth(0.60, 0.93, shore);
+        let hills = self.fbm(p * 0.016, 4, 3);
+        let ridge = 1.0 - (self.fbm(p * 0.0115 + warp, 3, 71) * 2.0 - 1.0).abs();
+        let north = smooth(40.0, -120.0, p.y);
+        let mountain = ridge.powi(4) * (0.12 + 0.88 * north) * 38.0;
+        let river = smooth(0.0, 0.035, (self.fbm(p * 0.0085, 3, 131) - 0.5).abs());
+        let ground = 2.2 + hills * 9.0 + mountain;
+        let h = land * ground * (0.12 + 0.88 * river) - (1.0 - land) * 9.0;
+        h - (1.0 - river) * land * 2.6
+    }
 
-/// Üçgen başına düz renkli arazi: (konum, normal, renk).
-pub fn terrain(cells: usize) -> Vec<[Vec3; 3]> {
-    let step = 2.0 * HALF * 1.12 / cells as f32;
-    let at = |i: usize, j: usize| {
-        let p = Vec2::new(i as f32, j as f32) * step - Vec2::splat(HALF * 1.12);
-        Vec3::new(p.x, height(p), p.y)
-    };
-    let row = |j: usize| (0..=cells).map(|i| at(i, j)).collect::<Vec<_>>();
-    let mut out = Vec::with_capacity(cells * cells * 6);
-    let mut near = row(0);
-    for j in 0..cells {
-        let far = row(j + 1);
-        for i in 0..cells {
-            let (a, b, c, d) = (near[i], near[i + 1], far[i], far[i + 1]);
-            let tris = if (i + j) % 2 == 0 {
-                [[a, c, d], [a, d, b]]
-            } else {
-                [[a, c, b], [b, c, d]]
-            };
-            for tri in tris {
-                let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize();
-                let mid = (tri[0] + tri[1] + tri[2]) / 3.0;
-                let steep = (1.0 - n.y * n.y).sqrt() / n.y.max(0.05);
-                let color = ground_color(Vec2::new(mid.x, mid.z), mid.y, steep);
-                out.extend(tri.map(|p| [p, n, color]));
+    /// Işının araziye ya da denize ilk değdiği yer.
+    pub fn pick(&self, origin: Vec3, dir: Vec3) -> Option<Vec3> {
+        let surface = |p: Vec3| self.height(Vec2::new(p.x, p.z)).max(0.0);
+        let (mut t, step) = (0.0, 0.8);
+        while t < 1400.0 {
+            let p = origin + dir * t;
+            if p.y <= surface(p) {
+                let inside = p.x.abs() < HALF && p.z.abs() < HALF;
+                return inside.then(|| Vec3::new(p.x, surface(p), p.z));
             }
+            t += step + (p.y - 50.0).max(0.0) * 0.5;
         }
-        near = far;
+        None
     }
-    out
+
+    fn slope(&self, p: Vec2) -> f32 {
+        let e = 0.8;
+        let dx = self.height(p + Vec2::X * e) - self.height(p - Vec2::X * e);
+        let dz = self.height(p + Vec2::Y * e) - self.height(p - Vec2::Y * e);
+        Vec2::new(dx, dz).length() / (2.0 * e)
+    }
+
+    pub fn biome(&self, p: Vec2) -> Biome {
+        let line = p.y + self.climate + (self.fbm(p * 0.02, 3, 53) - 0.5) * 70.0;
+        if line < -72.0 {
+            Biome::Arctic
+        } else if line > 88.0 {
+            Biome::Desert
+        } else {
+            Biome::Temperate
+        }
+    }
+
+    fn ground_color(&self, p: Vec2, h: f32, steep: f32) -> Vec3 {
+        let speck = 0.90 + 0.20 * hash((p.x * 3.0) as i32, (p.y * 3.0) as i32, 5);
+        let base = if h < -0.4 {
+            rgb(0x9C9A78).lerp(rgb(0x1E4A55), smooth(-0.4, -5.0, h))
+        } else if h < 0.9 {
+            rgb(0xC9B88D)
+        } else {
+            let flat = match self.biome(p) {
+                Biome::Arctic => rgb(0xDDE4E8),
+                Biome::Temperate => rgb(0x62773F).lerp(rgb(0x7D8549), self.fbm(p * 0.05, 3, 91)),
+                Biome::Desert => rgb(0xC09A6B),
+            };
+            let rock = match self.biome(p) {
+                Biome::Arctic => rgb(0x7C828A),
+                Biome::Temperate => rgb(0x7A7468),
+                Biome::Desert => rgb(0xA8744E),
+            };
+            let mut c = flat.lerp(rock, smooth(0.55, 1.0, steep));
+            c = c.lerp(
+                rgb(0xF2F6F8),
+                smooth(27.0, 33.0, h) * (1.0 - smooth(0.9, 1.5, steep)),
+            );
+            c
+        };
+        base * speck
+    }
+
+    /// Üçgen başına düz renkli arazi: (konum, normal, renk).
+    pub fn mesh(&self, cells: usize) -> Vec<[Vec3; 3]> {
+        let step = 2.0 * HALF * 1.12 / cells as f32;
+        let at = |i: usize, j: usize| {
+            let p = Vec2::new(i as f32, j as f32) * step - Vec2::splat(HALF * 1.12);
+            Vec3::new(p.x, self.height(p), p.y)
+        };
+        let row = |j: usize| (0..=cells).map(|i| at(i, j)).collect::<Vec<_>>();
+        let mut out = Vec::with_capacity(cells * cells * 6);
+        let mut near = row(0);
+        for j in 0..cells {
+            let far = row(j + 1);
+            for i in 0..cells {
+                let (a, b, c, d) = (near[i], near[i + 1], far[i], far[i + 1]);
+                let tris = if (i + j) % 2 == 0 {
+                    [[a, c, d], [a, d, b]]
+                } else {
+                    [[a, c, b], [b, c, d]]
+                };
+                for tri in tris {
+                    let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize();
+                    let mid = (tri[0] + tri[1] + tri[2]) / 3.0;
+                    let steep = (1.0 - n.y * n.y).sqrt() / n.y.max(0.05);
+                    let color = self.ground_color(Vec2::new(mid.x, mid.z), mid.y, steep);
+                    out.extend(tri.map(|p| [p, n, color]));
+                }
+            }
+            near = far;
+        }
+        out
+    }
 }
 
 pub struct Monument {
@@ -201,15 +227,17 @@ pub struct Base {
 #[derive(Clone)]
 pub struct Player {
     pub name: &'static str,
-    pub team: usize,
     pub pos: Vec3,
     pub heading: f32,
     pub online: bool,
+    /// Son bir dakikada geçtiği yerler, eskiden yeniye.
+    pub trail: VecDeque<Vec3>,
     goal: Vec2,
     speed: f32,
 }
 
 pub struct World {
+    pub terrain: Terrain,
     pub statics: Vec<Instance>,
     /// `statics` içinde üslerin başladığı yer; üs katmanı kapanınca buradan kesilir.
     pub bases_from: usize,
@@ -219,14 +247,12 @@ pub struct World {
     rng: Rng,
 }
 
-const TEAMS: [u32; 6] = [0xFF5A36, 0x4CC2B4, 0xF2C14E, 0x7FA7F2, 0xD98BD0, 0xB6D65A];
-
-fn dry_spot(rng: &mut Rng, min: f32, max: f32, max_slope: f32) -> Vec2 {
+fn dry_spot(land: &Terrain, rng: &mut Rng, min: f32, max: f32, max_slope: f32) -> Vec2 {
     let mut p = Vec2::ZERO;
     for _ in 0..400 {
         p = Vec2::new(rng.range(-150.0, 150.0), rng.range(-150.0, 150.0));
-        let h = height(p);
-        if h > min && h < max && slope(p) < max_slope {
+        let h = land.height(p);
+        if h > min && h < max && land.slope(p) < max_slope {
             break;
         }
     }
@@ -234,18 +260,18 @@ fn dry_spot(rng: &mut Rng, min: f32, max: f32, max_slope: f32) -> Vec2 {
 }
 
 /// Çevresindeki yükseklik farkı; anıtlar düz yere kurulsun diye.
-fn roughness(p: Vec2, r: f32) -> f32 {
+fn roughness(land: &Terrain, p: Vec2, r: f32) -> f32 {
     let around = (0..12).map(|i| {
         let a = i as f32 * std::f32::consts::TAU / 12.0;
-        height(p + Vec2::new(a.cos(), a.sin()) * r)
+        land.height(p + Vec2::new(a.cos(), a.sin()) * r)
     });
     let (low, high) = around.fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
     // Suya taşan yer de olmaz.
     if low < 0.5 { f32::MAX } else { high - low }
 }
 
-fn ground(p: Vec2) -> Vec3 {
-    Vec3::new(p.x, height(p), p.y)
+fn ground(land: &Terrain, p: Vec2) -> Vec3 {
+    Vec3::new(p.x, land.height(p), p.y)
 }
 
 struct Builder {
@@ -273,25 +299,29 @@ impl Builder {
     }
 }
 
-fn monuments(b: &mut Builder, rng: &mut Rng) -> Vec<Monument> {
+fn monuments(land: &Terrain, b: &mut Builder, rng: &mut Rng) -> Vec<Monument> {
     use Shape::*;
     let mut list: Vec<Monument> = Vec::new();
     let mut place = |rng: &mut Rng, name, min: f32, max: f32| {
         // Rastgele adaylar arasından diğerlerine uzak ve en düz olanı.
-        let mut best = (f32::MAX, dry_spot(rng, min, max, 0.35));
+        let mut best = (f32::MAX, dry_spot(land, rng, min, max, 0.35));
         for _ in 0..160 {
-            let p = dry_spot(rng, min, max, 0.35);
+            let p = dry_spot(land, rng, min, max, 0.35);
             let clear = list
                 .iter()
                 .all(|m: &Monument| Vec2::new(m.pos.x, m.pos.z).distance(p) > 52.0);
             // Fener kıyıda durur, düzlük aranmaz.
-            let rough = if max < 3.0 { 0.0 } else { roughness(p, 13.0) };
+            let rough = if max < 3.0 {
+                0.0
+            } else {
+                roughness(land, p, 13.0)
+            };
             if clear && rough < best.0 {
                 best = (rough, p);
             }
         }
         let best = best.1;
-        let pos = ground(best);
+        let pos = ground(land, best);
         list.push(Monument { name, pos });
         pos
     };
@@ -460,14 +490,15 @@ fn base(b: &mut Builder, rng: &mut Rng, pos: Vec3) {
 }
 
 impl World {
-    pub fn demo(names: &[&'static str], extra_parts: usize) -> Self {
-        let mut rng = Rng::new(20261229);
+    pub fn demo(land: Terrain, names: &[&'static str], extra_parts: usize) -> Self {
+        let mut rng = Rng::new(20261229 + land.seed as u64);
+        let land = &land;
         let mut b = Builder {
             out: Vec::new(),
             origin: Vec3::ZERO,
             yaw: 0.0,
         };
-        let monuments = monuments(&mut b, &mut rng);
+        let monuments = monuments(land, &mut b, &mut rng);
         let clear = |p: Vec2, r: f32| {
             monuments
                 .iter()
@@ -484,7 +515,7 @@ impl World {
         ];
         let mut bases: Vec<Base> = Vec::new();
         while bases.len() < 74 {
-            let p = dry_spot(&mut rng, 1.4, 20.0, 0.38);
+            let p = dry_spot(land, &mut rng, 1.4, 20.0, 0.38);
             if clear(p, 24.0)
                 && bases
                     .iter()
@@ -492,7 +523,7 @@ impl World {
             {
                 bases.push(Base {
                     owner: owners[bases.len() % owners.len()],
-                    pos: ground(p),
+                    pos: ground(land, p),
                 });
             }
         }
@@ -500,17 +531,17 @@ impl World {
         // Ağaç, kaktüs ve kayalar.
         for _ in 0..9000 {
             let p = Vec2::new(rng.range(-185.0, 185.0), rng.range(-185.0, 185.0));
-            let h = height(p);
+            let h = land.height(p);
             let built = bases
                 .iter()
                 .any(|o| Vec2::new(o.pos.x, o.pos.z).distance(p) < 7.0);
-            if h < 1.3 || h > 26.0 || slope(p) > 0.75 || built || !clear(p, 17.0) {
+            if h < 1.3 || h > 26.0 || land.slope(p) > 0.75 || built || !clear(p, 17.0) {
                 continue;
             }
-            let grove = fbm(p * 0.045, 3, 211);
+            let grove = land.fbm(p * 0.045, 3, 211);
             let size = rng.range(0.75, 1.35);
-            b.at(ground(p), rng.range(0.0, std::f32::consts::TAU));
-            match biome(p) {
+            b.at(ground(land, p), rng.range(0.0, std::f32::consts::TAU));
+            match land.biome(p) {
                 Biome::Desert if rng.unit() > 0.93 => {
                     b.add(
                         Shape::Cylinder,
@@ -585,42 +616,44 @@ impl World {
         // Performans denemesi için ek yapı parçaları.
         let target = b.out.len() + extra_parts;
         while b.out.len() < target {
-            let p = dry_spot(&mut rng, 1.2, 24.0, 0.6);
-            base(&mut b, &mut rng, ground(p));
+            let p = dry_spot(land, &mut rng, 1.2, 24.0, 0.6);
+            base(&mut b, &mut rng, ground(land, p));
         }
 
         let players = names
             .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let p = dry_spot(&mut rng, 1.0, 18.0, 0.5);
+            .map(|name| {
+                let p = dry_spot(land, &mut rng, 1.0, 18.0, 0.5);
                 Player {
                     name,
-                    team: i % TEAMS.len(),
-                    pos: ground(p),
+                    pos: ground(land, p),
                     heading: 0.0,
                     online: true,
-                    goal: dry_spot(&mut rng, 1.0, 18.0, 0.5),
+                    trail: VecDeque::new(),
+                    goal: dry_spot(land, &mut rng, 1.0, 18.0, 0.5),
                     speed: rng.range(0.5, 1.1),
                 }
             })
             .collect();
-        Self {
+        let mut world = Self {
+            terrain: *land,
             statics: b.out,
             bases_from,
             monuments,
             bases,
             players,
             rng,
+        };
+        // İzler açılışta boş görünmesin.
+        for _ in 0..400 {
+            world.step(0.25);
         }
-    }
-
-    pub fn team_color(team: usize) -> u32 {
-        TEAMS[team % TEAMS.len()]
+        world
     }
 
     /// Oyuncuları `dt` saniye yürütür. Suya girecek olan yeni hedef seçer.
     pub fn step(&mut self, dt: f32) {
+        let land = &self.terrain;
         for player in &mut self.players {
             if !player.online {
                 continue;
@@ -628,22 +661,42 @@ impl World {
             let at = Vec2::new(player.pos.x, player.pos.z);
             let way = player.goal - at;
             let next = at + way.normalize_or_zero() * player.speed * dt;
-            if way.length() < 1.0 || height(next) < 0.2 {
+            if way.length() < 1.0 || land.height(next) < 0.2 {
                 let near = Vec2::new(self.rng.range(-25.0, 25.0), self.rng.range(-25.0, 25.0));
                 player.goal = at + near;
                 continue;
             }
             player.heading = way.x.atan2(way.y);
-            player.pos = ground(next);
+            player.pos = ground(land, next);
+            if player
+                .trail
+                .back()
+                .is_none_or(|last| last.distance(player.pos) > 0.9)
+            {
+                player.trail.push_back(player.pos);
+                if player.trail.len() > 80 {
+                    player.trail.pop_front();
+                }
+            }
         }
     }
 
-    pub fn player_instances(&self, selected: Option<usize>, distance: f32) -> Vec<Instance> {
+    /// Oyuncular `color` ile, seçili olan beyaz parlar.
+    pub fn player_instances(
+        &self,
+        selected: Option<usize>,
+        distance: f32,
+        color: Vec3,
+    ) -> Vec<Instance> {
         // Uzaktan da seçilsinler diye mesafeyle büyürler.
-        let size = (distance / 130.0).clamp(0.45, 2.1);
+        let size = (distance / 190.0).clamp(0.45, 1.2);
         let mut out = Vec::with_capacity(self.players.len() * 2);
         for (i, p) in self.players.iter().enumerate().filter(|(_, p)| p.online) {
-            let color = rgb(TEAMS[p.team]);
+            let color = if selected == Some(i) {
+                Vec3::splat(1.25)
+            } else {
+                color
+            };
             let grow = if selected == Some(i) { 1.45 } else { 1.0 } * size;
             let mut add = |shape, y: f32, s: Vec3| {
                 let mut instance = Instance::new(
@@ -653,7 +706,7 @@ impl World {
                     s * grow,
                     color,
                 );
-                instance.scale_glow[3] = 0.55;
+                instance.scale_glow[3] = 1.0;
                 out.push(instance);
             };
             add(Shape::Cone, 1.0, Vec3::new(1.5, 2.2, 1.5));
@@ -672,15 +725,24 @@ mod tests {
         for i in 0..64 {
             let t = i as f32 / 64.0 * std::f32::consts::TAU;
             let edge = Vec2::new(t.cos(), t.sin()) * HALF * 1.12;
-            assert!(height(edge) < 0.0, "kenar suyun üstünde: {edge}");
+            assert!(
+                Terrain::default().height(edge) < 0.0,
+                "kenar suyun üstünde: {edge}"
+            );
         }
     }
 
     #[test]
     fn picking_straight_down_hits_the_ground_below() {
-        let hit = pick_ground(Vec3::new(10.0, 200.0, 5.0), Vec3::NEG_Y).unwrap();
+        let hit = Terrain::default()
+            .pick(Vec3::new(10.0, 200.0, 5.0), Vec3::NEG_Y)
+            .unwrap();
         assert_eq!((hit.x, hit.z), (10.0, 5.0));
-        assert!(pick_ground(Vec3::new(0.0, 100.0, 0.0), Vec3::Y).is_none());
+        assert!(
+            Terrain::default()
+                .pick(Vec3::new(0.0, 100.0, 0.0), Vec3::Y)
+                .is_none()
+        );
     }
 
     #[test]
@@ -691,7 +753,7 @@ mod tests {
 
     #[test]
     fn players_stay_on_land() {
-        let mut world = World::demo(&["a", "b", "c", "d"], 0);
+        let mut world = World::demo(Terrain::default(), &["a", "b", "c", "d"], 0);
         for _ in 0..2000 {
             world.step(0.1);
         }
@@ -701,8 +763,20 @@ mod tests {
     }
 
     #[test]
+    fn other_seeds_are_islands_too() {
+        for seed in 1..6 {
+            let land = Terrain { seed, climate: 0.0 };
+            assert!(land.height(Vec2::new(HALF * 1.1, 0.0)) < 0.0);
+            assert_eq!(World::demo(land, &["a"], 0).monuments.len(), 6);
+        }
+    }
+
+    #[test]
     fn same_seed_gives_the_same_world() {
-        let (a, b) = (World::demo(&["a"], 0), World::demo(&["a"], 0));
+        let (a, b) = (
+            World::demo(Terrain::default(), &["a"], 0),
+            World::demo(Terrain::default(), &["a"], 0),
+        );
         assert_eq!(a.statics.len(), b.statics.len());
         assert_eq!(a.players[0].pos, b.players[0].pos);
         assert_eq!(a.monuments.len(), 6);

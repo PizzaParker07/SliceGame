@@ -1,5 +1,9 @@
 //! Sahte veriler. Gerçek servis bağlanınca bu dosya tamamen kalkacak.
 
+use slice_map::world::Terrain;
+
+use crate::theme::{self, Theme};
+
 pub const PLAYERS: [&str; 24] = [
     "Baran",
     "ece.exe",
@@ -45,42 +49,55 @@ pub enum State {
 
 pub struct Server {
     pub name: &'static str,
-    pub game: &'static str,
     pub address: &'static str,
     pub slots: u32,
     pub online: u32,
     pub wipe: &'static str,
     pub state: State,
+    pub theme: Theme,
+    pub terrain: Terrain,
 }
 
 pub fn servers() -> Vec<Server> {
     vec![
         Server {
             name: "Kuzey Adası",
-            game: "Rust",
             address: "192.168.1.20:28015",
             slots: 100,
             online: 24,
-            wipe: "3 gün 4 saat",
+            wipe: "wipe 3 gün sonra",
             state: State::Running,
+            theme: theme::ICE,
+            terrain: Terrain {
+                seed: 0,
+                climate: 0.0,
+            },
         },
         Server {
             name: "Hafta Sonu 3x",
-            game: "Rust",
             address: "192.168.1.20:28025",
             slots: 50,
             online: 0,
-            wipe: "Cuma 21.00",
+            wipe: "wipe cuma 21.00",
             state: State::Stopped,
+            theme: theme::SAND,
+            terrain: Terrain {
+                seed: 3,
+                climate: 95.0,
+            },
         },
         Server {
-            name: "Test",
-            game: "Rust",
+            name: "Test Sunucusu",
             address: "192.168.1.20:28035",
             slots: 10,
             online: 0,
-            wipe: "Yok",
+            wipe: "wipe yok",
             state: State::Stopped,
+            theme: theme::MOSS,
+            terrain: Terrain {
+                seed: 5,
+                climate: -20.0,
+            },
         },
     ]
 }

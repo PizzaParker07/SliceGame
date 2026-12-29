@@ -17,7 +17,7 @@ Gerekenler:
 - **Windows:** Visual Studio Build Tools (C++) ve Windows SDK
 - **Linux:** `clang`, `libxkbcommon-x11-dev`, `libwayland-dev`, `libx11-xcb-dev`, `libfontconfig-dev` ve Vulkan sürücüsü
 
-Haritayı 100 bin ek yapı parçasıyla zorlamak için `SLICE_EXTRA=100000` ortam değişkenini ayarla. FPS haritanın sol altında yazar.
+Haritayı 100 bin ek yapı parçasıyla zorlamak için `SLICE_EXTRA=100000` ortam değişkenini ayarla. FPS haritanın sağ üstünde yazar.
 
 ## Harita kontrolleri
 
@@ -26,11 +26,12 @@ Haritayı 100 bin ek yapı parçasıyla zorlamak için `SLICE_EXTRA=100000` orta
 | Sol tuşla sürükle | Kaydır |
 | Sağ tuşla sürükle | Döndür |
 | Tekerlek | Yakınlaş, uzaklaş |
-| Oyuncuya tıkla | Oyuncu kartı |
+| Avatara tıkla | Oyuncuyu seç ve takip listesine al |
 | Sağ tık | Işınlan, airdrop, ayı yerleştir |
 
 ## Yapı
 
 - `crates/slice-map`: 3D harita motoru. Arayüzden habersizdir.
 - `crates/slice-app`: GPUI arayüzü. Bütün sahte veriler `data.rs` ve `slice-map/src/world.rs` içindedir.
+- `docs/tasarim.md`: Arayüzün görsel dili.
 - `docs/kararlar`: Mimari kararlar ve nedenleri.

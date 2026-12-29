@@ -1,17 +1,18 @@
-//! Harita dışındaki sayfalar.
+//! Harita dışındaki sayfalar: üstte büyük başlık, altında ince çizgili liste.
 
-use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, Stateful, div, prelude::*, px};
-use slice_map::world::{World, grid_name};
-
-use crate::{
-    data::{BACKUPS, PLAYERS, TEAMS},
-    map_view::vitals,
-    shell::{LineKind, Settings, Shell},
-    theme::{self, c},
-    widgets::{bar, button, dim, dot, heading, panel, switch},
+use gpui::{
+    AnyElement, Context, Div, FontWeight, IntoElement, SharedString, Stateful, Window, div,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 
-fn scroll(id: &'static str) -> Stateful<Div> {
+use crate::{
+    data::{BACKUPS, PLAYERS, State, TEAMS},
+    icons::icon,
+    shell::{Column, LineKind, Settings, Shell, minutes, ping, vitals},
+    widgets::{avatar, bar, cover, outlined, plain, primary, small, strong, switch},
+};
+
+fn list(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -19,171 +20,293 @@ fn scroll(id: &'static str) -> Stateful<Div> {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(14.))
 }
 
-/// Solda açıklama, sağda kontrol olan satır.
-fn setting(title: &'static str, about: &'static str, control: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(20.))
-        .px(px(20.))
-        .py(px(14.))
-        .border_b_1()
-        .border_color(c(theme::LINE))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                )
-                .child(dim(about)),
-        )
-        .child(control)
+fn step(value: u32, up: bool, by: u32, min: u32, max: u32) -> u32 {
+    if up {
+        value + by
+    } else {
+        value.saturating_sub(by)
+    }
+    .clamp(min, max)
 }
 
 impl Shell {
-    pub fn players_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.running() {
-            return panel()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(dim("Sunucu kapalıyken bağlı oyuncu olmaz."))
-                .into_any_element();
-        }
-        let cell = |text: String, width: f32| {
-            div()
-                .w(px(width))
-                .flex_none()
-                .text_size(px(14.))
-                .text_color(c(theme::DIM))
-                .child(text)
-        };
-        let head = div()
+    /// Sayfa başlığı: sunucunun görseli, büyük ad ve eylemler.
+    fn hero(&self, title: &'static str, about: String, actions: Vec<AnyElement>) -> Div {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_none()
+            .items_end()
+            .gap(px(20.))
+            .px(px(24.))
+            .pt(px(24.))
+            .pb(px(20.))
+            .rounded_t(px(11.))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(t.wash(0.13), 0.),
+                linear_color_stop(t.wash(0.0), 1.),
+            ))
+            .child(cover(self.covers.get(&self.current), px(136.), px(12.), t))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(small(self.server().name, t).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        div()
+                            .text_size(px(34.))
+                            .line_height(px(44.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(title),
+                    )
+                    .child(div().text_size(px(13.)).text_color(t.dim()).child(about))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .mt(px(14.))
+                            .h(px(32.))
+                            .children(actions),
+                    ),
+            )
+    }
+
+    fn table_head(&self) -> Div {
+        let t = self.theme;
+        div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(16.))
-            .h(px(42.))
-            .px(px(20.))
+            .h(px(34.))
+            .px(px(24.))
+            .bg(t.head())
             .border_b_1()
-            .border_color(c(theme::LINE))
-            .child(dim("Oyuncu").flex_1())
-            .child(cell("Takım".into(), 130.))
-            .child(cell("Konum".into(), 64.))
-            .child(cell("Can".into(), 110.))
-            .child(cell("Süre".into(), 84.))
-            .child(cell("Gecikme".into(), 70.))
-            .child(div().w(px(76.)).flex_none());
-        let rows = (0..PLAYERS.len())
-            .filter(|i| self.current == 0 && self.is_online(*i))
-            .map(|i| {
-                let grid = self
-                    .frame
-                    .as_ref()
-                    .map(|f| grid_name(f.players[i]))
-                    .unwrap_or_default();
-                div()
-                    .id(("row", i))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(16.))
-                    .h(px(50.))
-                    .px(px(20.))
-                    .hover(|s| s.bg(c(theme::RAISED)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(11.))
-                            .child(dot(World::team_color(i)))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(PLAYERS[i]),
-                            ),
-                    )
-                    .child(cell(TEAMS[i % TEAMS.len()].into(), 130.))
-                    .child(cell(grid, 64.))
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .flex_none()
-                            .child(bar(vitals(i).0, theme::ACCENT)),
-                    )
-                    .child(cell(
-                        format!("{} sa {} dk", (i * 7) % 5, (i * 23 + 11) % 60),
-                        84.,
-                    ))
-                    .child(cell(format!("{} ms", 18 + (i * 29) % 90), 70.))
-                    .child(
-                        div()
-                            .w(px(76.))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .gap(px(4.))
-                            .child(tool_at("see", i, "map").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.focus_player(i);
-                                    cx.notify();
-                                },
-                            )))
-                            .child(
-                                tool_at("kick", i, "exit")
-                                    .on_click(cx.listener(move |this, _, _, cx| this.kick(i, cx))),
-                            ),
-                    )
-            });
-        panel()
+            .border_color(t.line())
+            .text_size(px(13.))
+            .text_color(t.dim())
+    }
+
+    /// Solda ad ve açıklama, sağda kontrol olan satır.
+    fn entry(&self, title: impl Into<SharedString>, about: impl Into<SharedString>) -> Div {
+        let t = self.theme;
+        div()
             .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(head)
+            .flex_none()
+            .items_center()
+            .gap(px(16.))
+            .min_h(px(58.))
+            .px(px(24.))
+            .border_b_1()
+            .border_color(t.line())
+            .hover(|s| s.bg(t.wash(0.05)))
             .child(
                 div()
-                    .id("rows")
-                    .flex()
-                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(strong(title))
+                    .child(small(about, t)),
+            )
+    }
+
+    pub fn console_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let save =
+            primary("save", "save", "Dünyayı kaydet", t).on_click(cx.listener(|this, _, _, cx| {
+                this.run_command("save");
+                cx.notify();
+            }));
+        let clear = outlined("clear", "x", "Konsolu temizle", false, t).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.log.clear();
+                cx.notify();
+            },
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.hero(
+                "Konsol",
+                format!(
+                    "{} satır, help yazarak komutları görebilirsin",
+                    self.log.len()
+                ),
+                vec![save.into_any_element(), clear.into_any_element()],
+            ))
+            .child(
+                self.console(window, cx)
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .border_t_1()
+                    .border_color(t.line()),
             )
             .into_any_element()
     }
 
-    pub fn plugins_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.plugins.iter().filter(|p| p.on).count();
-        let cards = self.plugins.iter().enumerate().map(|(i, plugin)| {
-            panel()
+    pub fn players_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let mut online = self.online();
+        let (column, reverse) = self.sort;
+        online.sort_by(|a, b| {
+            let order = match column {
+                Column::Name => PLAYERS[*a].to_lowercase().cmp(&PLAYERS[*b].to_lowercase()),
+                Column::Health => vitals(*a).0.total_cmp(&vitals(*b).0),
+                Column::Time => minutes(*a).cmp(&minutes(*b)),
+                Column::Ping => ping(*a).cmp(&ping(*b)),
+            };
+            if reverse { order.reverse() } else { order }
+        });
+        let sorter = |label: &'static str, by: Column, cx: &mut Context<Self>| {
+            let on = column == by;
+            div()
+                .id(label)
                 .flex()
                 .items_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .when(on, |d| d.text_color(t.text()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let same = this.sort.0 == by;
+                    this.sort = (
+                        by,
+                        if same {
+                            !this.sort.1
+                        } else {
+                            by != Column::Name
+                        },
+                    );
+                    cx.notify();
+                }))
+                .child(label)
+                .child(icon("chevrons-up-down", px(12.)).text_color(if on {
+                    t.accent()
+                } else {
+                    t.dim()
+                }))
+        };
+        let head = self
+            .table_head()
+            .child(div().w(px(22.)).child("#"))
+            .child(sorter("Oyuncu", Column::Name, cx).flex_1())
+            .child(div().w(px(70.)).child("Konum"))
+            .child(sorter("Can", Column::Health, cx).w(px(110.)))
+            .child(sorter("Süre", Column::Time, cx).w(px(90.)))
+            .child(sorter("Gecikme", Column::Ping, cx).w(px(84.)))
+            .child(div().w(px(68.)));
+        let count = online.len();
+        let rows = online.into_iter().enumerate().map(|(place, i)| {
+            let picked = self.selected == Some(i);
+            let (grid, _) = self.whereabouts(i);
+            let text = |v: String, w: f32| {
+                div()
+                    .w(px(w))
+                    .text_size(px(13.))
+                    .text_color(t.dim())
+                    .child(v)
+            };
+            div()
+                .id(("row", i))
+                .flex()
+                .flex_none()
+                .items_center()
                 .gap(px(16.))
-                .p(px(18.))
+                .h(px(54.))
+                .px(px(24.))
+                .border_b_1()
+                .border_color(t.line())
+                .cursor_pointer()
+                .when(picked, |d| d.bg(t.wash(0.15)))
+                .when(!picked, |d| d.hover(|s| s.bg(t.wash(0.05))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select(i);
+                    cx.notify();
+                }))
+                .child(text((place + 1).to_string(), 22.))
                 .child(
                     div()
+                        .flex()
                         .flex_1()
                         .min_w_0()
-                        .child(heading(plugin.name))
-                        .child(dim(plugin.about))
-                        .child(dim(format!("Sürüm {}", plugin.version))),
+                        .items_center()
+                        .gap(px(12.))
+                        .child(avatar(PLAYERS[i], px(34.), t))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .child(strong(PLAYERS[i]).truncate())
+                                .child(small(TEAMS[i % TEAMS.len()], t)),
+                        ),
                 )
-                .child(switch(("plugin", i), plugin.on).on_click(cx.listener(
+                .child(text(grid.to_string(), 70.))
+                .child(div().w(px(110.)).child(bar(vitals(i).0, t)))
+                .child(text(
+                    format!("{} sa {} dk", minutes(i) / 60, minutes(i) % 60),
+                    90.,
+                ))
+                .child(text(format!("{} ms", ping(i)), 84.))
+                .child(
+                    div()
+                        .w(px(68.))
+                        .flex()
+                        .gap(px(4.))
+                        .child(
+                            plain(("see", i), "map", "Haritada göster", false, t).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_player(i);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            plain(("kick", i), "log-out", "Sunucudan at", false, t).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.kick(i, cx);
+                                }),
+                            ),
+                        ),
+                )
+        });
+        let hello = primary("hello", "users", "Herkese duyuru", t).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.run_command("say Sunucu 10 dakika sonra yeniden başlayacak");
+                cx.notify();
+            },
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.hero(
+                "Oyuncular",
+                format!("{count} oyunda, {} kişilik yer", self.server().slots),
+                vec![hello.into_any_element()],
+            ))
+            .child(head)
+            .when(count == 0, |d| {
+                let text = if self.server().state == State::Running {
+                    "Sunucuda henüz kimse yok."
+                } else {
+                    "Sunucu kapalı. Başlatınca oyuncular burada görünür."
+                };
+                d.child(small(text, t).p(px(24.)))
+            })
+            .child(list("rows").children(rows))
+            .into_any_element()
+    }
+
+    pub fn plugins_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let on = self.plugins.iter().filter(|p| p.on).count();
+        let rows = self.plugins.iter().enumerate().map(|(i, plugin)| {
+            self.entry(plugin.name, plugin.about)
+                .child(small(plugin.version, t).w(px(60.)))
+                .child(switch(("plugin", i), plugin.on, t).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.plugins[i].on ^= true;
                         let what = if this.plugins[i].on {
@@ -196,240 +319,193 @@ impl Shell {
                     },
                 )))
         });
-        scroll("plugins")
+        let add = primary("add-plugin", "plus", "Eklenti ekle", t).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.say("Eklenti mağazası bu örnekte yok", LineKind::Warn);
+                cx.notify();
+            },
+        ));
+        let reload = outlined("reload", "rotate-cw", "Hepsini yeniden yükle", false, t).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.say("Eklentiler yeniden yüklendi", LineKind::Info);
+                cx.notify();
+            }),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.hero(
+                "Eklentiler",
+                format!("Carbon, {} eklentinin {on} tanesi açık", self.plugins.len()),
+                vec![add.into_any_element(), reload.into_any_element()],
+            ))
             .child(
-                panel()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(16.))
-                    .p(px(18.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(heading("Carbon"))
-                            .child(dim(format!(
-                                "{on} eklenti açık. Değişiklikler sunucu kapanmadan uygulanır."
-                            ))),
-                    )
-                    .child(button("add-plugin", "plus", "Eklenti ekle", true).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.say("Eklenti mağazası bu örnekte yok", LineKind::Warn);
-                            cx.notify();
-                        }),
-                    )),
+                self.table_head()
+                    .child(div().flex_1().child("Ad"))
+                    .child(div().w(px(60.)).child("Sürüm"))
+                    .child(div().w(px(38.)).child("Açık")),
             )
-            .child(div().grid().grid_cols(2).gap(px(14.)).children(cards))
+            .child(list("plugins").children(rows))
             .into_any_element()
     }
 
     pub fn settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
         let stepper = |id: &'static str,
                        text: String,
                        change: fn(&mut Settings, bool),
                        cx: &mut Context<Self>| {
-            let step = |up: bool, glyph, cx: &mut Context<Self>| {
-                tool_at(id, up as usize, glyph).on_click(cx.listener(move |this, _, _, cx| {
-                    change(&mut this.settings, up);
-                    cx.notify();
-                }))
+            let press = |up: bool, glyph, label, cx: &mut Context<Self>| {
+                outlined((id, up as usize), glyph, label, false, t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        change(&mut this.settings, up);
+                        cx.notify();
+                    },
+                ))
             };
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .p(px(3.))
-                .rounded(px(11.))
-                .bg(c(theme::GROUND))
-                .child(step(false, "minus", cx))
+                .child(press(false, "minus", "Azalt", cx))
                 .child(
                     div()
-                        .w(px(74.))
+                        .w(px(82.))
                         .text_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(text),
                 )
-                .child(step(true, "plus", cx))
+                .child(press(true, "plus", "Artır", cx))
         };
         let toggle =
             |id: &'static str, on: bool, flip: fn(&mut Settings), cx: &mut Context<Self>| {
-                switch(id, on).on_click(cx.listener(move |this, _, _, cx| {
+                switch(id, on, t).on_click(cx.listener(move |this, _, _, cx| {
                     flip(&mut this.settings);
                     cx.notify();
                 }))
             };
         let s = &self.settings;
-        scroll("settings")
+        let save = primary("save-settings", "save", "Kaydet", t).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.say("Ayarlar kaydedildi", LineKind::Info);
+                cx.notify();
+            },
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.hero(
+                "Ayarlar",
+                self.server().address.into(),
+                vec![save.into_any_element()],
+            ))
             .child(
-                panel()
-                    .flex_none()
-                    .overflow_hidden()
-                    .child(setting(
-                        "Oyuncu sınırı",
-                        "Aynı anda bağlanabilecek en fazla kişi",
-                        stepper(
-                            "slots",
-                            s.slots.to_string(),
-                            |s, up| s.slots = step(s.slots, up, 10, 10, 500),
+                list("settings")
+                    .border_t_1()
+                    .border_color(t.line())
+                    .child(
+                        self.entry("Oyuncu sınırı", "Aynı anda bağlanabilecek en fazla kişi")
+                            .child(stepper(
+                                "slots",
+                                s.slots.to_string(),
+                                |s, up| s.slots = step(s.slots, up, 10, 10, 500),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        self.entry("Harita boyutu", "Yeni boyut bir sonraki wipe ile gelir")
+                            .child(stepper(
+                                "world",
+                                format!("{} m", s.world),
+                                |s, up| s.world = step(s.world, up, 250, 1000, 6000),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        self.entry("Toplama hızı", "Odun, taş ve metal kaç kat gelsin")
+                            .child(stepper(
+                                "gather",
+                                format!("{}x", s.gather),
+                                |s, up| s.gather = step(s.gather, up, 1, 1, 10),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        self.entry("PvP", "Oyuncular birbirine hasar verebilir")
+                            .child(toggle("pvp", s.pvp, |s| s.pvp ^= true, cx)),
+                    )
+                    .child(
+                        self.entry(
+                            "Otomatik güncelleme",
+                            "Oyun güncellenince yedek alır ve günceller",
+                        )
+                        .child(toggle(
+                            "update",
+                            s.auto_update,
+                            |s| s.auto_update ^= true,
                             cx,
-                        ),
-                    ))
-                    .child(setting(
-                        "Harita boyutu",
-                        "Yeni boyut bir sonraki wipe ile gelir",
-                        stepper(
-                            "world",
-                            format!("{} m", s.world),
-                            |s, up| s.world = step(s.world, up, 250, 1000, 6000),
+                        )),
+                    )
+                    .child(
+                        self.entry(
+                            "Çökünce yeniden başlat",
+                            "Sunucu beklenmedik kapanırsa tekrar açar",
+                        )
+                        .child(toggle(
+                            "crash",
+                            s.auto_restart,
+                            |s| s.auto_restart ^= true,
                             cx,
-                        ),
-                    ))
-                    .child(setting(
-                        "Toplama hızı",
-                        "Odun, taş ve metal kaç kat gelsin",
-                        stepper(
-                            "gather",
-                            format!("{}x", s.gather),
-                            |s, up| s.gather = step(s.gather, up, 1, 1, 10),
-                            cx,
-                        ),
-                    ))
-                    .child(setting(
-                        "PvP",
-                        "Oyuncular birbirine hasar verebilir",
-                        toggle("pvp", s.pvp, |s| s.pvp ^= true, cx),
-                    )),
-            )
-            .child(
-                panel()
-                    .flex_none()
-                    .overflow_hidden()
-                    .child(setting(
-                        "Otomatik güncelleme",
-                        "Oyun güncellenince oyuncuları uyarır, yedek alır ve günceller",
-                        toggle("update", s.auto_update, |s| s.auto_update ^= true, cx),
-                    ))
-                    .child(setting(
-                        "Çökünce yeniden başlat",
-                        "Sunucu beklenmedik şekilde kapanırsa tekrar açar",
-                        toggle("crash", s.auto_restart, |s| s.auto_restart ^= true, cx),
-                    )),
+                        )),
+                    ),
             )
             .into_any_element()
     }
 
     pub fn backups_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let days = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
-        let week = days.iter().enumerate().map(|(i, day)| {
-            // Perşembe harita, ayın ilk perşembesi tam wipe.
-            let wipe = i == 3;
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(3.))
-                .py(px(13.))
-                .rounded(px(11.))
-                .bg(c(if wipe { theme::ACCENT } else { theme::RAISED }))
-                .text_color(c(if wipe { 0x1C0B06 } else { theme::TEXT }))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(*day),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .child(if wipe { "20.00" } else { "Yok" }),
-                )
-        });
+        let t = self.theme;
         let rows = BACKUPS.iter().enumerate().map(|(i, backup)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .h(px(58.))
-                .px(px(20.))
-                .border_b_1()
-                .border_color(c(theme::LINE))
+            self.entry(backup.when, backup.why)
+                .child(small(backup.size, t).w(px(70.)))
                 .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(backup.when),
-                )
-                .child(dim(backup.why).w(px(160.)))
-                .child(dim(backup.size).w(px(80.)))
-                .child(
-                    button(("restore", i), "restart", "Geri yükle", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    outlined(("restore", i), "rotate-cw", "Bu yedeğe dön", false, t).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.say(
                                 format!("{} yedeği geri yüklendi", BACKUPS[i].when),
                                 LineKind::Info,
                             );
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 )
         });
-        scroll("backups")
+        let now = primary("backup-now", "archive", "Şimdi yedekle", t).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.say("Yedek alındı, 413 MB", LineKind::Info);
+                cx.notify();
+            },
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.hero(
+                "Yedekler",
+                "Her 6 saatte bir otomatik, wipe ve güncelleme öncesi ayrıca".into(),
+                vec![now.into_any_element()],
+            ))
             .child(
-                panel()
-                    .flex_none()
-                    .p(px(20.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .child(heading("Haftalık wipe"))
-                            .child(dim("Her perşembe harita sıfırlanır. Ayın ilk perşembesi blueprint'ler de silinir.")),
-                    )
-                    .child(div().flex().gap(px(8.)).children(week)),
+                self.table_head()
+                    .child(div().flex_1().child("Zaman"))
+                    .child(div().w(px(70.)).child("Boyut"))
+                    .child(div().w(px(38.))),
             )
-            .child(
-                panel()
-                    .flex_none()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(20.))
-                            .py(px(14.))
-                            .border_b_1()
-                            .border_color(c(theme::LINE))
-                            .child(heading("Yedekler"))
-                            .child(button("backup-now", "archive", "Şimdi yedekle", true).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.say("Yedek alındı, 413 MB", LineKind::Info);
-                                    cx.notify();
-                                },
-                            ))),
-                    )
-                    .children(rows),
-            )
+            .child(list("backups").children(rows))
             .into_any_element()
     }
-}
-
-fn step(value: u32, up: bool, by: u32, min: u32, max: u32) -> u32 {
-    if up {
-        value + by
-    } else {
-        value.saturating_sub(by)
-    }
-    .clamp(min, max)
-}
-
-fn tool_at(name: &'static str, i: usize, glyph: &'static str) -> Stateful<Div> {
-    crate::widgets::icon_button((name, i), glyph, false)
 }
 
 #[cfg(test)]

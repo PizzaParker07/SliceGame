@@ -11,7 +11,10 @@ mod widgets;
 
 use std::borrow::Cow;
 
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    App, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px,
+    size,
+};
 
 fn main() {
     gpui_platform::application()
@@ -34,8 +37,11 @@ fn main() {
                     window_min_size: Some(size(px(1080.), px(680.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("SliceGame".into()),
+                        // Başlık çubuğunu kendimiz çiziyoruz.
+                        appears_transparent: true,
                         ..Default::default()
                     }),
+                    window_decorations: Some(WindowDecorations::Client),
                     ..Default::default()
                 },
                 |window, cx| cx.new(|cx| shell::Shell::new(window, cx)),

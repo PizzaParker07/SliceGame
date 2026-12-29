@@ -1,58 +1,54 @@
-//! Canlı haritanın arayüz tarafı: fare, araç çubuğu, etiketler, oyuncu kartı ve sağ tık menüsü.
+//! Canlı haritanın arayüz tarafı: fare, araç çubukları, avatarlar, izler ve sağ tık menüsü.
 
 use glam::{Vec2, Vec3};
 use gpui::{
-    AnyElement, Bounds, Context, Corners, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Window, canvas, div,
-    point, prelude::*, px,
+    AnyElement, Bounds, Context, Corners, Div, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent,
+    SharedString, Window, canvas, div, point, prelude::*, px,
 };
-use slice_map::world::{World, grid_name, pick_ground};
+use slice_map::world::grid_name;
 
 use crate::{
-    data::{PLAYERS, State, TEAMS},
+    data::{PLAYERS, State},
     icons::icon,
-    shell::{Drag, LineKind, Page, Shell, tool},
-    theme::{self, a, c},
-    widgets::{bar, button, dim, dot, heading, panel, sparkline},
+    shell::{Drag, LineKind, Page, Shell},
+    theme::srgb,
+    widgets::{marker, plain, primary, small, strong},
 };
+
+/// Haritanın bir karesi, dünya birimiyle.
+const CELL: f32 = 400.0 / 26.0;
 
 fn number(p: Pixels) -> f32 {
     p.into()
 }
 
-/// Oyuncu başına sabit, inandırıcı değerler.
-pub fn vitals(i: usize) -> (f32, f32, f32) {
-    let v = |k: usize, low: f32| low + (1.0 - low) * ((i * 37 + k * 53) % 100) as f32 / 100.0;
-    (v(1, 0.35), v(2, 0.2), v(3, 0.25))
-}
-
 impl Shell {
-    pub fn map_live(&self) -> bool {
-        self.page == Page::Overview && self.running()
-    }
-
     /// Harita iş parçacığına güncel kamerayı ve boyutu bildirir.
     pub fn send_request(&self, window: &Window) {
         let size = self.map_bounds.get().size;
         let scale = window.scale_factor();
         let pixels = |v: Pixels| (number(v) * scale).round().max(0.0) as u32;
+        let on = self.running();
         let mut request = self.request.lock().expect("istek kilidi");
+        request.world = self.current;
         request.camera = self.camera;
         request.size = (pixels(size.width), pixels(size.height));
-        request.night = self.night;
+        // Kapalı sunucunun adası gece ve tek tonlu durur.
+        request.hour = if on { self.hour } else { 1.0 };
+        request.grade = if on && !self.tactical { 0.0 } else { 1.0 };
+        request.background = srgb(self.theme.card());
+        request.accent = srgb(self.theme.accent());
         request.show_bases = self.show_bases;
-        request.show_players = self.show_players;
+        request.show_players = self.show_players && on;
         request.selected = self.selected;
-        request.visible = self.map_live();
-    }
-
-    fn local(&self, at: Point<Pixels>) -> Point<Pixels> {
-        at - self.map_bounds.get().origin
+        request.tracked = self.tracked.clone();
+        request.visible = self.page == Page::Map;
     }
 
     /// Dünya noktasının harita içindeki pikseli; görünmüyorsa `None`.
     fn place(&self, world: Vec3) -> Option<Point<Pixels>> {
-        let frame = self.frame.as_ref()?;
+        let frame = self.live_frame()?;
         let at = frame.camera.project(world, frame.aspect)?;
         let inside = (0.0..1.0).contains(&at.x) && (0.0..1.0).contains(&at.y);
         let size = self.map_bounds.get().size;
@@ -91,33 +87,15 @@ impl Shell {
 
     fn on_map_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
-        if drag.travelled > 5.0 {
+        if drag.travelled > 5.0 || drag.button != MouseButton::Right || !self.running() {
             return;
         }
-        let at = self.local(event.position);
-        if drag.button == MouseButton::Left {
-            self.selected = self.player_at(at);
-            self.follow = false;
-        } else {
-            let size = self.map_bounds.get().size;
-            let view = Vec2::new(at.x / size.width, at.y / size.height);
-            let (origin, dir) = self.camera.ray(view, size.width / size.height);
-            self.menu = pick_ground(origin, dir).map(|hit| (at, hit));
-        }
+        let area = self.map_bounds.get();
+        let at = event.position - area.origin;
+        let view = Vec2::new(at.x / area.size.width, at.y / area.size.height);
+        let (origin, dir) = self.camera.ray(view, area.size.width / area.size.height);
+        self.menu = self.server().terrain.pick(origin, dir).map(|hit| (at, hit));
         cx.notify();
-    }
-
-    fn player_at(&self, at: Point<Pixels>) -> Option<usize> {
-        let frame = self.frame.as_ref()?;
-        (0..frame.players.len())
-            .filter(|i| self.show_players && self.is_online(*i))
-            .filter_map(|i| {
-                let p = self.place(frame.players[i])? - point(px(0.), px(8.));
-                let distance = Vec2::new(number(p.x - at.x), number(p.y - at.y)).length();
-                (distance < 20.0).then_some((i, distance))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
     }
 
     fn on_map_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -127,15 +105,32 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn map_view(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let image = self
-            .frame
-            .as_ref()
-            .filter(|_| self.running())
-            .map(|f| f.image.clone());
+    pub fn map_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.map_view(cx))
+            .when(self.console_open, |d| {
+                d.child(
+                    self.console(window, cx)
+                        .flex_none()
+                        .h(px(212.))
+                        .border_t_1()
+                        .border_color(t.line()),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn map_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let image = self.live_frame().map(|f| f.image.clone());
+        let ready = image.is_some();
         let bounds_cell = self.map_bounds.clone();
-        let radius = px(14.);
         let entity = cx.entity().downgrade();
+        let trails = self.trails();
+        let ink = self.theme.text().opacity(0.75);
         let picture = canvas(
             move |bounds: Bounds<Pixels>, window, _| {
                 if bounds_cell.replace(bounds) != bounds {
@@ -147,8 +142,26 @@ impl Shell {
             },
             move |bounds, _, window, _| {
                 if let Some(image) = image {
-                    let _ =
-                        window.paint_image(bounds, bounds, Corners::all(radius), image, 0, false);
+                    let corners = Corners {
+                        top_left: px(11.),
+                        top_right: px(11.),
+                        ..Default::default()
+                    };
+                    let _ = window.paint_image(bounds, bounds, corners, image, 0, false);
+                }
+                for trail in trails {
+                    let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(3.), px(4.)]);
+                    for (i, at) in trail.iter().enumerate() {
+                        let at = bounds.origin + *at;
+                        if i == 0 {
+                            path.move_to(at)
+                        } else {
+                            path.line_to(at)
+                        }
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, ink);
+                    }
                 }
             },
         )
@@ -160,383 +173,494 @@ impl Shell {
             .relative()
             .flex_1()
             .min_h_0()
-            .rounded(radius)
             .overflow_hidden()
             .child(picture);
         if let Some(error) = self.map_error.clone() {
             return base
-                .child(notice("Harita çizilemiyor", error))
+                .child(self.notice("Harita çizilemiyor", error))
                 .into_any_element();
         }
+        if !ready {
+            return base
+                .child(self.notice("Harita hazırlanıyor", "Arazi ve yapılar yükleniyor."))
+                .into_any_element();
+        }
+        let base = base
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e, _, cx| this.on_map_down(e, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e, _, cx| this.on_map_down(e, cx)),
+            )
+            .on_mouse_move(cx.listener(|this, e, _, cx| this.on_map_move(e, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, e, _, cx| this.on_map_up(e, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, e, _, cx| this.on_map_up(e, cx)),
+            )
+            .on_scroll(cx.listener(|this, e, _, cx| this.on_map_scroll(e, cx)));
         if !self.running() {
-            let (title, text) = if self.server().state == State::Restarting {
-                ("Sunucu açılıyor", "Harita, sunucu hazır olunca görünecek.")
-            } else {
-                (
-                    "Sunucu kapalı",
-                    "Canlı haritayı görmek için sunucuyu başlat.",
-                )
-            };
-            return base
-                .border_1()
-                .border_color(c(theme::LINE))
-                .child(notice(title, text))
-                .into_any_element();
+            return base.child(self.stopped(cx)).into_any_element();
         }
-        if self.frame.is_none() {
-            return base
-                .child(notice(
-                    "Harita hazırlanıyor",
-                    "Arazi ve yapılar yükleniyor.",
-                ))
-                .into_any_element();
-        }
-
-        base.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, e, _, cx| this.on_map_down(e, cx)),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(|this, e, _, cx| this.on_map_down(e, cx)),
-        )
-        .on_mouse_move(cx.listener(|this, e, _, cx| this.on_map_move(e, cx)))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, e, _, cx| this.on_map_up(e, cx)),
-        )
-        .on_mouse_up(
-            MouseButton::Right,
-            cx.listener(|this, e, _, cx| this.on_map_up(e, cx)),
-        )
-        .on_scroll(cx.listener(|this, e, _, cx| this.on_map_scroll(e, cx)))
-        .children(self.labels())
-        .child(self.toolbar(cx))
-        .child(self.zoom_buttons(cx))
-        .child(self.map_status())
-        .children(self.player_card(cx))
-        .children(self.context_menu(cx))
-        .into_any_element()
+        base.children(self.grid_labels())
+            .children(self.landmark_labels())
+            .children(self.markers(cx))
+            .child(self.layers(cx))
+            .child(self.zoom_group(cx))
+            .child(self.tracked_list(cx))
+            .children(self.context_menu(cx))
+            .into_any_element()
     }
 
-    fn labels(&self) -> Vec<AnyElement> {
-        let tag = |at: Point<Pixels>, text: SharedString, color: u32, lift: f32| {
-            // Genişliği bilinmeyen etiketi noktanın üstüne ortalamak için sabit kutu.
-            div()
-                .absolute()
-                .left(at.x - px(90.))
-                .top(at.y - px(lift))
-                .w(px(180.))
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .h(px(24.))
-                        .rounded(px(7.))
-                        .bg(a(theme::GROUND, 0.82))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .whitespace_nowrap()
-                        .child(dot(color))
-                        .child(text),
-                )
-                .into_any_element()
+    /// Kapalı sunucu: kendi adasının üstünde adı ve başlatma düğmesi.
+    fn stopped(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let server = self.server();
+        let opening = server.state == State::Restarting;
+        let about = if opening {
+            "Dünya yükleniyor, birkaç saniye sürer.".into()
+        } else {
+            format!("Rust sunucusu, 4 km harita, {}", server.wipe)
         };
+        div()
+            .absolute()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(t.card().opacity(0.45))
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(44.))
+                    .line_height(px(50.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(server.name),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(t.text().opacity(0.8))
+                    .child(about),
+            )
+            .child(div().h(px(14.)))
+            .when(!opening, |d| {
+                d.child(
+                    primary("map-start", "play", "Sunucuyu başlat", t).on_click(
+                        cx.listener(|this, _, _, cx| this.set_state(State::Restarting, cx)),
+                    ),
+                )
+            })
+    }
+
+    fn notice(&self, title: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+        div()
+            .absolute()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .child(strong(title))
+            .child(small(text, self.theme))
+    }
+
+    /// Takip edilenlerin izleri, harita içi piksellerle.
+    fn trails(&self) -> Vec<Vec<Point<Pixels>>> {
+        if !self.show_players || !self.running() {
+            return Vec::new();
+        }
+        let Some(frame) = self.live_frame() else {
+            return Vec::new();
+        };
+        frame
+            .trails
+            .iter()
+            .map(|trail| {
+                trail
+                    .iter()
+                    .filter_map(|p| self.place(*p + Vec3::Y * 0.4))
+                    .collect()
+            })
+            .filter(|t: &Vec<_>| t.len() > 1)
+            .collect()
+    }
+
+    /// Kare adları, oyundaki harita gibi zemine yazılı durur.
+    fn grid_labels(&self) -> Vec<AnyElement> {
+        let Some(frame) = self.live_frame() else {
+            return Vec::new();
+        };
+        let height = number(self.map_bounds.get().size.height);
+        // Kare ekranda küçükken yazılar birbirine girer.
+        let cell_pixels = CELL * height / (frame.camera.distance * 0.64);
+        if cell_pixels < 52.0 {
+            return Vec::new();
+        }
+        let ink = self.theme.text().opacity(0.26);
         let mut out = Vec::new();
-        if self.show_monuments {
-            for &(name, pos) in &self.monuments {
-                if let Some(at) = self.place(pos + Vec3::Y * 15.0) {
-                    out.push(tag(at, name.into(), 0xF2F0EB, 24.0));
-                }
-            }
-        }
-        for &(name, pos) in &self.drops {
-            if let Some(at) = self.place(pos) {
-                out.push(tag(at, name.into(), theme::ACCENT, 30.0));
-            }
-        }
-        let Some(frame) = &self.frame else { return out };
-        if self.show_players && frame.camera.distance < 190.0 {
-            for (i, pos) in frame.players.iter().enumerate() {
-                if self.selected == Some(i) || !self.is_online(i) {
+        for column in 0..26 {
+            for row in 0..26 {
+                let corner = Vec2::new(column as f32, row as f32) * CELL - Vec2::splat(200.0);
+                let middle = corner + Vec2::splat(CELL * 0.14);
+                let ground = self.server().terrain.height(middle).max(0.0);
+                let Some(at) = self.place(Vec3::new(middle.x, ground, middle.y)) else {
                     continue;
-                }
-                if let Some(at) = self.place(*pos) {
-                    out.push(tag(at, PLAYERS[i].into(), World::team_color(i), 52.0));
-                }
+                };
+                let name = grid_name(Vec3::new(corner.x + 1.0, 0.0, corner.y + 1.0));
+                out.push(
+                    div()
+                        .absolute()
+                        .left(at.x)
+                        .top(at.y)
+                        .text_size(px((cell_pixels * 0.13).clamp(12.0, 22.0)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink)
+                        .whitespace_nowrap()
+                        .child(name)
+                        .into_any_element(),
+                );
             }
         }
         out
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let group = floating()
+    /// Genişliği bilinmeyen parçayı `at` noktasına ortalar.
+    fn pinned(at: Point<Pixels>, lift: f32) -> Div {
+        div()
             .absolute()
-            .top(px(14.))
-            .left(px(14.))
+            .left(at.x - px(80.))
+            .top(at.y - px(lift))
+            .w(px(160.))
             .flex()
-            .gap(px(2.))
-            .p(px(4.));
-        let toggle = |id, glyph, on, flip: fn(&mut Shell), cx: &mut Context<Self>| {
-            tool(id, glyph, on).on_click(cx.listener(move |this, _, _, cx| {
+            .flex_col()
+            .items_center()
+    }
+
+    fn landmark_labels(&self) -> Vec<AnyElement> {
+        let t = self.theme;
+        let pill = |text: &'static str, strong: bool| {
+            div()
+                .px(px(7.))
+                .rounded(px(6.))
+                .bg(if strong {
+                    t.accent()
+                } else {
+                    t.ground().opacity(0.62)
+                })
+                .text_color(if strong { t.on_accent() } else { t.text() })
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .child(text)
+        };
+        let mut out = Vec::new();
+        if let Some(marks) = self
+            .landmarks
+            .get(&self.current)
+            .filter(|_| self.show_monuments)
+        {
+            for &(name, pos) in &marks.monuments {
+                if let Some(at) = self.place(pos + Vec3::Y * 14.0) {
+                    out.push(
+                        Self::pinned(at, 22.)
+                            .child(pill(name, false))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        for &(name, pos) in &self.drops {
+            if let Some(at) = self.place(pos) {
+                out.push(
+                    Self::pinned(at, 26.)
+                        .child(pill(name, true))
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+
+    /// Oyuncu avatarları. Seçili olan en üstte çizilsin diye sona kalır.
+    fn markers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(frame) = self.live_frame().filter(|_| self.show_players) else {
+            return Vec::new();
+        };
+        let t = self.theme;
+        let near = frame.camera.distance < 210.0;
+        let mut online = self.online();
+        online.sort_by_key(|i| (self.selected == Some(*i), self.tracked.contains(i)));
+        let mut out = Vec::new();
+        for i in online {
+            let Some(at) = self.place(frame.players[i] + Vec3::Y * 1.6) else {
+                continue;
+            };
+            let picked = self.selected == Some(i);
+            let tracked = self.tracked.contains(&i);
+            let side = match (picked, near) {
+                (true, _) => 38.0,
+                (_, true) => 32.0,
+                _ if tracked => 28.0,
+                _ => 20.0,
+            };
+            out.push(
+                Self::pinned(at, side * 0.5)
+                    .child(
+                        marker(PLAYERS[i], px(side), picked || tracked, t)
+                            .id(("marker", i))
+                            .occlude()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select(i);
+                                cx.notify();
+                            })),
+                    )
+                    .when(near || picked || tracked, |d| {
+                        d.child(
+                            div()
+                                .mt(px(3.))
+                                .px(px(5.))
+                                .rounded(px(5.))
+                                .bg(t.ground().opacity(0.62))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(PLAYERS[i]),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn glass(&self) -> Div {
+        let t = self.theme;
+        div()
+            .occlude()
+            .rounded(px(11.))
+            .bg(t.ground().opacity(0.78))
+            .border_1()
+            .border_color(t.line())
+    }
+
+    fn layers(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let toggle = |id, glyph, label, on, flip: fn(&mut Shell), cx: &mut Context<Self>| {
+            plain(id, glyph, label, on, t).on_click(cx.listener(move |this, _, _, cx| {
                 flip(this);
                 cx.notify();
             }))
         };
-        group
+        self.glass()
+            .absolute()
+            .top(px(14.))
+            .left(px(14.))
+            .flex()
+            .gap(px(3.))
+            .p(px(3.))
             .child(toggle(
-                "t-players",
+                "l-players",
                 "users",
+                "Oyuncular",
                 self.show_players,
                 |s| s.show_players ^= true,
                 cx,
             ))
             .child(toggle(
-                "t-bases",
-                "home",
+                "l-bases",
+                "house",
+                "Üsler",
                 self.show_bases,
                 |s| s.show_bases ^= true,
                 cx,
             ))
             .child(toggle(
-                "t-monuments",
+                "l-marks",
                 "flag",
+                "Anıtlar",
                 self.show_monuments,
                 |s| s.show_monuments ^= true,
                 cx,
             ))
             .child(toggle(
-                "t-night",
-                "moon",
-                self.night,
-                |s| s.night ^= true,
+                "l-tactical",
+                "palette",
+                "Tek renk görünüm",
+                self.tactical,
+                |s| s.tactical ^= true,
                 cx,
             ))
     }
 
-    fn zoom_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let press = |id, glyph, act: fn(&mut Shell), cx: &mut Context<Self>| {
-            tool(id, glyph, false).on_click(cx.listener(move |this, _, _, cx| {
+    fn zoom_group(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let press = |id, glyph, label, act: fn(&mut Shell), cx: &mut Context<Self>| {
+            plain(id, glyph, label, false, t).on_click(cx.listener(move |this, _, _, cx| {
                 act(this);
                 cx.notify();
             }))
         };
-        floating()
+        let fps = self.live_frame().map_or(0.0, |f| f.fps);
+        let parts = self.landmarks.get(&self.current).map_or(0, |l| l.parts);
+        div()
             .absolute()
-            .bottom(px(14.))
+            .top(px(14.))
             .right(px(14.))
             .flex()
-            .flex_col()
-            .gap(px(2.))
-            .p(px(4.))
-            .child(press("z-in", "plus", |s| s.camera.zoom(0.3), cx))
-            .child(press("z-out", "minus", |s| s.camera.zoom(-0.3), cx))
-            .child(press(
-                "z-reset",
-                "target",
-                |s| {
-                    s.camera = Default::default();
-                    s.follow = false;
-                },
-                cx,
-            ))
+            .items_center()
+            .gap(px(8.))
+            .child(
+                self.glass()
+                    .px(px(11.))
+                    .h(px(40.))
+                    .flex()
+                    .items_center()
+                    .child(small(
+                        format!("{fps:.0} FPS, {} parça", thousands(parts)),
+                        t,
+                    )),
+            )
+            .child(
+                self.glass()
+                    .flex()
+                    .gap(px(3.))
+                    .p(px(3.))
+                    .child(press(
+                        "z-out",
+                        "minus",
+                        "Uzaklaş",
+                        |s| s.camera.zoom(-0.3),
+                        cx,
+                    ))
+                    .child(press(
+                        "z-reset",
+                        "crosshair",
+                        "Bütün ada",
+                        |s| {
+                            s.camera = Default::default();
+                            s.follow = false;
+                        },
+                        cx,
+                    ))
+                    .child(press(
+                        "z-in",
+                        "plus",
+                        "Yakınlaş",
+                        |s| s.camera.zoom(0.3),
+                        cx,
+                    )),
+            )
     }
 
-    fn map_status(&self) -> impl IntoElement {
-        let fps = self.frame.as_ref().map_or(0.0, |f| f.fps);
-        let parts = thousands(self.parts);
-        floating()
+    /// Sol altta takip edilen oyuncular.
+    fn tracked_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let online = self.online();
+        let rows = self
+            .tracked
+            .iter()
+            .copied()
+            .filter(|i| online.contains(i))
+            .map(|i| {
+                let (grid, home) = self.whereabouts(i);
+                self.glass()
+                    .id(("tracked", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .w(px(196.))
+                    .p(px(7.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.head()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.focus_player(i);
+                        cx.notify();
+                    }))
+                    .child(marker(PLAYERS[i], px(32.), self.selected == Some(i), t))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(strong(PLAYERS[i]).truncate())
+                            .child(small(
+                                format!("{grid}, {}", if home { "üssünde" } else { "üs dışında" }),
+                                t,
+                            )),
+                    )
+                    .child(
+                        plain(("untrack", i), "x", "Takipten çıkar", false, t)
+                            .size(px(24.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.tracked.retain(|p| *p != i);
+                                cx.notify();
+                            })),
+                    )
+            });
+        div()
             .absolute()
             .bottom(px(14.))
             .left(px(14.))
-            .px(px(11.))
-            .h(px(30.))
             .flex()
-            .items_center()
-            .child(dim(format!("{fps:.0} FPS, {parts} parça")))
-    }
-
-    fn player_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Sağ tık menüsü açıkken kart çekilir, üst üste binmesinler.
-        let i = self
-            .selected
-            .filter(|i| self.show_players && self.menu.is_none() && self.is_online(*i))?;
-        let pos = *self.frame.as_ref()?.players.get(i)?;
-        let at = self.place(pos)?;
-        let area = self.map_bounds.get().size;
-        let (width, height) = (px(252.), px(252.));
-        // Kart oyuncunun sağında açılır, sığmazsa soluna geçer.
-        let right = at.x + px(26.);
-        let left = if right + width > area.width - px(62.) {
-            at.x - px(26.) - width
-        } else {
-            right
-        };
-        let left = left.max(px(14.));
-        let top = (at.y - height * 0.5)
-            .max(px(62.))
-            .min((area.height - height - px(14.)).max(px(62.)));
-        let (health, water, food) = vitals(i);
-        let meter = |label: &'static str, value: f32, color: u32| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(dim(label).w(px(40.)).flex_none())
-                .child(bar(value, color))
-                .child(
-                    div()
-                        .w(px(28.))
-                        .flex_none()
-                        .text_right()
-                        .text_size(px(13.))
-                        .child(format!("{:.0}", value * 100.0)),
-                )
-        };
-        Some(
-            floating()
-                .id("player-card")
-                .occlude()
-                .absolute()
-                .left(left)
-                .top(top)
-                .w(width)
-                .p(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(11.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(9.))
-                        .child(dot(World::team_color(i)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(heading(PLAYERS[i]))
-                                .child(dim(format!(
-                                    "{}, {}",
-                                    TEAMS[i % TEAMS.len()],
-                                    grid_name(pos)
-                                ))),
-                        )
-                        .child(tool("card-close", "close", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.selected = None;
-                                this.follow = false;
-                                cx.notify();
-                            },
-                        ))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.))
-                        .child(meter("Can", health, theme::ACCENT))
-                        .child(meter("Su", water, 0x5FB4E5))
-                        .child(meter("Yemek", food, theme::WARN)),
-                )
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(2)
-                        .gap(px(7.))
-                        .child(
-                            button(
-                                "p-follow",
-                                "target",
-                                if self.follow { "Bırak" } else { "Takip et" },
-                                self.follow,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.follow ^= true;
-                                if this.follow {
-                                    this.camera.distance = this.camera.distance.min(95.0);
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            button("p-bag", "box", "Envanter", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.say(
-                                        format!(
-                                            "{}: AK-47, 214 mermi, 6 şırınga, 1.200 odun",
-                                            PLAYERS[i]
-                                        ),
-                                        LineKind::Info,
-                                    );
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            button("p-mute", "mute", "Sustur", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.say(
-                                        format!("{} 30 dakika susturuldu", PLAYERS[i]),
-                                        LineKind::Warn,
-                                    );
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            button("p-kick", "exit", "At", false)
-                                .on_click(cx.listener(move |this, _, _, cx| this.kick(i, cx))),
-                        ),
-                )
-                .into_any_element(),
-        )
+            .flex_col()
+            .gap(px(7.))
+            .children(rows)
     }
 
     fn context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (at, world) = self.menu?;
+        let t = self.theme;
         let area = self.map_bounds.get().size;
-        let (width, height) = (px(212.), px(188.));
-        let grid = grid_name(world);
+        let (width, height) = (px(204.), px(178.));
         let item = |id, glyph, label, act: fn(&mut Shell, Vec3), cx: &mut Context<Self>| {
             div()
                 .id(id)
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .h(px(36.))
-                .px(px(9.))
+                .gap(px(11.))
+                .h(px(34.))
+                .px(px(10.))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_size(px(14.))
-                .hover(|s| s.bg(c(theme::RAISED)))
+                .hover(|s| s.bg(t.wash(0.13)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     act(this, world);
                     this.menu = None;
                     cx.notify();
                 }))
-                .child(icon(glyph, px(17.)).text_color(c(theme::ACCENT)))
+                .child(icon(glyph, px(16.)).text_color(t.accent()))
                 .child(label)
         };
         Some(
-            floating()
+            self.glass()
                 .id("map-menu")
-                .occlude()
+                .bg(t.head())
+                .shadow_lg()
                 .absolute()
                 .left(at.x.min((area.width - width - px(8.)).max(px(0.))))
                 .top(at.y.min((area.height - height - px(8.)).max(px(0.))))
                 .w(width)
-                .p(px(6.))
+                .p(px(5.))
                 .flex()
                 .flex_col()
-                .child(dim(format!("{grid} karesi")).px(px(9.)).py(px(5.)))
+                .child(
+                    small(format!("{} karesi", grid_name(world)), t)
+                        .px(px(10.))
+                        .py(px(5.)),
+                )
                 .child(item(
                     "m-go",
-                    "target",
+                    "locate-fixed",
                     "Buraya ışınlan",
                     |s, p| {
                         s.say(
@@ -548,7 +672,7 @@ impl Shell {
                 ))
                 .child(item(
                     "m-drop",
-                    "box",
+                    "package",
                     "Airdrop çağır",
                     |s, p| {
                         s.drops.push(("Airdrop", p));
@@ -561,7 +685,7 @@ impl Shell {
                 ))
                 .child(item(
                     "m-bear",
-                    "paw",
+                    "paw-print",
                     "Ayı yerleştir",
                     |s, p| {
                         s.drops.push(("Ayı", p));
@@ -574,7 +698,7 @@ impl Shell {
                 ))
                 .child(item(
                     "m-clear",
-                    "close",
+                    "x",
                     "İşaretleri temizle",
                     |s, _| s.drops.clear(),
                     cx,
@@ -582,176 +706,9 @@ impl Shell {
                 .into_any_element(),
         )
     }
-
-    /// Haritanın sağındaki sütun: kaynaklar ve oyuncu listesi.
-    pub fn side_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let on = self.running();
-        let stat = |label: &'static str, value: String, history: Vec<f32>, color: u32| {
-            panel()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(
-                    div().px(px(14.)).pt(px(12.)).child(dim(label)).child(
-                        div()
-                            .text_size(px(22.))
-                            .line_height(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(value),
-                    ),
-                )
-                .child(div().h(px(38.)).mt(px(6.)).child(sparkline(history, color)))
-        };
-        let last = |h: &std::collections::VecDeque<f32>| h.back().copied().unwrap_or(0.0);
-        let show = |text: String| if on { text } else { "Kapalı".into() };
-        let history = |h: &std::collections::VecDeque<f32>, zoom: f32, floor: f32| {
-            if on {
-                h.iter().map(|v| (v - floor) * zoom).collect()
-            } else {
-                Vec::new()
-            }
-        };
-        let rows = (0..PLAYERS.len())
-            .filter(|i| on && self.is_online(*i) && self.current == 0)
-            .map(|i| {
-                let picked = self.selected == Some(i);
-                let grid = self
-                    .frame
-                    .as_ref()
-                    .map(|f| grid_name(f.players[i]))
-                    .unwrap_or_default();
-                div()
-                    .id(("player", i))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(38.))
-                    .px(px(10.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .when(picked, |d| d.bg(c(theme::RAISED)))
-                    .hover(|s| s.bg(c(theme::RAISED)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.focus_player(i);
-                        cx.notify();
-                    }))
-                    .child(dot(World::team_color(i)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .child(PLAYERS[i]),
-                    )
-                    .child(dim(grid))
-                    .child(
-                        div()
-                            .w(px(44.))
-                            .flex_none()
-                            .child(bar(vitals(i).0, theme::ACCENT)),
-                    )
-            });
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(286.))
-            .gap(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(14.))
-                    .child(stat(
-                        "İşlemci",
-                        show(format!("%{:.0}", last(&self.cpu) * 100.0)),
-                        history(&self.cpu, 1.6, 0.0),
-                        theme::ACCENT,
-                    ))
-                    .child(stat(
-                        "Bellek",
-                        show(format!("{:.1} GB", last(&self.ram) * 16.0).replace('.', ",")),
-                        history(&self.ram, 8.0, 0.52),
-                        theme::GOOD,
-                    )),
-            )
-            .child(
-                panel()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .px(px(10.))
-                            .pt(px(8.))
-                            .pb(px(8.))
-                            .child(heading("Oyuncular"))
-                            .child(dim(if on {
-                                format!("{}/{}", self.server().online, self.server().slots)
-                            } else {
-                                "0".into()
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("player-list")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(rows),
-                    ),
-            )
-    }
-
-    pub fn focus_player(&mut self, i: usize) {
-        self.selected = Some(i);
-        self.page = Page::Overview;
-        self.menu = None;
-        if let Some(frame) = &self.frame {
-            self.camera.target = frame.players[i];
-            self.camera.distance = self.camera.distance.min(120.0);
-        }
-    }
 }
 
-fn floating() -> gpui::Div {
-    div()
-        .bg(c(theme::PANEL))
-        .border_1()
-        .border_color(c(theme::LINE))
-        .rounded(px(12.))
-        .shadow_lg()
-}
-
-fn notice(title: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .absolute()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(px(19.))
-                .line_height(px(26.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(dim(text))
-}
-
-pub fn thousands(n: usize) -> String {
+fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {
@@ -765,7 +722,7 @@ pub fn thousands(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::thousands;
 
     #[test]
     fn thousands_are_grouped_the_turkish_way() {

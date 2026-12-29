@@ -59,19 +59,64 @@ struct Globals {
     sky_color: Vec4,
     void_color: Vec4,
     fade: Vec4,
+    accent: Vec4,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct View {
     pub camera: Camera,
-    /// 0 gece, 1 gündüz.
-    pub daylight: f32,
+    /// Oyun içi saat, 0..24. Güneş buna göre döner.
+    pub hour: f32,
     pub time: f32,
     pub show_bases: bool,
     pub show_players: bool,
     pub selected: Option<usize>,
-    /// Haritanın eridiği arka plan, arayüzle aynı sRGB renk.
-    pub background: u32,
+    /// Haritanın eridiği arka plan, arayüzle aynı sRGB renk (0..1).
+    pub background: [f32; 3],
+    /// Arayüzün vurgu rengi, sRGB. Oyuncular ve tek tonlu görünüm bunu kullanır.
+    pub accent: [f32; 3],
+    /// 0 doğal renkler, 1 tek tonlu taktik harita.
+    pub grade: f32,
+}
+
+fn linear(srgb: [f32; 3]) -> Vec3 {
+    Vec3::from(srgb.map(|v| v.powf(2.2)))
+}
+
+/// Günün saatine göre ışık.
+struct Sky {
+    dir: Vec3,
+    power: f32,
+    sun: Vec3,
+    ambient: Vec3,
+}
+
+impl Sky {
+    fn at(hour: f32) -> Self {
+        // 06.00 doğuş, 20.00 batış; gece aynı yerden ay ışığı gelir.
+        let day = (hour - 6.0) / 14.0;
+        let up = if (0.0..1.0).contains(&day) {
+            (day * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
+        if up <= 0.0 {
+            return Self {
+                dir: Vec3::new(-0.45, 0.8, 0.35).normalize(),
+                power: 0.34,
+                sun: Vec3::new(0.50, 0.62, 0.95),
+                ambient: Vec3::new(0.055, 0.075, 0.13),
+            };
+        }
+        let across = (day * std::f32::consts::PI).cos();
+        let warm = (up * 2.2).min(1.0);
+        Self {
+            dir: Vec3::new(across, 0.24 + up * 0.72, 0.38).normalize(),
+            power: 0.34 + 0.66 * warm,
+            sun: Vec3::new(1.42, 0.78, 0.42).lerp(Vec3::new(1.42, 1.22, 0.98), warm),
+            ambient: Vec3::new(0.09, 0.10, 0.17).lerp(Vec3::new(0.20, 0.26, 0.35), warm),
+        }
+    }
 }
 
 /// Şekle göre sıralanmış kopyalar: her şekil tek çizim komutu.
@@ -99,6 +144,40 @@ struct Targets {
     color: wgpu::Texture,
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
+}
+
+/// Haritaların paylaştığı ekran kartı bağlantısı.
+#[derive(Clone)]
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    pub fn open() -> Result<Self, String> {
+        block_on(async {
+            let instance = wgpu::Instance::new(
+                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+            );
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| format!("ekran kartı bulunamadı: {e}"))?;
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    label: Some("slice-map"),
+                    required_limits: wgpu::Limits::downlevel_defaults()
+                        .using_resolution(adapter.limits()),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| format!("ekran kartı açılamadı: {e}"))?;
+            Ok(Self { device, queue })
+        })
+    }
 }
 
 pub struct MapRenderer {
@@ -135,33 +214,8 @@ fn attribute(offset: u64, location: u32, format: wgpu::VertexFormat) -> wgpu::Ve
 }
 
 impl MapRenderer {
-    /// Kendi ekran kartı bağlantısını kurar.
-    pub fn standalone(world: &World) -> Result<Self, String> {
-        block_on(async {
-            let instance = wgpu::Instance::new(
-                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-            );
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| format!("ekran kartı bulunamadı: {e}"))?;
-            let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    label: Some("slice-map"),
-                    required_limits: wgpu::Limits::downlevel_defaults()
-                        .using_resolution(adapter.limits()),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| format!("ekran kartı açılamadı: {e}"))?;
-            Ok(Self::new(device, queue, world))
-        })
-    }
-
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, world: &World) -> Self {
+    pub fn new(gpu: &Gpu, world: &World) -> Self {
+        let Gpu { device, queue } = gpu.clone();
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
 
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -389,7 +443,9 @@ impl MapRenderer {
         };
         let (shape_vertices, shape_ranges) = mesh::all();
         let shapes = vertex_buffer("shapes", cast_slice(&shape_vertices));
-        let land: Vec<Vertex> = world::terrain(300)
+        let land: Vec<Vertex> = world
+            .terrain
+            .mesh(300)
             .into_iter()
             .map(|[p, n, c]| Vertex {
                 pos: p.into(),
@@ -498,8 +554,7 @@ impl MapRenderer {
     }
 
     fn globals_for(&self, view: &View, aspect: f32) -> Globals {
-        let day = view.daylight.clamp(0.0, 1.0);
-        let sun = Vec3::new(0.72, 0.62 + 0.08 * day, 0.18).normalize();
+        let sky = Sky::at(view.hour);
         // Gölge haritası yalnızca görünen alanı kaplar; yakınlaşınca gölge keskinleşir.
         let reach = (view.camera.distance * 0.72).clamp(26.0, 235.0);
         let center = if reach > 200.0 {
@@ -508,28 +563,25 @@ impl MapRenderer {
             view.camera.target
         };
         let light = Mat4::orthographic_rh(-reach, reach, -reach, reach, 1.0, 900.0)
-            * Mat4::look_at_rh(center + sun * 450.0, center, Vec3::Y);
-        let srgb = |shift: u32| (((view.background >> shift) & 255) as f32 / 255.0).powf(2.2);
+            * Mat4::look_at_rh(center + sky.dir * 450.0, center, Vec3::Y);
         // `to_screen` eğrisini geri alır ki kenarlar arayüz rengiyle birebir eşleşsin.
-        let undo = |y: f32| {
+        let undo = |srgb: f32| {
+            let y = srgb.powf(2.2);
             let (a, b, c) = (2.43 * y - 2.51, 0.59 * y - 0.03, 0.14 * y);
             ((-b - (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)).max(0.0)
         };
-        let void = Vec3::new(undo(srgb(16)), undo(srgb(8)), undo(srgb(0)));
         let view_proj = view.camera.view_proj(aspect);
-        let night = Vec3::new(0.42, 0.55, 0.95);
         Globals {
             view_proj,
             inv_view_proj: view_proj.inverse(),
             light_proj: light,
             eye: view.camera.eye().extend(view.time),
-            sun_dir: sun.extend(0.16 + 0.84 * day),
-            sun_color: night.lerp(Vec3::new(1.42, 1.18, 0.90), day).extend(0.0),
-            sky_color: Vec3::new(0.05, 0.075, 0.15)
-                .lerp(Vec3::new(0.22, 0.28, 0.37), day)
-                .extend(0.0),
-            void_color: void.extend(1.0),
+            sun_dir: sky.dir.extend(sky.power),
+            sun_color: sky.sun.extend(0.0),
+            sky_color: sky.ambient.extend(0.0),
+            void_color: Vec3::from(view.background.map(undo)).extend(1.0),
             fade: Vec4::new(world::HALF * 0.92, world::HALF * 1.30, 0.0, 0.0),
+            accent: linear(view.accent).extend(view.grade.clamp(0.0, 1.0)),
         }
     }
 
@@ -541,7 +593,8 @@ impl MapRenderer {
         self.queue
             .write_buffer(&self.globals, 0, bytes_of(&globals));
 
-        let mut players = world.player_instances(view.selected, view.camera.distance);
+        let mut players =
+            world.player_instances(view.selected, view.camera.distance, linear(view.accent));
         players.truncate(MAX_PLAYERS * 2);
         let player_batch = Batch::sort(&mut players, 0);
         self.queue

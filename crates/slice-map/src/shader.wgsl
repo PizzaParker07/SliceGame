@@ -8,6 +8,7 @@ struct Globals {
     sky_color: vec4<f32>,  // ortam ışığı
     void_color: vec4<f32>, // haritanın dışındaki zemin (arayüzle aynı renk)
     fade: vec4<f32>,       // x: solma başlangıcı, y: solma sonu
+    accent: vec4<f32>,     // arayüzün vurgu rengi, w tek ton miktarı
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -29,6 +30,7 @@ struct VertexOut {
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
     @location(3) glow: f32,
+    @location(4) land: f32,
 };
 
 fn place(v: VertexIn) -> vec3<f32> {
@@ -49,6 +51,7 @@ fn vs_mesh(v: VertexIn) -> VertexOut {
     out.normal = vec3(c * n.x + s * n.z, n.y, -s * n.x + c * n.z);
     out.color = v.color * v.i_color.rgb;
     out.glow = v.i_scale_glow.w;
+    out.land = select(0.0, 1.0, v.i_color.w < 0.0);
     return out;
 }
 
@@ -84,14 +87,48 @@ fn to_screen(c: vec3<f32>) -> vec3<f32> {
     return pow(m, vec3(1.0 / 2.2));
 }
 
+// Rengi vurgu tonuna çeker: gölgeler zeminin renginde kalır, parlak yerler beyaza açılır.
+fn grade(color: vec3<f32>) -> vec3<f32> {
+    let l = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    let tint = g.accent.rgb / max(dot(g.accent.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.05);
+    // Kar ve kum bembeyaz patlamasın diye parlaklık yumuşakça sıkışır.
+    let soft = l / (1.0 + 1.5 * l);
+    let toned = tint * soft * 0.120 + vec3(soft * soft * 0.13);
+    // Doğal görünüm de mattır: soluk, koyu, gölgeleri hafifçe zemine çalar.
+    let muted = mix(vec3(soft), color / (1.0 + 1.5 * l), 0.70) * 0.50 + tint * soft * 0.035;
+    // Taktik görünümde doğal renkten az bir iz kalır, kar ile çöl yine ayırt edilir.
+    return mix(muted, mix(toned, color * 0.20, 0.14), g.accent.w);
+}
+
+fn line(v: f32, width: f32) -> f32 {
+    let w = max(fwidth(v), 1e-5);
+    let d = abs(fract(v - 0.5) - 0.5) / w;
+    // Uzakta çizgiler birbirine girmesin diye söner.
+    return (1.0 - smoothstep(width - 0.5, width + 0.5, d)) * (1.0 - smoothstep(0.25, 0.6, w));
+}
+
 @fragment
 fn fs_mesh(v: VertexOut) -> @location(0) vec4<f32> {
+    let contour = line(v.world.y / 3.0, 0.9);
     let n = normalize(v.normal);
+    if v.glow > 0.0 {
+        let body = v.color * (0.75 + 0.45 * max(n.y, 0.0)) * (0.9 + v.glow * 0.35);
+        return vec4(to_screen(fade_to_void(body, v.world)), 1.0);
+    }
     let ndl = max(dot(n, g.sun_dir.xyz), 0.0);
     let sun = g.sun_color.rgb * g.sun_dir.w * ndl * shadow(v.world, n);
     let sky = g.sky_color.rgb * (0.62 + 0.38 * n.y);
     let bounce = vec3(0.10, 0.08, 0.06) * max(-n.y * 0.5 + 0.5, 0.0) * g.sun_dir.w;
-    var color = v.color * (sun + sky + bounce) + v.color * v.glow;
+    // Taktik görünümde yapılar açık tonda birleşir, ağaçlar koyu kalır.
+    let built = (1.0 - v.land) * smoothstep(0.07, 0.16, dot(v.color, vec3(0.2126, 0.7152, 0.0722)));
+    let albedo = mix(v.color, vec3(0.62), 0.72 * built * g.accent.w);
+    var color = grade(albedo * (sun + sky + bounce));
+    color *= 1.0 + 1.5 * built * g.accent.w;
+    color += g.accent.rgb * contour * v.land * g.accent.w * 0.040;
+    // Kare ızgarası araziye hafif koyu işlenir.
+    let grid_at = (v.world.xz + vec2(200.0)) * 26.0 / 400.0;
+    let grid = max(line(grid_at.x, 0.7), line(grid_at.y, 0.7)) * v.land;
+    color *= 1.0 - 0.34 * grid;
     return vec4(to_screen(fade_to_void(color, v.world)), 1.0);
 }
 
@@ -129,11 +166,19 @@ fn fs_water(v: WaterOut) -> @location(0) vec4<f32> {
     let half_dir = normalize(view + g.sun_dir.xyz);
     let glint = pow(max(dot(n, half_dir), 0.0), 220.0) * g.sun_dir.w;
     let lit = shadow(v.world, vec3(0.0, 1.0, 0.0));
-    let deep = vec3(0.010, 0.085, 0.115) * (0.35 + 0.65 * g.sun_dir.w);
-    var color = deep + g.sky_color.rgb * fresnel * 0.55 + g.sun_color.rgb * glint * 0.9 * lit;
+    let natural = vec3(0.006, 0.036, 0.050) * (0.35 + 0.65 * g.sun_dir.w);
+    let toned = g.void_color.rgb * 1.25 + g.accent.rgb * 0.011;
+    let deep = mix(natural, toned, g.accent.w);
+    let calm_sky = mix(1.0, 0.3, g.accent.w);
+    // Oyundaki kare ızgarası (26 kare).
+    let cell = 400.0 / 26.0;
+    let at = (v.world.xz + vec2(200.0)) / cell;
+    let inside = step(max(abs(v.world.x), abs(v.world.z)), 200.5);
+    let grid = max(line(at.x, 0.8), line(at.y, 0.8)) * inside * g.accent.w * 0.022;
+    var color = deep + g.accent.rgb * grid + g.sky_color.rgb * fresnel * 0.55 * calm_sky + g.sun_color.rgb * glint * 0.9 * lit * calm_sky;
     let fade = smoothstep(g.fade.x, g.fade.y, length(v.world.xz));
     color = mix(color, g.void_color.rgb, fade);
-    return vec4(to_screen(color), mix(0.72, 1.0, max(fade, fresnel * 0.6)));
+    return vec4(to_screen(color), mix(mix(0.78, 0.86, g.accent.w), 1.0, max(fade, fresnel * 0.6)));
 }
 
 struct SkyOut {
