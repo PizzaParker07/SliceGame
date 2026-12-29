@@ -168,7 +168,7 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 - Sunucunun sürümüne ait `client.jar` Mojang'dan iner (26.3'te 41 MB), boyutu ve SHA-1'i doğrulanır, gerekenler çıkarılınca silinir.
 - Çıkarılanlar: `assets/minecraft/` altında `textures/block`, `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
 - Yeri: `<veri klasörü>/dokular/<sürüm>/`. Aynı sürümdeki sunucular paylaşır, haber hepsine gider. Yarıda kesilen indirme servis açılırken silinir.
-- Atlas henüz bu dosyaları kullanmaz; `slice-mcmap` dokulu atlası verince bağlanacak.
+- Dokular inince 2B karolar, 3B parçalar ve `atlas.png` onlarla çizilir. Önce bütün karolar `Event::Tiles` ile duyurulur, sonra `Textures::Ready` gelir. Eldeki 3B parçalar eski atlasa göredir; atlas ve parçalar birlikte yeniden istenmelidir. Sürüm değişince yeni sürümün dokuları yoksa düz renklere dönülür.
 
 ## Testler
 

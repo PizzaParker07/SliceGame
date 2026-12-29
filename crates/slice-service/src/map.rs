@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime},
@@ -28,9 +28,18 @@ const SIDE: i32 = 512;
 /// Bellekte tutulan 3B parçaların toplamı; yaklaşık 500 parça.
 const PIECES: usize = 128 << 20;
 
+struct Open {
+    world: PathBuf,
+    map: Arc<Map>,
+    /// Çizerken kullanılan özgün dokuların klasörü.
+    textures: Option<PathBuf>,
+}
+
 #[derive(Default)]
 struct Slot {
-    map: Mutex<Option<(PathBuf, Arc<Map>)>>,
+    map: Mutex<Option<Open>>,
+    /// Kullanılması gereken doku klasörü; harita sonraki işte buna geçer.
+    textures: Mutex<Option<PathBuf>>,
     /// Dünya yokken harita soruldu; oluşunca haber verilmeli.
     missed: AtomicBool,
     /// Kapatılmadan önceki karolar: yeniden açılınca kaybolanlar da duyurulsun.
@@ -90,6 +99,8 @@ impl Pieces {
 pub struct Maps {
     slots: Mutex<HashMap<ServerId, Arc<Slot>>>,
     pieces: Mutex<Pieces>,
+    /// Aynı sürümdeki sunucular atlası paylaşır.
+    atlases: Mutex<HashMap<PathBuf, Weak<Atlas>>>,
     events: broadcast::Sender<Event>,
 }
 
@@ -102,6 +113,7 @@ impl Maps {
         Self {
             slots: Mutex::default(),
             pieces: Mutex::default(),
+            atlases: Mutex::default(),
             events,
         }
     }
@@ -114,15 +126,32 @@ impl Maps {
     fn open(&self, server: &ServerId, slot: &Slot, folder: &Path) -> Option<Arc<Map>> {
         let world = world_folder(folder)?;
         let mut open = lock(&slot.map);
-        if let Some((path, map)) = &*open
-            && *path == world
+        let textures = lock(&slot.textures).clone();
+        if let Some(open) = &mut *open
+            && open.world == world
         {
-            return Some(map.clone());
+            if open.textures != textures {
+                open.map.set_atlas(self.load_atlas(textures.as_deref()));
+                open.textures = textures;
+                lock(&self.pieces).drop_server(server);
+                // Karolar da artık bu dokularla çizilir.
+                for world in WORLDS {
+                    self.announce(server, world, every_tile(&open.map, world));
+                }
+            }
+            return Some(open.map.clone());
         }
         match Map::open(&world, folder.join(CACHE)) {
             Ok(map) => {
                 let map = Arc::new(map);
-                *open = Some((world, map.clone()));
+                if textures.is_some() {
+                    map.set_atlas(self.load_atlas(textures.as_deref()));
+                }
+                *open = Some(Open {
+                    world,
+                    map: map.clone(),
+                    textures,
+                });
                 if slot.missed.swap(false, Ordering::SeqCst) {
                     let before = std::mem::take(&mut *lock(&slot.before));
                     for (world, before) in WORLDS.into_iter().zip(before) {
@@ -142,6 +171,26 @@ impl Maps {
                 None
             }
         }
+    }
+
+    fn load_atlas(&self, textures: Option<&Path>) -> Arc<Atlas> {
+        let Some(folder) = textures else {
+            return Arc::new(Atlas::plain());
+        };
+        // Kilit yükleme boyunca durur: ikinci isteyen baştan yüklemesin.
+        let mut atlases = lock(&self.atlases);
+        if let Some(atlas) = atlases.get(folder).and_then(Weak::upgrade) {
+            return atlas;
+        }
+        atlases.retain(|_, atlas| atlas.strong_count() > 0);
+        let atlas = Arc::new(Atlas::from_folder(folder));
+        atlases.insert(folder.to_owned(), Arc::downgrade(&atlas));
+        atlas
+    }
+
+    /// Sunucunun dokuları indi ya da sürümü değişti. Açık harita sonraki işte geçer.
+    pub fn use_textures(&self, server: &ServerId, folder: Option<PathBuf>) {
+        *lock(&self.slot(server).textures) = folder;
     }
 
     fn announce(&self, server: &ServerId, world: World, tiles: Vec<Tile>) {
@@ -227,8 +276,8 @@ impl Maps {
         for _ in 0..100 {
             let free = !matches!(slot.busy.try_write(), Err(TryLockError::WouldBlock));
             if free {
-                if let Some((_, map)) = lock(&slot.map).take() {
-                    *lock(&slot.before) = WORLDS.map(|world| every_tile(&map, world));
+                if let Some(open) = lock(&slot.map).take() {
+                    *lock(&slot.before) = WORLDS.map(|world| every_tile(&open.map, world));
                     slot.missed.store(true, Ordering::SeqCst);
                 }
                 lock(&self.pieces).drop_server(server);
@@ -374,9 +423,14 @@ impl TileSource for Maps {
             if let Some(piece) = lock(&self.pieces).get(&spot, stamp) {
                 return Some(piece);
             }
+            let atlas = map.atlas();
             let piece = map.solid(request.world, request.x, request.z)?;
             let bytes = Bytes::from(piece.write());
-            lock(&self.pieces).put(spot, stamp, bytes.clone());
+            let mut pieces = lock(&self.pieces);
+            // Örerken dokular değiştiyse parça eskisine göredir.
+            if Arc::ptr_eq(&atlas, &map.atlas()) {
+                pieces.put(spot, stamp, bytes.clone());
+            }
             Some(bytes)
         })?
     }
@@ -385,7 +439,10 @@ impl TileSource for Maps {
         let slot = self.slot(server);
         slot.work(|| match self.open(server, &slot, folder) {
             Some(map) => map.atlas().png(),
-            None => Atlas::plain().png(),
+            None => {
+                let textures = lock(&slot.textures).clone();
+                self.load_atlas(textures.as_deref()).png()
+            }
         })
     }
 }

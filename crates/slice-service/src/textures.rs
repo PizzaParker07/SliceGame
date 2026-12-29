@@ -7,12 +7,12 @@ use std::{
     fs,
     io::{BufReader, Read},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use slice_proto::{Event, ServerId, Textures};
 
-use crate::{Result, Service, backup, files};
+use crate::{Result, Service, backup, files, service::Instance};
 
 const ROOT: &str = "assets/minecraft/";
 /// Klasör ve içinden alınan uzantılar.
@@ -120,6 +120,9 @@ impl Service {
         let service = self.clone();
         tokio::spawn(async move {
             let result = service.fetch_textures(&version).await;
+            if result.is_ok() {
+                service.dress_all(&version).await;
+            }
             {
                 let mut busy = service.texture_shelf().busy();
                 match result {
@@ -132,18 +135,37 @@ impl Service {
         Ok(())
     }
 
+    /// Haritası, sürümünün inmiş dokularıyla çizilsin.
+    pub(crate) fn dress(&self, instance: &Instance) {
+        let version = (instance.lock().record.installed.as_ref()).map(|i| i.version.clone());
+        let folder = version.and_then(|v| self.texture_shelf().ready(&v));
+        self.maps().use_textures(&instance.id, folder);
+    }
+
+    /// Yeni inen dokuları açık haritalara giydirir, karoların değiştiğini duyurur.
+    async fn dress_all(&self, version: &str) {
+        for instance in self.using(version) {
+            self.dress(&instance);
+            let maps = self.maps();
+            let look = move || maps.refresh(&instance.id, instance.folder());
+            let _ = tokio::task::spawn_blocking(look).await;
+        }
+    }
+
+    fn using(&self, version: &str) -> Vec<Arc<Instance>> {
+        let mut all = self.all();
+        all.retain(|i| (i.lock().record.installed.as_ref()).is_some_and(|i| i.version == version));
+        all
+    }
+
     /// Aynı sürümü kullanan bütün sunucular aynı dokuları paylaşır.
     fn tell_textures(&self, version: &str) {
         let textures = self.texture_shelf().state(version);
-        for instance in self.all() {
-            let same =
-                (instance.lock().record.installed.as_ref()).is_some_and(|i| i.version == version);
-            if same {
-                self.publish(Event::Textures {
-                    server: instance.id.clone(),
-                    textures: textures.clone(),
-                });
-            }
+        for instance in self.using(version) {
+            self.publish(Event::Textures {
+                server: instance.id.clone(),
+                textures: textures.clone(),
+            });
         }
     }
 

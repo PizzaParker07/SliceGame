@@ -93,7 +93,6 @@ async fn serve(router: Router) -> SocketAddr {
 /// Adında bu geçen indirme hiç bitmez.
 const STUCK: &str = "takilan-indirme";
 
-/// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz, `newer` açıkken 10. yapı da vardır.
 /// Kendi uydurduğumuz oyun dosyası; içinde Mojang'dan hiçbir şey yok.
 fn client_jar() -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -109,11 +108,31 @@ fn client_jar() -> Vec<u8> {
         "net/minecraft/Main.class",
     ] {
         zip.start_file(name, options).unwrap();
-        zip.write_all(name.as_bytes()).unwrap();
+        // Mor taş: kendi renklerimizle karışmaz.
+        let mut png = std::io::Cursor::new(Vec::new());
+        let purple = image::Rgba([200, 0, 200, 255]);
+        (image::RgbaImage::from_pixel(16, 16, purple))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let body = match name.rsplit_once('/').unwrap().1 {
+            "stone.png" | "grass.png" | "apple.png" => png.into_inner(),
+            "stone.json" if name.contains("blockstates") => {
+                br#"{"variants": {"": {"model": "minecraft:block/stone"}}}"#.to_vec()
+            }
+            "stone.json" => br##"{"textures": {"a": "minecraft:block/stone"}, "elements": [
+                {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
+                    "up": {"texture": "#a"}, "down": {"texture": "#a"},
+                    "north": {"texture": "#a"}, "south": {"texture": "#a"},
+                    "east": {"texture": "#a"}, "west": {"texture": "#a"}}}]}"##
+                .to_vec(),
+            _ => name.as_bytes().to_vec(),
+        };
+        zip.write_all(&body).unwrap();
     }
     zip.finish().unwrap().into_inner()
 }
 
+/// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz, `newer` açıkken 10. yapı da vardır.
 async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
     let (java_name, java) = java_archive();
     let java = Bytes::from(java);
@@ -3299,4 +3318,64 @@ async fn exploring_is_gentle_while_someone_plays() {
         parts += 1;
     }
     assert!(parts > 4);
+}
+
+#[tokio::test]
+async fn the_map_wears_the_textures() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let mut land = synth::Synth::new();
+    for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+        land.column(x, z, -64, 63, "stone");
+    }
+    let region = folder.join("world/dimensions/minecraft/overworld/region");
+    land.write(&region, synth::Format::New);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/servers/{}", w.address, id.0);
+    let get = async |path: &str| {
+        let request = client.get(format!("{base}/{path}"));
+        let request = request.header("authorization", format!("Bearer {TOKEN}"));
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        response.bytes().await.unwrap()
+    };
+    let paths = [
+        "worlds/overworld/tiles/0/0/0.png",
+        "worlds/overworld/solid/0/0.bin",
+        "atlas.png",
+    ];
+    let mut plain = Vec::new();
+    for path in paths {
+        plain.push(get(path).await);
+    }
+    c.events.clear();
+    c.done(Ask::GetTextures { server: id.clone() }).await;
+    let mut tiles = false;
+    c.event(|e| match e {
+        Event::Tiles { tiles: some, .. } => {
+            tiles |= some.iter().any(|t| (t.zoom, t.x, t.z) == (0, 0, 0));
+            None
+        }
+        Event::Textures {
+            textures: Textures::Ready,
+            ..
+        } => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(tiles, "karolar haber verildi");
+    for (path, plain) in paths.iter().zip(&plain) {
+        assert_ne!(get(path).await, *plain, "{path}");
+    }
+    let atlas = image::load_from_memory(&get("atlas.png").await).unwrap();
+    let purple = image::Rgba([200, 0, 200, 255]);
+    assert!(atlas.to_rgba8().pixels().any(|p| *p == purple));
+
+    // Servis yeniden açılınca da dokulu.
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    let png = slice_service::TileSource::atlas(&*again.maps(), &id, &folder).unwrap();
+    assert_eq!(png, get("atlas.png").await);
 }
