@@ -39,6 +39,25 @@ pub struct Prepared {
     pub cells: Cells,
 }
 
+/// Bir dörtgenin köşeleri. Örücü eş yüzleri birleştirdiği için büyük yüzün kenarına küçüklerin
+/// köşesi denk gelir; oradaki yuvarlama farkından arka görünmesin diye gölgelendirici her köşeyi
+/// kıl payı dışarı iter. İtilecek yön `spare`'in üst altı bitinde taşınır.
+fn pack_quad(quad: &[Vertex; 4]) -> [Packed; 4] {
+    let sum = [0, 1, 2].map(|axis| quad.iter().map(|v| i32::from(v.at[axis])).sum::<i32>());
+    quad.map(|v| {
+        let mut out = pack(&v);
+        for (axis, sum) in sum.iter().enumerate() {
+            let way = match (i32::from(v.at[axis]) * 4).cmp(sum) {
+                std::cmp::Ordering::Less => 2,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            };
+            out[3] |= way << (26 + axis * 2);
+        }
+        out
+    })
+}
+
 fn pack(v: &Vertex) -> Packed {
     let half = |n: i16| u32::from(n as u16);
     let byte = |n: u8| u32::from(n);
@@ -46,7 +65,7 @@ fn pack(v: &Vertex) -> Packed {
         half(v.at[0]) | half(v.at[1]) << 16,
         half(v.at[2]) | u32::from(v.uv[0]) << 16,
         u32::from(v.uv[1]) | byte(v.tint[0]) << 16 | byte(v.tint[1]) << 24,
-        byte(v.tint[2]) | byte(v.face) << 8 | byte(v.light) << 16 | byte(v.spare) << 24,
+        byte(v.tint[2]) | byte(v.face) << 8 | byte(v.light) << 16 | byte(v.spare & 3) << 24,
     ]
 }
 
@@ -94,12 +113,12 @@ impl Prepared {
             if !key.0 {
                 lit_quads = at + 1;
             }
-            vertices.extend(quad.iter().map(pack));
+            vertices.extend(pack_quad(quad));
             cells.mark(quad, false);
         }
         let mut middles = Vec::with_capacity(clear.len());
         for quad in clear {
-            vertices.extend(quad.iter().map(pack));
+            vertices.extend(pack_quad(quad));
             cells.mark(quad, true);
             let sum: Vec3 = quad.iter().map(|v| Vec3::from(v.at.map(f32::from))).sum();
             middles.push(sum / (4.0 * f32::from(UNIT)));
@@ -383,6 +402,14 @@ mod tests {
     }
 
     #[test]
+    fn corners_point_away_from_the_middle() {
+        let top = quad([[3, 65, 5], [3, 65, 6], [4, 65, 6], [4, 65, 5]], 3, 0xF0);
+        let ways = pack_quad(&top).map(|v| v[3] >> 26);
+        // x, y, z ikişer bit: 1 artı, 2 eksi, 0 yok.
+        assert_eq!(ways, [0b10_00_10, 0b01_00_10, 0b01_00_01, 0b10_00_01]);
+    }
+
+    #[test]
     fn packing_keeps_negative_heights() {
         let v = Vertex {
             at: [-1, -640, 512],
@@ -390,13 +417,13 @@ mod tests {
             tint: [1, 2, 3],
             face: 0b11_101,
             light: 0xF4,
-            spare: 9,
+            spare: 2,
         };
         let [a, b, c, d] = pack(&v);
         assert_eq!((a << 16) as i32 >> 16, -1);
         assert_eq!(a as i32 >> 16, -640);
         assert_eq!((b & 0xFFFF, b >> 16, c & 0xFFFF), (512, 1023, 7));
         assert_eq!((c >> 16 & 255, c >> 24, d & 255), (1, 2, 3));
-        assert_eq!((d >> 8 & 255, d >> 16 & 255, d >> 24), (0b11_101, 0xF4, 9));
+        assert_eq!((d >> 8 & 255, d >> 16 & 255, d >> 24), (0b11_101, 0xF4, 2));
     }
 }

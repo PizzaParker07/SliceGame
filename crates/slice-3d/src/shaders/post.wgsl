@@ -76,7 +76,7 @@ fn fs_tone(v: FullOut) -> @location(0) vec4<f32> {
     color *= g.glow.w * (1.0 - dot(off, off) * 0.28);
     // Karanlıkta göz rengi az görür: ışığın ulaşmadığı yerler maviye solar.
     let l = luma(color);
-    let dim = g.ambient.w * (1.0 - smoothstep(0.01, 0.22, l)) * 0.62;
+    let dim = g.ambient.w * (1.0 - smoothstep(0.04, 0.40, l)) * 0.72;
     color = mix(color, l * vec3(0.62, 0.90, 1.75), dim);
     color = film(color * 0.95);
     color = max(mix(vec3(luma(color)), color, 1.04), vec3(0.0));

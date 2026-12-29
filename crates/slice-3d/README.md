@@ -21,7 +21,8 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 
 - Atlas 16 piksellik karelere hizalıdır.
 - `clear` içindeki su `spare = 1` taşır. Taşımazsa boyanmış (tint'i beyaz olmayan) yüz su sayılır.
-- Işık yayan bloğun kendi yüzlerinde blok ışığı 15'tir; ışıma buna bakar.
+- Işık yayan bloğun yüzleri `spare = 2` taşır ya da blok ışığı 15'tir; ışıma buna bakar.
+- `spare`'in yalnızca alt iki biti okunur.
 
 ## Bilinmesi gerekenler
 
@@ -35,6 +36,7 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 ```
 cargo run -p slice-3d --example snapshot -- <klasör> gunduz gece inis
 cargo run --release -p slice-3d --example bench
+cargo run --release -p slice-3d --example dunya -- <dünya klasörü> <çıktı.png>
 ```
 
 Ekran kartı yoksa: `apt install mesa-vulkan-drivers` ve `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.

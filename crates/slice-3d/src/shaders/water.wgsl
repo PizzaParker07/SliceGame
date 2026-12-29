@@ -22,6 +22,8 @@ fn vs_clear(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>) -> Clea
     let c = unpack(word);
     var out: ClearOut;
     out.at = c.at + piece.xyz;
+    // Pikselin onda biri kadar: ekler kapanır, gözle görülmez.
+    out.at += c.outward * length(out.at - g.eye.xyz) * g.base.w * 0.00012;
     out.clip = g.view_proj * vec4(out.at, 1.0);
     out.uv = c.uv;
     out.tint = pow(c.tint, vec3(2.2));

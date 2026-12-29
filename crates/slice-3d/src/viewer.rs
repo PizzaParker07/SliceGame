@@ -715,7 +715,8 @@ impl Studio {
         let now = Instant::now();
         let ms = (now - done.since.max(self.delivered)).as_secs_f32() * 1000.0;
         self.delivered = now;
-        self.frame_ms = ms;
+        // İki kare tek bakışta birlikte toplanabilir; ortalama ikisinin yükünü paylaştırır.
+        let ms = (ms + std::mem::replace(&mut self.frame_ms, ms)) * 0.5;
         {
             let mut shared = lock(&self.shared);
             shared.stats.frame_ms = ms;

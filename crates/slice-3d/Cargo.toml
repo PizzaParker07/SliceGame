@@ -12,6 +12,7 @@ bytemuck.workspace = true
 image = { version = "0.25", default-features = false }
 
 [dev-dependencies]
+slice-mcmap = { path = "../slice-mcmap" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Gölgelendiriciler Windows ve macOS dillerine de çevrilebiliyor mu, Linux'ta denemek için.
 naga = { version = "31", features = ["wgsl-in", "hlsl-out", "msl-out"] }
