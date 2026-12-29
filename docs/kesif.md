@@ -1,0 +1,44 @@
+# Keşif haritası: gerçek dokular, 2B ve 3B
+
+Örnek: wkd.gg/minecraft/world-explorer. Uzaktan 2B harita, yaklaşınca aynı yerin 3B hâli.
+Bizim farkımız: tahmin değil, sunucunun gerçek dünyası (oyuncuların yaptıkları ve modlar dahil).
+
+## Yeni sunucuda harita neden boştu?
+
+Minecraft 26.x, kimse girmeden dünyada yalnızca 1 chunk'ı tamamlıyor (gerçek sunucuda sayıldı:
+529 kayıtlı chunk'ın 1'i `full`). Bu yüzden:
+
+- Sunucu ilk kez açılınca servis doğuş çevresini kendiliğinden ürettirir (yarıçap 128 blok).
+- Kullanıcı haritadan daha fazlasını ister: `Ask::Explore`.
+- Üretimi oyunun kendisi yapar (`forceload`), bu yüzden sürüm, tohum ve modlar kesin doğrudur.
+  Tohumdan tahmin eden kütüphaneler (cubiomes, MIT) 1.21'de kaldı; 26.x için kullanılmaz.
+- Yapılar dünya dosyasındaki `structures` kayıtlarından okunur; yarım chunk'larda da vardır.
+
+## Dokular
+
+- Mojang'ındır. Repoda, pakette ve belgelerdeki resimlerde bulunmaz.
+- Kullanıcı "Özgün dokuları indir" deyince servis, sunucunun sürümüne ait `client.jar`'ı Mojang'ın
+  kendi adresinden (piston-meta) indirir, SHA-1'ini doğrular, yalnızca gereken blok doku ve
+  modellerini bu bilgisayardaki önbelleğe çıkarır. Jar saklanmaz, hiçbir yere yüklenmez.
+- Dokular yokken harita bugünkü kendi renklerimizle çizilir; her şey çalışmaya devam eder.
+- Arayüzde görünür: "Mojang ile bağlantısı yoktur. Dokular Mojang'a aittir."
+- Modların blokları için doku, `mods/` içindeki jar'lardan okunabilir (sonra).
+
+## İş bölümü
+
+| İş | Nerede |
+|---|---|
+| Üretim, tohum, doku indirme, yeni adresler | `slice-service` |
+| Atlas, dokulu 2B karo, 3B parça örme, yapıları okuma | `slice-mcmap` |
+| 3B çizim (wgpu, pencere dışında) | `slice-3d` (yeni) |
+| Ekranlar, geçiş, hareket, ses | `slice-app` |
+
+Sözleşme: `slice-proto` (PROTOCOL 4) ve `slice_proto::solid`.
+
+## 3B
+
+- Parça 32×32 blok. Görünmeyen yüzler örülmez, aynı yüzler birleşebilir.
+- GPUI 0.3.0 dışarıdan ekran kartı dokusu almıyor. `slice-3d` kendi wgpu aygıtında çizer, kareyi
+  belleğe kopyalar, arayüz resim olarak basar. Kare yalnızca bir şey değişince çizilir.
+- Hedef: 1440×900'de orta bir ekran kartında 60 kare, 12 parça yarıçap; açılışta 1 sn içinde ilk görüntü.
+- Yumuşak güneş gölgesi, köşe gölgesi, su, sis, gündüz ve gece.

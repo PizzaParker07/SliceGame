@@ -610,7 +610,16 @@ impl Shell {
     fn put_server(&mut self, server: Server) {
         let Some(live) = &mut self.live else { return };
         match live.servers.iter_mut().find(|s| s.id == server.id) {
-            Some(old) => *old = server,
+            Some(old) => {
+                let on = |s: &Server| matches!(s.state, State::Running { .. });
+                let opened = !on(old) && on(&server) && live.current.as_ref() == Some(&server.id);
+                let id = server.id.clone();
+                *old = server;
+                // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
+                if opened {
+                    live.ask(Ask::GameSettings { server: id }, Wait::Game);
+                }
+            }
             None => live.servers.push(server),
         }
     }
@@ -720,6 +729,7 @@ impl Shell {
             slots: live.draft.0,
             memory_mb: live.draft.1,
             invite_only: live.draft_door,
+            seed: None,
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }

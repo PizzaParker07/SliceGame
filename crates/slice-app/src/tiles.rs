@@ -26,6 +26,8 @@ struct Slot {
     asked: bool,
     /// Yanıt geldi ve o günden beri değişmedi.
     fresh: bool,
+    /// Yanıt yoldayken dünya değişti: gelen resim daha geldiği anda eski.
+    late: bool,
     used: u64,
 }
 
@@ -104,9 +106,10 @@ impl Tiles {
     pub fn arrive(&mut self, dim: usize, tile: Tile, got: Result<Option<Drawn>, ()>) {
         let slot = self.slots.entry((dim, tile)).or_default();
         slot.asked = false;
+        let late = std::mem::take(&mut slot.late);
         // Alınamadıysa eldeki durur, bir sonraki turda yeniden istenir.
         let Ok(drawn) = got else { return };
-        slot.fresh = true;
+        slot.fresh = !late;
         if let Some(old) = std::mem::replace(&mut slot.drawn, drawn) {
             self.trash.push(old.picture);
         }
@@ -116,6 +119,7 @@ impl Tiles {
     pub fn stale(&mut self, dim: usize, tile: Tile) {
         if let Some(slot) = self.slots.get_mut(&(dim, tile)) {
             slot.fresh = false;
+            slot.late = slot.asked;
         }
     }
 
@@ -124,6 +128,7 @@ impl Tiles {
         for slot in self.slots.values_mut() {
             slot.asked = false;
             slot.fresh = false;
+            slot.late = false;
         }
     }
 
@@ -288,6 +293,17 @@ mod tests {
         tiles.arrive(0, first[0], Ok(None));
         assert_eq!(tiles.layers(0, &view, AREA, 8).len(), first.len() - 1);
         assert_eq!(tiles.take_trash().len(), 1);
+    }
+
+    #[test]
+    fn a_change_during_the_trip_is_not_lost() {
+        let (mut tiles, view) = (Tiles::default(), view((0.0, 0.0), 6.0));
+        let first = tiles.want(0, &view, AREA, 8)[0];
+        tiles.stale(0, first);
+        tiles.arrive(0, first, Ok(None));
+        assert_eq!(tiles.want(0, &view, AREA, 8), vec![first]);
+        tiles.arrive(0, first, Ok(None));
+        assert!(tiles.want(0, &view, AREA, 8).is_empty());
     }
 
     #[test]
