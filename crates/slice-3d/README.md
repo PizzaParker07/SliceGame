@@ -4,6 +4,7 @@ Dünyanın 3B görünümü: `slice_proto::solid::Piece` parçalarını ve atlas�
 
 ![Gündüz](ornekler/gunduz.jpg)
 ![Gece](ornekler/gece.jpg)
+![Uzak görünüm](ornekler/uzak.jpg)
 ![Su](ornekler/yansima.jpg)
 ![Nether kesiti](ornekler/nether-kesit.jpg)
 

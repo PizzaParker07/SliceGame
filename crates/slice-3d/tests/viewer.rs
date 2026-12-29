@@ -111,6 +111,31 @@ fn draws_labels_picks_and_then_rests() {
     wait(&viewer, |f| f.image.dimensions() == (150, 105)).expect("çizdi");
 }
 
+/// Kare yoldayken verilen komut o kareyi durulmamış yapar; hızlı makinede de yavaşta da.
+#[test]
+fn settled_means_every_order_is_in_the_picture() {
+    let viewer = Viewer::start(SIZE);
+    viewer.set_quality(Quality::Low);
+    viewer.animate(false);
+    for i in 0..60 {
+        let x = f64::from(i) * 500.0;
+        viewer.jump(Pose {
+            pivot: DVec3::new(x, 64.0, 0.0),
+            ..Pose::default()
+        });
+        if i % 3 == 0 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        if i % 2 == 0 {
+            continue;
+        }
+        if wait(&viewer, |f| f.settled).is_none() {
+            return;
+        }
+        assert_eq!(viewer.pose().expect("çizdi").pivot.x, x);
+    }
+}
+
 #[test]
 fn wants_near_pieces_first_and_forgets_far_ones() {
     let viewer = Viewer::start(SIZE);
