@@ -44,6 +44,24 @@ let kareler = map.scenes(World::Overworld, alan, 16, &degisiklik_listeleri); // 
   yoksa `None`. Üretilmemiş chunk'taki değişiklik yok sayılır, orası saydam kalır.
 - Su akmaz, kum düşmez; yalnızca verilen bloklar değişir.
 
+## 3B parça
+
+```rust
+let parca = map.solid(World::Overworld, -1, 0); // Option<Piece>, 32×32 blok; x = blok / 32
+let doku = map.atlas().png();                   // parçalardaki uv bu resmin pikselleridir
+```
+
+- Biçim `slice_proto::solid` içindedir. Parça diske saklanmaz, her çağrıda dünyadan örülür.
+- Dokular yokken `Atlas::plain()` kullanılır: gri desenler; asıl renk köşenin `tint` alanındadır.
+- Her doku atlasta 4×4 kez yinelenir. Aynı yüzler en çok 4×4 blokluk dörtgenlerde birleşir ve
+  dokusu gerilmez; çizen tarafın bir şey yapması gerekmez.
+- Gökten ya da dünyanın açık kenarından 15 adımdan uzak boşlukların yüzleri örülmez.
+- Komşu chunk yoksa kenar, kesilmiş pasta gibi yan yüzlerle kapanır. Dünyanın altı kapanmaz.
+- Işık chunk'tan okunur. Gök ışığı kaydı yoksa (Nether, End) açık yer 15, içerisi uzaklığa göre
+  azalır; Nether'ın karanlığını çizen taraf ayarlar.
+- Nether'da tavan kaldırılır: her sütunda en az 8 blokluk ilk salonun üstü, salon yoksa y 96'dan yukarısı.
+- Zoom 0 karosu değişince içindeki 4×4 parça eskir.
+
 ## Komut satırı örnekleri
 
 ```sh
@@ -52,6 +70,7 @@ cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # b
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
+cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png   # 3B parçaların basit görüntüsü
 ```
 
 ## Okunan biçimler
@@ -101,4 +120,5 @@ modunun ad alanından türeyen griye yakın bir tonda çizilir; aynı modun blok
 - Nether'da tavanın altındaki ilk 8 bloktan yüksek boşluğun zemini çizilir; tavanın üstündeki
   yapılar ve alt kattaki mağaralar görünmez.
 - Zoom 0'da gölge en çok 8 blok uzar. Veri paketiyle eklenen boyutlar okunmaz.
-- Çit, sarmaşık, ray gibi ince bloklar yöne bakmadan aynı desenle çizilir.
+- 2B haritada çit, sarmaşık, ray gibi ince bloklar yöne bakmadan aynı desenle çizilir.
+- 3B'de dokular yokken çimen bloğunun yanı düz topraktır ve bazı eşyalar (kazan, huni) tam küptür.
