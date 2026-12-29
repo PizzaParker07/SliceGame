@@ -41,9 +41,15 @@ cargo test -p slice-service
 
 Uçtan uca testler gerçek Minecraft çalıştırmaz. `examples/fake_paper.rs` Paper'ın konsol biçimini taklit eder, indirmeler yerel bir sunucudan gelir.
 
+Gerçek Paper denemesi ayrıdır ve elle çalıştırılır. İnternetten indirir ve Minecraft EULA'sını (https://aka.ms/MinecraftEULA) sizin onaylamanızı ister:
+
+```bash
+SLICE_EULA_ONAY=evet cargo test -p slice-service --test gercek_paper -- --ignored --nocapture
+```
+
 ## Bilinen eksikler
 
-- **Gerçek Paper ile çalıştırılmadı.** Bunun için EULA'yı kullanıcının onaylaması gerekir. Konsol biçimi, `data get entity` ve `tps` yanıtları sahte sunucuya göre denendi.
+- **Gerçek Paper ile çalıştırılmadı.** Yukarıdaki elle deneme yazıldı ama henüz koşturulmadı. Konsol biçimi, `data get entity` ve `tps` yanıtları sahte sunucuya göre denendi.
 - **Windows'ta çalıştırılmadı,** yalnızca derlemesi ve clippy'si denetlendi. Windows'ta arkada açık kalan süreç dünya kaydedilmeden kapatılır.
 - Sorduğumuz komutlar arayüzün konsolunda görünmez ama Paper'ın kendi `logs/latest.log` dosyasına yazılır.
 - Adı `[A-Za-z0-9_]{1,16}` dışında olan oyuncular (örneğin Geyser'ın `.Ad` biçimi) listeye girmez.
