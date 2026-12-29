@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{Error, MAX_ZOOM, Map, World};
+use slice_mcmap::{BlockChange, Error, MAX_ZOOM, Map, World};
 use synth::{Format, Synth};
 
 /// Test bitince silinen klasör. İçinde `dunya` ve `onbellek`.
@@ -567,4 +567,287 @@ fn many_threads_at_once() {
     assert_eq!(pngs.len(), 3, "her zoom için tek sonuç");
     map.refresh();
     assert!(is_red(tile(&map, 0, -1, 0).block(123, 2)));
+}
+
+// ---- Sahne ----
+
+fn change(x: i32, y: i32, z: i32, block: Option<&str>) -> BlockChange {
+    let block = block.map(|name| format!("minecraft:{name}"));
+    BlockChange { x, y, z, block }
+}
+
+fn sized(png: &[u8]) -> (u32, u32, Vec<u8>) {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    (reader.info().width, reader.info().height, pixels)
+}
+
+/// `before` + `changes` sahnesi, değişikliklerin gerçekten yazıldığı dünyanın sahnesiyle aynı olmalı.
+fn same_as_written(
+    world: World,
+    before: &Synth,
+    changes: &[BlockChange],
+    after: &Synth,
+    area: [i32; 4],
+) {
+    let dimension = match world {
+        World::Nether => "the_nether",
+        _ => "overworld",
+    };
+    let [old, new] = [before, after].map(|w| {
+        let folder = Folder::new();
+        w.write(&folder.region(dimension), Format::New);
+        folder
+    });
+    let plain = old.open().scene(world, area, 4, &[]).unwrap();
+    let changed = old.open().scene(world, area, 4, changes).unwrap();
+    let written = new.open().scene(world, area, 4, &[]).unwrap();
+    assert!(
+        changed == written,
+        "değişiklik diske yazılmış gibi görünmeli"
+    );
+    assert!(changed != plain, "değişiklik hiç görünmüyor");
+}
+
+/// `w`'ye uygulanan her değişikliği listeye de yazar.
+fn apply(w: &mut Synth, changes: &[BlockChange]) {
+    for c in changes {
+        let block = c.block.as_deref().unwrap_or("minecraft:air");
+        w.set(c.x, c.y, c.z, block.strip_prefix("minecraft:").unwrap());
+    }
+}
+
+/// Chunk ve bölge sınırının iki yanında, eksi konumda bir oda; `roof` ise çatılı.
+fn hut(w: &mut Synth, roof: bool) {
+    for z in -5..5 {
+        for x in -5..5 {
+            w.set(x, 63, z, "birch_planks");
+            if x == -5 || z == -5 || x == 4 || z == 4 {
+                w.column(x, z, 64, 68, "oak_planks");
+            }
+            if roof {
+                w.set(x, 68, z, "oak_stairs[facing=south,half=bottom]");
+            }
+        }
+    }
+    w.set(1, 64, 1, "red_bed[part=head]");
+}
+
+fn roof(block: Option<&str>) -> Vec<BlockChange> {
+    let cells = (-5..5).flat_map(|z| (-5..5).map(move |x| (x, z)));
+    cells.map(|(x, z)| change(x, 68, z, block)).collect()
+}
+
+#[test]
+fn a_roof_can_be_put_back_and_taken_off() {
+    let (mut open, mut closed) = (flat(-3..3, -3..3), flat(-3..3, -3..3));
+    hut(&mut open, false);
+    hut(&mut closed, true);
+    let area = [-20, -13, 19, 14];
+    let stairs = Some("oak_stairs[facing=south,half=bottom]");
+    same_as_written(World::Overworld, &open, &roof(stairs), &closed, area);
+    same_as_written(World::Overworld, &closed, &roof(None), &open, area);
+
+    // Yatak yalnızca çatısızken görünür.
+    let folder = Folder::new();
+    closed.write(&folder.region("overworld"), Format::New);
+    let frames = [vec![], roof(None)];
+    let pngs = folder
+        .open()
+        .scenes(World::Overworld, area, 4, &frames)
+        .unwrap();
+    let bed = |png: &Vec<u8>| {
+        let (width, height, pixels) = sized(png);
+        assert_eq!((width, height), (39 * 4, 27 * 4));
+        let at = ((1 + 13) * 4 + 2) * width as usize + (1 + 20) * 4 + 2;
+        is_red(pixels[at * 4..at * 4 + 4].try_into().unwrap())
+    };
+    assert_eq!([bed(&pngs[0]), bed(&pngs[1])], [false, true]);
+}
+
+#[test]
+fn a_crater_across_chunk_and_region_edges() {
+    let mut before = flat(-4..4, -4..4);
+    hut(&mut before, true);
+    let mut crater = Vec::new();
+    for x in -8..=8i32 {
+        for z in -8..=8i32 {
+            for y in 60..=68i32 {
+                if x * x + z * z + (y - 65) * (y - 65) < 60 {
+                    crater.push(change(x, y, z, None));
+                }
+            }
+        }
+    }
+    let mut after = flat(-4..4, -4..4);
+    hut(&mut after, true);
+    apply(&mut after, &crater);
+    same_as_written(
+        World::Overworld,
+        &before,
+        &crater,
+        &after,
+        [-24, -24, 24, 24],
+    );
+}
+
+#[test]
+fn the_last_change_to_a_block_wins() {
+    let before = flat(-1..1, -1..1);
+    let changes = [
+        change(-3, 64, -3, Some("red_wool")),
+        change(-3, 64, -3, None),
+        change(-3, 64, -3, Some("stone")),
+        change(2, 64, 2, Some("red_wool")),
+        change(2, 64, 2, None),
+        change(2, 63, 2, Some("sand")),
+    ];
+    let mut after = flat(-1..1, -1..1);
+    after.set(-3, 64, -3, "stone");
+    after.set(2, 63, 2, "sand");
+    same_as_written(
+        World::Overworld,
+        &before,
+        &changes,
+        &after,
+        [-16, -16, 16, 16],
+    );
+}
+
+#[test]
+fn shadows_come_in_from_outside_the_area() {
+    let before = flat(-2..2, -2..2);
+    let tower: Vec<_> = (64..74).map(|y| change(-2, y, -2, Some("stone"))).collect();
+    let mut after = flat(-2..2, -2..2);
+    apply(&mut after, &tower);
+    same_as_written(World::Overworld, &before, &tower, &after, [0, 0, 10, 10]);
+}
+
+#[test]
+fn nether_changes_stay_below_the_roof() {
+    let cave = || {
+        let mut w = Synth::new();
+        for z in -16..16 {
+            for x in -16..16 {
+                w.column(x, z, 0, 41, "netherrack");
+                w.column(x, z, 90, 128, "netherrack");
+            }
+        }
+        w
+    };
+    let mut changes = Vec::new();
+    for z in -4..4 {
+        for x in -4..4 {
+            changes.push(change(x, 45, z, Some("nether_bricks")));
+            changes.push(change(x + 8, 40, z, None));
+            // Tavanın içi: görünen yeri değiştirmez.
+            changes.push(change(x, 120, z, None));
+        }
+    }
+    let mut after = cave();
+    apply(&mut after, &changes);
+    same_as_written(World::Nether, &cave(), &changes, &after, [-16, -16, 16, 16]);
+}
+
+#[test]
+fn blocks_above_the_stored_sections_are_drawn() {
+    let folder = Folder::new();
+    flat(0..1, 0..1).write(&folder.region("overworld"), Format::New);
+    let changes = [
+        change(5, 270, 5, Some("red_wool")),
+        change(5, i32::MAX, 5, Some("stone")),
+        change(5, i32::MIN, 5, None),
+        change(i32::MIN, 64, i32::MAX, None),
+    ];
+    let png = folder
+        .open()
+        .scene(World::Overworld, [5, 5, 6, 6], 4, &changes)
+        .unwrap();
+    let (_, _, pixels) = sized(&png);
+    assert!(is_red(pixels[..4].try_into().unwrap()));
+}
+
+#[test]
+fn scenes_match_tiles_and_leave_the_cache_alone() {
+    let folder = Folder::new();
+    let region = folder.region("overworld");
+    let mut w = flat(-2..7, 0..7);
+    hut(&mut w, true);
+    w.set(40, 64, 40, "lantern[hanging=false]");
+    w.write(&region, Format::New);
+    let map = folder.open();
+    let tile = map.tile(World::Overworld, 0, 0, 0).unwrap();
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    listing(&folder.cache(), &mut before);
+
+    let area = [0, 0, 128, 128];
+    assert!(map.scene(World::Overworld, area, 4, &[]).unwrap() == tile);
+    // Büyütme keskin: her 4×4 piksel, küçüğün tek pikseli.
+    let small = sized(&map.scene(World::Overworld, [8, 8, 40, 24], 4, &[]).unwrap());
+    let large = sized(
+        &map.scene(World::Overworld, [8, 8, 40, 24], 16, &[])
+            .unwrap(),
+    );
+    assert_eq!((large.0, large.1), (32 * 16, 16 * 16));
+    for (i, pixel) in large.2.as_chunks::<4>().0.iter().enumerate() {
+        let at = (i / 512 / 4) * 128 + i % 512 / 4;
+        assert_eq!(pixel, &small.2[at * 4..at * 4 + 4]);
+    }
+
+    map.scene(World::Overworld, area, 4, &roof(None)).unwrap();
+    listing(&folder.cache(), &mut after);
+    assert_eq!(before, after);
+    assert!(map.refresh().is_empty());
+    assert!(map.tile(World::Overworld, 0, 0, 0).unwrap() == tile);
+
+    // Diskteki değişiklik `refresh` beklemeden görünür.
+    w.set(60, 63, 60, "red_wool");
+    w.save(3, 3);
+    w.write(&region, Format::New);
+    let (_, _, pixels) = sized(
+        &map.scene(World::Overworld, [60, 60, 61, 61], 4, &[])
+            .unwrap(),
+    );
+    assert!(is_red(pixels[..4].try_into().unwrap()));
+}
+
+#[test]
+fn scene_limits_and_missing_ground() {
+    let folder = Folder::new();
+    flat(0..1, 0..1).write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let scene =
+        |area, scale, changes: &[BlockChange]| map.scene(World::Overworld, area, scale, changes);
+    let area = [8, 0, 24, 8];
+    // Üretilmemiş chunk'a konan blok da görünmez.
+    let (_, _, pixels) = sized(&scene(area, 4, &[change(20, 64, 4, Some("stone"))]).unwrap());
+    assert_eq!(pixels[2 * 4 + 3], 255);
+    assert!((0..32 * 64).all(|i| (pixels[i * 4 + 3] == 255) == (i % 64 < 32)));
+
+    assert!(
+        scene([100, 100, 110, 110], 4, &[]).is_none(),
+        "hiç chunk yok"
+    );
+    assert!(map.scene(World::End, area, 4, &[]).is_none());
+    for scale in [0, 3, 6, 36, u32::MAX] {
+        assert!(scene(area, scale, &[]).is_none(), "ölçek {scale}");
+    }
+    let edge = i32::MAX;
+    for bad in [
+        [0, 0, 0, 8],
+        [8, 0, 0, 8],
+        [0, 0, 257, 8],
+        [-edge, 0, edge, 8],
+        [0, 0, 256, 256],
+    ] {
+        assert!(scene(bad, 16, &[]).is_none(), "{bad:?}");
+    }
+    let many = vec![change(0, 0, 0, None); slice_mcmap::MAX_CHANGES + 1];
+    assert!(scene(area, 4, &many).is_none());
+    let frames = vec![Vec::new(); slice_mcmap::MAX_FRAMES + 1];
+    assert!(map.scenes(World::Overworld, area, 4, &frames).is_none());
+    assert_eq!(map.scenes(World::Overworld, area, 4, &[]), Some(Vec::new()));
 }

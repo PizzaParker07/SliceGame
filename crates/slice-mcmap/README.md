@@ -22,6 +22,28 @@ let dolu = map.tiles(World::Overworld, 0);      // haritanın sınırlarını bu
 - Zoom 0..=8. Zoom 0'da 128×128 blok = 512×512 PNG.
 - Önbellek silinebilir. Servis kapalıyken değişen dünya kendiliğinden anlaşılır.
 
+## Sahne: değişiklik uygulanmış parça
+
+"Zararlar" ekranı için: dünyanın bir parçasını, bazı blokları değiştirilmiş gibi çizer.
+
+```rust
+let alan = [-58, -42, 38, 22]; // blok, [x0, z0, x1, z1)
+let sonra = map.scene(World::Overworld, alan, 16, &[]);
+let once = map.scene(World::Overworld, alan, 16, &[BlockChange {
+    x: 4, y: 71, z: -9,
+    block: Some("minecraft:oak_stairs[facing=east]".into()), // None: hava
+}]);
+let kareler = map.scenes(World::Overworld, alan, 16, &degisiklik_listeleri); // chunk'lar bir kez okunur
+```
+
+- Değişiklikler diskteki dünyanın üstüne konur. Kareler birbirinden bağımsızdır: her liste, o karede
+  diskten farklı olan bütün blokları içermelidir. Aynı bloğa son yazılan geçerlidir.
+- Disk her çağrıda yeniden okunur; karo önbelleği kullanılmaz ve değişmez.
+- `scale` 4 ve katları, en çok 32. Ayrıntı blok başına 4 pikseldir, üstü keskin büyütmedir.
+- Sınırlar `MAX_AREA`, `MAX_PIXELS`, `MAX_FRAMES`, `MAX_CHANGES`. Aşılırsa ya da alanda hiç chunk
+  yoksa `None`. Üretilmemiş chunk'taki değişiklik yok sayılır, orası saydam kalır.
+- Su akmaz, kum düşmez; yalnızca verilen bloklar değişir.
+
 ## Komut satırı örnekleri
 
 ```sh
@@ -29,6 +51,7 @@ cargo run --release -p slice-mcmap --example sentetik -- /tmp/dunya          # d
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # büyük PNG
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
+cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
 ```
 
 ## Okunan biçimler
