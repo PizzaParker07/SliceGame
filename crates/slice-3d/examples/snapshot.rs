@@ -39,7 +39,9 @@ fn scenes() -> Vec<Scene> {
         scene("koy", 0.40, pose(6.0, 59.0, 6.0, 0.5, 0.42, 46.0)),
         scene("aksam", 0.725, pose(4.0, 58.0, 8.0, 1.9, 0.26, 95.0)),
         scene("gece", 0.02, pose(6.0, 59.0, 6.0, 0.5, 0.42, 52.0)),
-        scene("su", 0.36, pose(-20.0, 51.0, 62.0, 0.75, 0.16, 46.0)),
+        scene("su", 0.40, pose(50.0, 51.0, 0.0, 0.9, 0.30, 34.0)),
+        scene("yansima", 0.715, pose(46.0, 52.0, 6.0, 1.35, 0.13, 40.0)),
+        scene("yakin", 0.40, pose(13.0, 59.0, 22.0, 0.7, 0.18, 12.0)),
         scene("tepeden", 0.45, pose(4.0, 58.0, 8.0, 0.0, 1.45, 260.0)),
         scene("dag", 0.33, pose(0.0, 70.0, -90.0, 0.2, 0.30, 150.0)),
         Scene {
@@ -64,6 +66,29 @@ fn scenes() -> Vec<Scene> {
             ceiling: None,
         },
     ]
+}
+
+/// 2B haritadan inişin kareleri: `inis-0.png` … Yüklü dünyayı kullanır, başka bir adla çağır.
+fn landing(viewer: &Viewer, folder: &str) {
+    viewer.land([4.0, 58.0, 8.0], 0.25);
+    let mut count = 0;
+    loop {
+        let Some(mut frame) = viewer.frame() else {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        if frame.gliding || count > 0 {
+            for p in frame.image.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            let path = format!("{folder}/inis-{count}.png");
+            frame.image.save(path).expect("kayıt");
+            count += 1;
+        }
+        if frame.settled && count > 0 {
+            return;
+        }
+    }
 }
 
 /// Görüntü durulana kadar bekler.
@@ -133,5 +158,8 @@ fn main() {
         let path = format!("{folder}/{}.png", scene.name);
         image.save(&path).expect("kayıt");
         println!("{path}: {:?}", viewer.stats());
+    }
+    if names.iter().any(|n| n == "inis") {
+        landing(&viewer, &folder);
     }
 }

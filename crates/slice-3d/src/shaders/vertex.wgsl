@@ -9,6 +9,7 @@ struct Corner {
     lamp: f32,
     ao: f32,
     kind: u32,
+    outward: vec3<f32>, // dörtgenin ortasından dışarı
 };
 
 fn low_half(w: u32) -> f32 {
@@ -17,6 +18,10 @@ fn low_half(w: u32) -> f32 {
 
 fn high_half(w: u32) -> f32 {
     return f32(bitcast<i32>(w) >> 16u);
+}
+
+fn way(bits: u32) -> f32 {
+    return f32(bits & 1u) - f32((bits >> 1u) & 1u);
 }
 
 fn unpack(w: vec4<u32>) -> Corner {
@@ -30,7 +35,8 @@ fn unpack(w: vec4<u32>) -> Corner {
     let light = (w.w >> 16u) & 255u;
     c.sky = f32(light >> 4u) / 15.0;
     c.lamp = f32(light & 15u) / 15.0;
-    c.kind = w.w >> 24u;
+    c.kind = (w.w >> 24u) & 3u;
+    c.outward = vec3(way(w.w >> 26u), way(w.w >> 28u), way(w.w >> 30u));
     return c;
 }
 

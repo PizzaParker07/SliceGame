@@ -5386,6 +5386,7 @@ dependencies = [
  "glam",
  "image",
  "naga",
+ "slice-mcmap",
  "slice-proto",
  "wgpu",
 ]

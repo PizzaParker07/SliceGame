@@ -28,7 +28,19 @@ pub struct Detail {
     pub radius: i32,
 }
 
-pub(crate) const LEVELS: [Detail; 4] = [
+pub(crate) const LEVELS: [Detail; 5] = [
+    // Ekran kartı olmayan makine: yalnızca `Auto` buraya iner.
+    Detail {
+        level: Quality::Low,
+        scale: 0.5,
+        samples: 1,
+        cascades: 1,
+        shadow_size: 1024,
+        shadow_far: 110.0,
+        steps: 0,
+        bloom: false,
+        radius: 6,
+    },
     Detail {
         level: Quality::Low,
         scale: 0.75,
@@ -95,8 +107,8 @@ impl Tuner {
     pub fn new(software: bool) -> Self {
         Self {
             asked: Quality::Auto,
-            at: if software { 0 } else { 2 },
-            limit: if software { 0 } else { 3 },
+            at: if software { 0 } else { 3 },
+            limit: if software { 0 } else { 4 },
             times: Vec::new(),
         }
     }
@@ -104,10 +116,10 @@ impl Tuner {
     pub fn detail(&self) -> &'static Detail {
         let at = match self.asked {
             Quality::Auto => self.at,
-            Quality::Low => 0,
-            Quality::Medium => 1,
-            Quality::High => 2,
-            Quality::Ultra => 3,
+            Quality::Low => 1,
+            Quality::Medium => 2,
+            Quality::High => 3,
+            Quality::Ultra => 4,
         };
         &LEVELS[at]
     }
@@ -161,6 +173,7 @@ mod tests {
         assert_eq!(run(&mut tuner, 40.0), Quality::Medium);
         assert_eq!(run(&mut tuner, 40.0), Quality::Low);
         assert_eq!(run(&mut tuner, 90.0), Quality::Low);
+        assert_eq!(tuner.detail().scale, 0.5);
         assert_eq!(run(&mut tuner, 2.0), Quality::Low);
     }
 

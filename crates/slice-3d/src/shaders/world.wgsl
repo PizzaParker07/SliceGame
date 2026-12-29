@@ -9,9 +9,10 @@ struct SolidOut {
     // Kenarda komşu dokuya taşmasın diye örtülen alanın ortası.
     @location(1) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(2) tint: vec3<f32>,
-    @location(3) light: vec3<f32>, // gök, meşale, köşe
+    @location(3) @interpolate(perspective, centroid) light: vec3<f32>, // gök, meşale, köşe
     @location(4) @interpolate(flat, either) face: u32,
     @location(5) fade: f32,
+    @location(6) @interpolate(flat, either) kind: u32,
 };
 
 @vertex
@@ -19,12 +20,15 @@ fn vs_solid(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>) -> Soli
     let c = unpack(word);
     var out: SolidOut;
     out.at = c.at + piece.xyz;
+    // Pikselin onda biri kadar: ekler kapanır, gözle görülmez.
+    out.at += c.outward * length(out.at - g.eye.xyz) * g.base.w * 0.00012;
     out.clip = g.view_proj * vec4(out.at, 1.0);
     out.uv = c.uv;
     out.tint = pow(c.tint, vec3(2.2));
     out.light = vec3(c.sky, c.lamp, c.ao);
     out.face = c.face;
     out.fade = piece.w;
+    out.kind = c.kind;
     return out;
 }
 
@@ -49,7 +53,9 @@ fn cut_color(dir: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_solid(v: SolidOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    var v = in;
+    v.light = clamp(v.light, vec3(0.0), vec3(1.0));
     let size = vec2<f32>(textureDimensions(atlas));
     let texel = textureSampleBias(atlas, atlas_sampler, v.uv / size, -0.6);
     if texel.a < 0.5 || v.at.y > g.offset.w {
@@ -84,7 +90,7 @@ fn fs_solid(v: SolidOut, @builtin(front_facing) front: bool) -> @location(0) vec
     let lamp = warm * flame * 2.1 * g.light_color.w * mix(1.0, ao, 0.75);
     var color = albedo * (sun + ambient + lamp);
     // Işığın kaynağı (lav, parlayan taş, meşale) kendisi de parlar.
-    let source = smoothstep(0.955, 1.0, v.light.y) * smoothstep(0.10, 0.55, luma(albedo));
+    let source = select(smoothstep(0.955, 1.0, v.light.y), 1.0, v.kind == 2u) * smoothstep(0.10, 0.55, luma(albedo));
     color += albedo * albedo * vec3(1.0, 0.82, 0.62) * source * 3.2 * g.light_color.w;
 
     if !front && v.face != 6u && cut_open() {
@@ -167,7 +173,7 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
     }
     if g.zenith.w > 0.0 {
         let sun = square(dir, g.sun.xyz, 0.045);
-        color += vec3(26.0, 20.0, 12.0) * sun.x * above * smoothstep(-0.08, 0.02, g.sun.y);
+        color += vec3(11.0, 8.6, 5.4) * sun.x * above * smoothstep(-0.08, 0.02, g.sun.y);
         let moon_at = normalize(vec3(-g.sun.x, -g.sun.y, g.sun.z));
         let moon = square(dir, moon_at, 0.036);
         let halo = pow(max(dot(dir, moon_at), 0.0), 220.0);

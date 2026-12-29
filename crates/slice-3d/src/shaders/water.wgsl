@@ -11,7 +11,7 @@ struct ClearOut {
     @location(0) at: vec3<f32>,
     @location(1) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(2) tint: vec3<f32>,
-    @location(3) light: vec3<f32>,
+    @location(3) @interpolate(perspective, centroid) light: vec3<f32>,
     @location(4) @interpolate(flat, either) face: u32,
     @location(5) @interpolate(flat, either) water: u32,
     @location(6) fade: f32,
@@ -22,6 +22,8 @@ fn vs_clear(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>) -> Clea
     let c = unpack(word);
     var out: ClearOut;
     out.at = c.at + piece.xyz;
+    // Pikselin onda biri kadar: ekler kapanır, gözle görülmez.
+    out.at += c.outward * length(out.at - g.eye.xyz) * g.base.w * 0.00012;
     out.clip = g.view_proj * vec4(out.at, 1.0);
     out.uv = c.uv;
     out.tint = pow(c.tint, vec3(2.2));
@@ -72,7 +74,7 @@ fn mirror(at: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec3<f32> {
     var low = 0.0;
     var high = -1.0;
     for (var i = 1; i <= STEPS; i++) {
-        let t = (f32(i) - jitter) / f32(STEPS);
+        let t = (f32(i) - jitter * 0.5) / f32(STEPS);
         let far = reach * t * t;
         let p = at + dir * far;
         let clip = g.view_proj * vec4(p, 1.0);
@@ -108,7 +110,9 @@ fn mirror(at: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec3<f32> {
 }
 
 @fragment
-fn fs_clear(v: ClearOut) -> @location(0) vec4<f32> {
+fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
+    var v = in;
+    v.light = clamp(v.light, vec3(0.0), vec3(1.0));
     let texel = textureSampleBias(atlas, atlas_sampler, v.uv / vec2<f32>(textureDimensions(atlas)), -0.6);
     if v.at.y > g.offset.w {
         discard;
@@ -159,10 +163,10 @@ fn fs_clear(v: ClearOut) -> @location(0) vec4<f32> {
     let bed = textureSampleLevel(behind, smooth_sampler, through_uv, 0.0).rgb;
 
     let hue = v.tint / max(max(v.tint.r, v.tint.g), max(v.tint.b, 0.01));
-    let absorb = (vec3(1.06, 1.02, 1.03) - hue * vec3(0.80, 0.90, 0.95)) * 0.34 + 0.012;
+    let absorb = (vec3(1.06, 1.02, 1.03) - hue * vec3(0.80, 0.90, 0.95)) * 0.21 + 0.010;
     let clear = exp(-absorb * thick);
     let day = g.light_color.rgb * max(g.light.y, 0.0) * mix(0.45, 1.0, lit) + g.ambient.rgb;
-    let body = (hue * vec3(0.16, 0.20, 0.17) + vec3(0.0, 0.022, 0.024)) * (day * sky * 0.42 + g.base.rgb + lamp * 0.35);
+    let body = (hue * vec3(0.16, 0.30, 0.22) + vec3(0.004, 0.066, 0.050)) * (day * sky * 0.42 + g.base.rgb + lamp * 0.35);
     var color = bed * clear + body * (1.0 - clear);
 
     let grazing = 1.0 - max(dot(n, view), 0.0);

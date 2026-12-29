@@ -625,7 +625,7 @@ pub fn atlas() -> RgbaImage {
             j % h == 0 || (i + row % 2 * w / 2) % w == 0
         };
         match tile {
-            GRASS => shade([196.0, 200.0, 190.0], 0.30),
+            GRASS => shade([158.0, 160.0, 152.0], 0.30),
             DIRT => shade([134.0, 96.0, 67.0], 0.32),
             STONE => shade([126.0, 127.0, 130.0], 0.20),
             SAND => shade([219.0, 206.0, 160.0], 0.12),
@@ -644,7 +644,7 @@ pub fn atlas() -> RgbaImage {
                 )
             }
             LEAVES if speck < 0.22 => none,
-            LEAVES => shade([170.0, 180.0, 160.0], 0.55),
+            LEAVES => shade([150.0, 156.0, 144.0], 0.50),
             PLANKS if j % 4 == 0 => shade([128.0, 100.0, 62.0], 0.1),
             PLANKS => shade([172.0, 138.0, 86.0], 0.12),
             COBBLE if brick(8, 4) => shade([88.0, 88.0, 92.0], 0.2),
@@ -670,7 +670,7 @@ pub fn atlas() -> RgbaImage {
             PILLAR => shade([34.0, 24.0, 50.0], 0.5),
             PURPLE => shade([170.0, 124.0, 170.0], 0.15),
             PATH => shade([160.0, 132.0, 78.0], 0.16),
-            GRASS_SIDE if j < 3 || j == 3 && speck > 0.45 => shade([92.0, 142.0, 58.0], 0.25),
+            GRASS_SIDE if j < 3 || j == 3 && speck > 0.45 => shade([82.0, 122.0, 52.0], 0.25),
             GRASS_SIDE => shade([134.0, 96.0, 67.0], 0.32),
             _ => Rgba([255, 0, 255, 255]),
         }

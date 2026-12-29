@@ -68,7 +68,7 @@ impl Sky {
                 base: Vec3::new(1.25, 0.92, 0.86),
                 stars: 0.0,
                 clouds: 0.0,
-                haze: 0.0036,
+                haze: 0.0024,
                 exposure: 1.15,
                 lamp: 1.7,
                 night: 0.0,
