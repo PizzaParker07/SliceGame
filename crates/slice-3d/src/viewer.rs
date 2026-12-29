@@ -1,0 +1,733 @@
+//! Arayüzün gördüğü yüz ve çizim döngüsü.
+
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+use glam::{DVec2, DVec3};
+use image::RgbaImage;
+use slice_proto::solid::{Piece, SIDE};
+
+use crate::{
+    camera::{Mover, Pose, Steer, View},
+    detail::{Quality, Tuner},
+    render::{Pending, Renderer, Shot},
+    scene::{Hit, Loaded, Place, Prepared, place_of},
+    sky::{Sky, World},
+};
+
+/// Işınlar en çok bu kadar uzağa bakar, blok.
+const SIGHT: f64 = 1200.0;
+/// Bir karede parça yüklemeye ayrılan en az süre. Kare zaten yavaşsa dörtte biri kadarı.
+const UPLOAD: Duration = Duration::from_millis(4);
+/// Yalnızca su dalgalanırken saniyedeki kare.
+const CALM_STEP: Duration = Duration::from_millis(33);
+/// Aynı anda ekran kartında bekleyen kare.
+const FLIGHT: usize = 2;
+
+/// Görünümün mantıksal boyutu ve ekranın ölçeği (HiDPI).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+}
+
+impl Size {
+    fn pixels(self) -> (u32, u32) {
+        let of = |n: f32| ((n * self.scale).round() as u32).clamp(1, 8192);
+        (of(self.width), of(self.height))
+    }
+
+    fn aspect(self) -> f64 {
+        f64::from(self.width.max(1.0)) / f64::from(self.height.max(1.0))
+    }
+
+    fn part(self, at: [f32; 2]) -> DVec2 {
+        DVec2::new(
+            f64::from(at[0]) / f64::from(self.width.max(1.0)),
+            f64::from(at[1]) / f64::from(self.height.max(1.0)),
+        )
+    }
+}
+
+/// Bitmiş bir kare.
+#[derive(Clone)]
+pub struct Frame {
+    /// Piksel sırası BGRA'dır (GPUI'nin `RenderImage` için beklediği biçim), opak.
+    pub image: RgbaImage,
+    /// İniş ya da kalkış geçişi sürüyor.
+    pub gliding: bool,
+    /// Her şey yerinde: kamera durdu, bekleyen parça kalmadı.
+    pub settled: bool,
+}
+
+/// Bir dünya noktasının ekrandaki yeri.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub at: [f32; 2],
+    /// Kameraya uzaklık, blok.
+    pub distance: f32,
+    /// Önünde blok var.
+    pub hidden: bool,
+}
+
+/// Ayarlar ekranı ve hata bildirimi için.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stats {
+    /// Ekran kartının adı.
+    pub adapter: String,
+    pub backend: String,
+    /// Şu an kullanılan basamak; `Auto` olmaz.
+    pub quality: Quality,
+    /// Son karenin çizilip belleğe gelmesi, milisaniye.
+    pub frame_ms: f32,
+    pub pieces: usize,
+    pub quads: u32,
+}
+
+type Notify = Box<dyn Fn() + Send>;
+
+#[derive(Default)]
+struct Shared {
+    loaded: Loaded,
+    latest: Option<(Frame, View)>,
+    trouble: Option<String>,
+    stats: Stats,
+    /// Parça istenecek merkez, bakış yönü ve yarıçap.
+    focus: DVec3,
+    ahead: DVec3,
+    radius: i32,
+}
+
+enum Order {
+    Do(Box<dyn FnOnce(&mut Studio) + Send>),
+    /// Kare alındı: yalnızca uyandırır, yeni kare istemez.
+    Taken,
+}
+
+/// 3B görünüm. Düşünce iş parçacığı da kapanır.
+pub struct Viewer {
+    orders: Option<Sender<Order>>,
+    shared: Arc<Mutex<Shared>>,
+    /// Arayüzün elindeki kare hangi bakıştan çizildi, görünümün boyutu ve kesit.
+    seen: Mutex<(Option<View>, Size, Option<f64>)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Viewer {
+    /// Hemen döner; ekran kartı arka planda açılır. Açılamazsa `trouble()` nedenini söyler.
+    pub fn start(size: Size) -> Self {
+        let shared = Arc::new(Mutex::new(Shared {
+            radius: 8,
+            ..Default::default()
+        }));
+        let (orders, inbox) = channel();
+        let theirs = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("slice-3d".into())
+            .spawn(move || run(&inbox, &theirs, size));
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(e) => {
+                lock(&shared).trouble = Some(format!("3B görünüm başlatılamadı: {e}"));
+                None
+            }
+        };
+        Self {
+            orders: Some(orders),
+            shared,
+            seen: Mutex::new((None, size, None)),
+            thread,
+        }
+    }
+
+    fn order(&self, order: impl FnOnce(&mut Studio) + Send + 'static) {
+        if let Some(orders) = &self.orders {
+            // İş parçacığı durduysa neden `trouble()` içindedir.
+            let _ = orders.send(Order::Do(Box::new(order)));
+        }
+    }
+
+    /// Görünüm artık çalışmıyorsa kullanıcıya gösterilebilir nedeni.
+    pub fn trouble(&self) -> Option<String> {
+        lock(&self.shared).trouble.clone()
+    }
+
+    pub fn stats(&self) -> Stats {
+        lock(&self.shared).stats.clone()
+    }
+
+    /// Yeni kare hazır olunca (ve sorun çıkınca) çizim iş parçacığından çağrılır.
+    pub fn on_frame(&self, notify: impl Fn() + Send + 'static) {
+        self.order(move |s| s.notify = Some(Box::new(notify)));
+    }
+
+    /// Son alınandan beri yeni kare varsa verir. Kare alınmadıkça yenisi çizilmez.
+    pub fn frame(&self) -> Option<Frame> {
+        let (frame, view) = lock(&self.shared).latest.take()?;
+        lock(&self.seen).0 = Some(view);
+        if let Some(orders) = &self.orders {
+            let _ = orders.send(Order::Taken);
+        }
+        Some(frame)
+    }
+
+    pub fn resize(&self, size: Size) {
+        let mut seen = lock(&self.seen);
+        if seen.1 != size {
+            seen.1 = size;
+            self.order(move |s| s.size = size);
+        }
+    }
+
+    // --- Dünya ---
+
+    /// 16 piksellik karelere dizilmiş RGBA atlas.
+    pub fn set_atlas(&self, atlas: RgbaImage) {
+        self.order(move |s| s.renderer.set_atlas(&atlas));
+    }
+
+    /// Parçayı koyar ya da yeniler. Dünyada olmayan yer için boş parça ver, bir daha istenmesin.
+    pub fn put(&self, x: i32, z: i32, piece: Piece) {
+        lock(&self.shared).loaded.0.entry((x, z)).or_insert(None);
+        self.order(move |s| s.queue.push_back(((x, z), piece)));
+    }
+
+    pub fn drop(&self, x: i32, z: i32) {
+        lock(&self.shared).loaded.0.remove(&(x, z));
+        self.order(move |s| s.forget((x, z)));
+    }
+
+    /// Bütün parçaları siler (başka dünyaya geçerken).
+    pub fn clear(&self) {
+        lock(&self.shared).loaded.0.clear();
+        self.order(|s| {
+            s.queue.clear();
+            s.renderer.clear();
+        });
+    }
+
+    /// Kameraya göre eksik parçalar, yakından uzağa; görüş yönündekiler önce. Uzakta kalanları
+    /// görünüm kendisi bırakır, dönünce yeniden istenir. İstenip gelmemiş olanı arayüz bilir.
+    pub fn wanted(&self) -> Vec<Place> {
+        let shared = lock(&self.shared);
+        let side = f64::from(SIDE);
+        let (x, z) = place_of(shared.focus.x, shared.focus.z);
+        let radius = shared.radius;
+        let mut out: Vec<(f64, Place)> = Vec::new();
+        for i in -radius..=radius {
+            for j in -radius..=radius {
+                let place = (x + i, z + j);
+                if i * i + j * j > radius * radius || shared.loaded.0.contains_key(&place) {
+                    continue;
+                }
+                let middle = DVec2::new(f64::from(place.0) + 0.5, f64::from(place.1) + 0.5) * side;
+                let to = middle - DVec2::new(shared.focus.x, shared.focus.z);
+                let behind = to.dot(DVec2::new(shared.ahead.x, shared.ahead.z)) < -side;
+                out.push((to.length() * if behind { 1.7 } else { 1.0 }, place));
+            }
+        }
+        out.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        out.into_iter().map(|(_, place)| place).collect()
+    }
+
+    // --- Hava ---
+
+    pub fn set_world(&self, world: World) {
+        self.order(move |s| s.world = world);
+    }
+
+    /// Gün saati: 0 gece yarısı, 0,25 gün doğumu, 0,5 öğle. Yeni saate yumuşakça geçilir.
+    pub fn set_hour(&self, hour: f32) {
+        self.order(move |s| s.hour_goal = hour.rem_euclid(1.0));
+    }
+
+    /// Su ve bulutlar kıpırdasın, saat yumuşakça geçsin mi. Kapalıyken duran görüntü hiç
+    /// yeniden çizilmez.
+    pub fn animate(&self, on: bool) {
+        self.order(move |s| s.animate = on);
+    }
+
+    /// Bu yüksekliğin üstü çizilmez: Nether tavanının ya da mağaradaki oyuncunun üstünü açar.
+    pub fn set_ceiling(&self, y: Option<f64>) {
+        lock(&self.seen).2 = y;
+        self.order(move |s| s.ceiling = y);
+    }
+
+    pub fn set_quality(&self, quality: Quality) {
+        self.order(move |s| {
+            s.tuner.ask(quality);
+            s.retune();
+        });
+    }
+
+    // --- Kamera ---
+
+    /// Kamerayı geçişsiz yerleştirir.
+    pub fn jump(&self, pose: Pose) {
+        self.order(move |s| s.mover.jump(pose));
+    }
+
+    /// Kamerayı verilen sürede yumuşakça götürür.
+    pub fn glide(&self, pose: Pose, seconds: f32) {
+        self.order(move |s| s.mover.glide(pose, f64::from(seconds)));
+    }
+
+    /// 2B haritadan iniş. `center`: haritanın ortası (y: zemin), `per_pixel`: bir mantıksal
+    /// pikselin kaç blok olduğu. İlk kare haritayla örtüşür.
+    pub fn land(&self, center: [f64; 3], per_pixel: f64) {
+        self.order(move |s| {
+            let height = f64::from(s.size.height);
+            s.mover.land(center.into(), per_pixel, height);
+        });
+    }
+
+    /// 2B haritaya dönüş; `Frame::gliding` düşünce haritaya geçilebilir.
+    pub fn lift(&self, center: [f64; 3], per_pixel: f64) {
+        self.order(move |s| {
+            let height = f64::from(s.size.height);
+            s.mover.lift(center.into(), per_pixel, height);
+        });
+    }
+
+    /// Serbest uçuşa geçer.
+    pub fn fly(&self) {
+        self.order(|s| s.mover.fly());
+    }
+
+    /// Bakılan noktanın çevresinde dönmeye geçer.
+    pub fn orbit(&self) {
+        self.order(|s| {
+            let ahead = s.reach();
+            s.mover.orbit(ahead);
+        });
+    }
+
+    /// Oyuncuyu izler; konum geldikçe yeniden çağır. `None` bırakır.
+    pub fn follow(&self, point: Option<[f64; 3]>) {
+        self.order(move |s| s.mover.follow(point.map(DVec3::from)));
+    }
+
+    /// Basılı yön tuşları; tuş bırakılınca sıfırla yeniden çağır.
+    pub fn steer(&self, steer: Steer) {
+        self.order(move |s| s.mover.steer(steer));
+    }
+
+    /// Fareyle bakma ya da döndürme, mantıksal piksel.
+    pub fn look(&self, dx: f32, dy: f32) {
+        self.order(move |s| s.mover.look(DVec2::new(dx.into(), dy.into())));
+    }
+
+    /// Zemini tutup sürükleme, mantıksal piksel.
+    pub fn pan(&self, dx: f32, dy: f32) {
+        self.order(move |s| {
+            let (height, reach) = (f64::from(s.size.height), s.reach());
+            let delta = DVec2::new(dx.into(), dy.into());
+            s.mover.pan(delta, height, reach);
+        });
+    }
+
+    /// Artı yaklaştırır (tekerleğin bir çentiği için ~0,15). `at`: imlecin yeri.
+    pub fn zoom(&self, amount: f32, at: Option<[f32; 2]>) {
+        let hit = at.and_then(|at| {
+            let (eye, way) = self.ray(at)?;
+            let hit = self.cast(eye, way, true)?;
+            Some((eye + way * hit.distance, hit.distance))
+        });
+        self.order(move |s| {
+            let reach = hit.map_or_else(|| s.reach(), |(_, away)| away);
+            s.mover
+                .zoom(f64::from(amount), hit.map(|(point, _)| point), reach);
+        });
+    }
+
+    // --- Ekran ile dünya arası ---
+
+    fn ray(&self, at: [f32; 2]) -> Option<(DVec3, DVec3)> {
+        let (view, size, _) = *lock(&self.seen);
+        let view = view?;
+        Some((view.eye, view.ray(size.part(at))))
+    }
+
+    fn cast(&self, from: DVec3, way: DVec3, clear: bool) -> Option<Hit> {
+        let ceiling = lock(&self.seen).2;
+        let shared = lock(&self.shared);
+        shared.loaded.cast(from, way, SIGHT, clear, ceiling)
+    }
+
+    /// Dünya noktasının ekrandaki yeri; kameranın arkasındaysa `None`. Ekranın dışına düşebilir.
+    pub fn project(&self, point: [f64; 3]) -> Option<Spot> {
+        let (view, size, _) = *lock(&self.seen);
+        let view = view?;
+        let point = DVec3::from(point);
+        let (at, _) = view.project(point)?;
+        let to = point - view.eye;
+        let distance = to.length();
+        let hit = self.cast(view.eye, to / distance, false);
+        Some(Spot {
+            at: [at.x as f32 * size.width, at.y as f32 * size.height],
+            distance: distance as f32,
+            hidden: hit.is_some_and(|h| h.distance < distance - 0.9),
+        })
+    }
+
+    /// Ekran noktasındaki blok (su ve cam dahil).
+    pub fn pick(&self, at: [f32; 2]) -> Option<Hit> {
+        let (eye, way) = self.ray(at)?;
+        self.cast(eye, way, true)
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        // Kanal kapanınca döngü biter.
+        self.orders = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Çizim iş parçacığının durumu.
+struct Studio {
+    renderer: Renderer,
+    shared: Arc<Mutex<Shared>>,
+    notify: Option<Notify>,
+    size: Size,
+    mover: Mover,
+    /// Yerin içine girmesin diye kameranın yükseltilmesi, yumuşatılmış.
+    lift: f64,
+    world: World,
+    hour: f32,
+    hour_goal: f32,
+    animate: bool,
+    time: f64,
+    ceiling: Option<f64>,
+    queue: VecDeque<(Place, Piece)>,
+    tuner: Tuner,
+    frame_ms: f32,
+}
+
+struct Flying {
+    pending: Pending,
+    view: View,
+    gliding: bool,
+    settled: bool,
+    since: Instant,
+}
+
+fn run(inbox: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, size: Size) {
+    let mut tuner = None;
+    let theirs = shared.clone();
+    let opened = Renderer::open(
+        |software| *tuner.insert(Tuner::new(software)).detail(),
+        move |why| {
+            lock(&theirs).trouble.get_or_insert(why);
+        },
+    );
+    let renderer = match opened {
+        Ok(renderer) => renderer,
+        Err(why) => {
+            lock(shared).trouble = Some(why);
+            // Haber verilecek kişi birazdan gelebilir.
+            while let Ok(order) = inbox.recv() {
+                drop(order);
+            }
+            return;
+        }
+    };
+    let mut studio = Studio {
+        renderer,
+        shared: shared.clone(),
+        notify: None,
+        size,
+        mover: Mover::default(),
+        lift: 0.0,
+        world: World::Overworld,
+        hour: 0.42,
+        hour_goal: 0.42,
+        animate: true,
+        time: 0.0,
+        ceiling: None,
+        queue: VecDeque::new(),
+        tuner: tuner.unwrap_or_else(|| Tuner::new(true)),
+        frame_ms: 0.0,
+    };
+    studio.mover.jump(Pose::default());
+    studio.retune();
+    if let Err(why) = studio.work(inbox) {
+        lock(shared).trouble.get_or_insert(why);
+        if let Some(notify) = &studio.notify {
+            notify();
+        }
+    }
+}
+
+impl Studio {
+    /// Bakılan yere uzaklık: yakınlaştırma ve sürükleme adımı buna göre.
+    fn reach(&self) -> f64 {
+        if !self.mover.flying() {
+            return self.mover.now.distance.max(4.0);
+        }
+        let (eye, way) = (self.mover.now.eye(), self.mover.now.forward());
+        let shared = lock(&self.shared);
+        let hit = shared.loaded.cast(eye, way, SIGHT, true, self.ceiling);
+        hit.map_or(90.0, |h| h.distance).max(4.0)
+    }
+
+    fn retune(&mut self) {
+        let detail = *self.tuner.detail();
+        self.renderer.set_detail(detail);
+        let mut shared = lock(&self.shared);
+        shared.radius = detail.radius;
+        shared.stats.quality = detail.level;
+        shared.stats.adapter = self.renderer.adapter.name.clone();
+        shared.stats.backend = self.renderer.adapter.backend.to_string();
+    }
+
+    fn forget(&mut self, place: Place) {
+        self.queue.retain(|(p, _)| *p != place);
+        self.renderer.drop(place);
+    }
+
+    /// Sıradaki parçaları süre yettiğince yükler; yüklendiyse `true`.
+    fn upload(&mut self) -> bool {
+        let start = Instant::now();
+        let limit = UPLOAD.max(Duration::from_secs_f32(self.frame_ms / 4000.0));
+        let mut any = false;
+        while let Some((place, piece)) = self.queue.pop_front() {
+            let mut ready = Prepared::new(&piece);
+            let cells = std::mem::replace(&mut ready.cells, crate::scene::Cells::empty());
+            {
+                let mut shared = lock(&self.shared);
+                // Bu arada bırakıldıysa boşuna yükleme.
+                let Some(slot) = shared.loaded.0.get_mut(&place) else {
+                    continue;
+                };
+                *slot = Some(Arc::new(cells));
+            }
+            self.renderer.put(place, ready);
+            any = true;
+            if start.elapsed() > limit {
+                break;
+            }
+        }
+        any
+    }
+
+    /// Görüşün epey dışında kalanları bırakır.
+    fn tidy(&mut self) {
+        let mut shared = lock(&self.shared);
+        let (x, z) = place_of(shared.focus.x, shared.focus.z);
+        let keep = shared.radius + 3;
+        let far = |p: Place| {
+            let (i, j) = (i64::from(p.0 - x), i64::from(p.1 - z));
+            i * i + j * j > i64::from(keep) * i64::from(keep)
+        };
+        shared.loaded.0.retain(|place, _| !far(*place));
+        self.queue.retain(|(place, _)| !far(*place));
+        let gone: Vec<Place> = self.renderer.places().filter(|p| far(*p)).collect();
+        for place in gone {
+            self.renderer.drop(place);
+        }
+    }
+
+    /// Kameranın altındaki zeminden yüksekliği ve gerekiyorsa yükseltilmesi.
+    fn ground(&mut self, dt: f64) -> (f64, bool) {
+        let eye = self.mover.now.eye();
+        let shared = lock(&self.shared);
+        let top = shared.loaded.top(eye.x, eye.z).map(f64::from);
+        let pivot = self.mover.now.pivot;
+        let cave = shared.loaded.top(pivot.x, pivot.z);
+        drop(shared);
+        let clearance = top.map_or(60.0, |top| (eye.y - top).abs());
+        let above = cave.is_none_or(|top| pivot.y > f64::from(top) - 3.0);
+        let free = self.mover.flying() || self.mover.gliding() || self.ceiling.is_some() || !above;
+        let want = match top {
+            Some(top) if !free => (top + 1.8 - eye.y).max(0.0),
+            _ => 0.0,
+        };
+        let gap = want - self.lift;
+        if gap.abs() < 0.01 {
+            self.lift = want;
+            return (clearance, false);
+        }
+        self.lift += gap * (1.0 - (-10.0 * dt).exp());
+        (clearance, true)
+    }
+
+    fn turn_clock(&mut self, dt: f64) -> bool {
+        let gap = (self.hour_goal - self.hour + 0.5).rem_euclid(1.0) - 0.5;
+        if gap == 0.0 {
+            return false;
+        }
+        self.hour = if gap.abs() < 5e-5 || !self.animate {
+            self.hour_goal
+        } else {
+            (self.hour + gap * (1.0 - (-5.0 * dt).exp()) as f32).rem_euclid(1.0)
+        };
+        true
+    }
+
+    /// Yeni kare gerekiyorsa `true`.
+    fn obey(&mut self, order: Order) -> bool {
+        match order {
+            Order::Do(work) => {
+                work(self);
+                true
+            }
+            Order::Taken => false,
+        }
+    }
+
+    fn work(&mut self, inbox: &Receiver<Order>) -> Result<(), String> {
+        let mut flying: VecDeque<Flying> = VecDeque::new();
+        let mut dirty = true;
+        let mut moving = false;
+        let mut last = Instant::now();
+        let mut drawn_at = Instant::now();
+        loop {
+            loop {
+                match inbox.try_recv() {
+                    Ok(order) => dirty |= self.obey(order),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                }
+            }
+            if let Some(why) = lock(&self.shared).trouble.clone() {
+                return Err(why);
+            }
+            while let Some(first) = flying.front() {
+                let Some(image) = self.renderer.collect(&first.pending, None)? else {
+                    break;
+                };
+                let done = flying.pop_front().expect("az önce bakıldı");
+                self.deliver(done, image);
+            }
+
+            let taken = lock(&self.shared).latest.is_none();
+            let calm = self.animate && self.renderer.water_seen;
+            let due = calm && drawn_at.elapsed() >= CALM_STEP;
+            let wants = dirty || moving || due || !self.queue.is_empty();
+            if taken && wants && flying.len() < FLIGHT {
+                let now = Instant::now();
+                // Uzun duraklamadan sonra kamera sıçramasın.
+                let dt = if moving {
+                    (now - last).as_secs_f64().min(0.1)
+                } else {
+                    1.0 / 60.0
+                };
+                last = now;
+                drawn_at = now;
+                let shot;
+                (shot, moving) = self.advance(dt);
+                dirty = false;
+                flying.push_back(shot);
+                continue;
+            }
+            if let Some(first) = flying.front() {
+                let wait = Some(Duration::from_millis(50));
+                if let Some(image) = self.renderer.collect(&first.pending, wait)? {
+                    let done = flying.pop_front().expect("az önce bakıldı");
+                    self.deliver(done, image);
+                }
+                continue;
+            }
+            // Yapacak bir şey yok: yeni iş gelene (ya da su kıpırdayana) kadar uyu.
+            let order = if calm && taken {
+                let left = CALM_STEP.saturating_sub(drawn_at.elapsed());
+                match inbox.recv_timeout(left) {
+                    Ok(order) => Some(order),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            } else {
+                match inbox.recv() {
+                    Ok(order) => Some(order),
+                    Err(_) => return Ok(()),
+                }
+            };
+            if let Some(order) = order {
+                dirty |= self.obey(order);
+            }
+        }
+    }
+
+    /// Dünyayı bir adım ilerletip kareyi yollar; kıpırdayan bir şey kaldıysa `true`.
+    fn advance(&mut self, dt: f64) -> (Flying, bool) {
+        let since = Instant::now();
+        self.time = (self.time + if self.animate { dt } else { 0.0 }) % 7200.0;
+        let (clearance, lifting) = self.ground(dt);
+        let mut moving = self.mover.step(dt, clearance);
+        moving |= lifting | self.turn_clock(dt);
+        moving |= self.upload();
+        moving |= self.renderer.grow(dt as f32);
+        moving |= !self.queue.is_empty();
+
+        let pose = self.mover.now;
+        let view = View::new(&pose, self.lift, self.size.aspect());
+        let focus = if self.mover.flying() {
+            view.eye
+        } else {
+            pose.pivot
+        };
+        {
+            let mut shared = lock(&self.shared);
+            shared.focus = focus;
+            shared.ahead = view.forward;
+        }
+        self.tidy();
+        let sky = Sky::new(self.world, self.hour);
+        let pending = self.renderer.draw(&Shot {
+            view,
+            sky: &sky,
+            time: self.time as f32,
+            focus,
+            ceiling: self.ceiling,
+            glowing: self.world != World::Overworld,
+            size: self.size.pixels(),
+        });
+        let flying = Flying {
+            pending,
+            view,
+            gliding: self.mover.gliding(),
+            settled: !moving,
+            since,
+        };
+        (flying, moving)
+    }
+
+    fn deliver(&mut self, done: Flying, image: RgbaImage) {
+        let ms = done.since.elapsed().as_secs_f32() * 1000.0;
+        self.frame_ms = ms;
+        {
+            let mut shared = lock(&self.shared);
+            shared.stats.frame_ms = ms;
+            shared.stats.pieces = self.renderer.places().count();
+            shared.stats.quads = self.renderer.drawn;
+            let frame = Frame {
+                image,
+                gliding: done.gliding,
+                settled: done.settled,
+            };
+            shared.latest = Some((frame, done.view));
+        }
+        if self.tuner.note(ms) {
+            self.retune();
+        }
+        if let Some(notify) = &self.notify {
+            notify();
+        }
+    }
+}
