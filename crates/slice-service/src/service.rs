@@ -1058,7 +1058,8 @@ impl Service {
             }
             return Err("Önce Minecraft EULA'sını onaylamanız gerekiyor.".into());
         }
-        let (send, receive) = mpsc::channel(64);
+        // Arazi üretimi bir seferde 128 soru sorar; kullanıcıya da yer kalsın.
+        let (send, receive) = mpsc::channel(256);
         data.input = Some(send);
         data.restart = false;
         instance.set(&mut data, State::Starting);

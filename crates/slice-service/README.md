@@ -66,7 +66,8 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 `src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, hepsi bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
 
 - Ortadan dışa, 8×8 chunk'lık hücrelerle ilerler; aynı anda en çok 256 chunk yüklüdür. Bittiği, her chunk için `execute if block` ile oyuna sorularak anlaşılır.
-- Oyuncu varsa, TPS 18,5'in altındaysa ya da oyun geç yanıt veriyorsa tek hücreye iner ve dinlenir.
+- Kimse yokken hiç beklemez, TPS'e bakmaz.
+- Oyuncu varken hücreler 4×4 chunk'a bölünür. Her turda oyunun adım süresi art arda on soruyla ölçülür (sağlıklısı 50 ms): rahatsa aynı anda 16'dan 64 chunk'a kadar çıkar, 58 ms'yi geçince 16'ya iner ve 1 sn, 100 ms'yi geçince 5 sn dinlenir. Oyunun söylediği TPS dakikalık ortalama olduğu için kullanılmaz.
 - Kullanıcının kendi `forceload`'ları baştan sorulur ve kaldırılmaz. Üretim sürerken eklenenler bilinmez; aynı yere denk gelirse kaldırılabilir.
 - Bizimkiler `slice-uretim.json`'da durur. Sunucu kapanırken `stop`'tan önce bırakılır, çökmüşse sonraki açılışta temizlenir.
 - Yeni dünyada doğuş çevresinin 128 bloku kendiliğinden üretilir; doğuş noktası `level.dat`'tan okunur. Yedek yüzünden yarıda kalırsa sonraki açılışta sürer.

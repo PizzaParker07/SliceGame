@@ -3263,3 +3263,40 @@ async fn textures_come_only_when_asked_for() {
     };
     assert_eq!(again.answer(ask).await, Ok(ready));
 }
+
+#[tokio::test]
+async fn exploring_is_gentle_while_someone_plays() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    c.event(|e| match e {
+        Event::Players { players, .. } => (!players.is_empty()).then_some(()),
+        _ => None,
+    })
+    .await;
+    c.done(Ask::Explore {
+        server: id.clone(),
+        world: World::Overworld,
+        center: [0, 0],
+        radius: 64,
+    })
+    .await;
+    let seen = c.explored().await;
+    assert!(seen.windows(2).all(|w| w[0].done <= w[1].done));
+    assert_eq!(seen.last().unwrap().done, 1.0);
+    assert_eq!(forced(&folder), [""; 0]);
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    let mut parts = 0;
+    for line in log.lines().filter(|l| l.contains("forceload add")) {
+        let at: Vec<i32> = line.split(' ').filter_map(|w| w.parse().ok()).collect();
+        assert!(
+            at[2] - at[0] < 64 && at[3] - at[1] < 64,
+            "en çok 4×4 chunk: {line}"
+        );
+        parts += 1;
+    }
+    assert!(parts > 4);
+}
