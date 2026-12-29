@@ -125,45 +125,62 @@ def stop_service(pid: int) -> None:
 TOP, EDGE, STEP = 54, 28 + 6 + 21, 42
 
 
+def click_mac(x: float, y: float) -> None:
+    """System Events'in `click` komutu GPUI'ye ulaşmaz; gerçek fare olayı gerekir."""
+    import ctypes
+
+    class Point(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    core = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    core.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+    core.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, Point, ctypes.c_uint32]
+    core.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
+    core.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    for kind in (5, 1, 2):  # taşı, bas, bırak
+        event = core.CGEventCreateMouseEvent(None, kind, Point(x, y), 0)
+        if kind != 5:
+            core.CGEventSetIntegerValueField(event, 1, 1)  # tek tıklama
+        core.CGEventPost(0, event)
+        time.sleep(0.2)
+    time.sleep(0.8)
+
+
+def events(*lines: str) -> str:
+    script = "\n".join(['tell application "System Events"', *lines, "end tell"])
+    done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
 def use_mac(window: subprocess.Popen, home: Path, target: Path) -> None:
     """Sesi kapatıp açar (ses çalar), arama alanına harf, ölü tuş (ˆ + a = â) ve Cmd+V yazar,
     Cmd+Q ile kapatır. Görüntüde "abâ-pano" okunmalıdır."""
     subprocess.run(["pbcopy"], input=b"-pano\n", check=True)
-    head = f"""
-        tell application "System Events"
-            set app_ to first process whose unix id is {window.pid}
-            set frontmost of app_ to true
-            delay 1
-            set {{x_, y_}} to position of window 1 of app_
-            set {{w_, h_}} to size of window 1 of app_
-            set right_ to x_ + w_ - {EDGE}
-            set top_ to y_ + {TOP}
-    """
-    script = head + f"""
-            click at {{right_, top_}}
-            delay 1
-            click at {{right_, top_}}
-            delay 1
-            click at {{right_ - {STEP}, top_}}
-            delay 1
-            keystroke "abc"
-            key code 51
-            key code 34 using option down
-            keystroke "a"
-            delay 0.5
-            keystroke "v" using command down
-            delay 1
-        end tell
-    """
-    done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+    place = events(
+        f"set app_ to first process whose unix id is {window.pid}",
+        "set frontmost of app_ to true",
+        "delay 1",
+        "return (position of window 1 of app_) & (size of window 1 of app_)",
+    )
+    x, y, width, _ = (int(n) for n in place.split(","))
+    print("pencere:", place.strip())
+    right, top = x + width - EDGE, y + TOP
+    click_mac(right, top)
+    click_mac(right, top)
+    click_mac(right - STEP, top)
+    events(
+        'keystroke "abc"',
+        "key code 51",
+        "key code 34 using option down",
+        'keystroke "a"',
+        "delay 0.5",
+        'keystroke "v" using command down',
+        "delay 1",
+    )
     shoot(target)
-    if done.returncode:
-        print("tuşlar DENENEMEDİ:", done.stderr.strip())
-        window.terminate()
-        return
     after_sound(window, home)
-    quit_key = 'tell application "System Events" to keystroke "q" using command down'
-    subprocess.run(["osascript", "-e", quit_key], check=True, timeout=60)
+    events('keystroke "q" using command down')
     wait_for("Cmd+Q ile kapanma", lambda: window.poll() is not None, 15)
     print("Cmd+Q çalışıyor, çıkış kodu", window.returncode)
 
@@ -171,7 +188,8 @@ def use_mac(window: subprocess.Popen, home: Path, target: Path) -> None:
 def after_sound(window: subprocess.Popen, home: Path) -> None:
     assert window.poll() is None, f"ses ya da yazıdan sonra kapandı: {window.returncode}"
     kept = home / "arayuz.json"
-    print("ses ayarı:", kept.read_text() if kept.is_file() else "YAZILMADI (tıklama tutmadı)")
+    assert kept.is_file(), "ses düğmesine tıklama tutmadı"
+    print("ses ayarı:", kept.read_text())
 
 
 def use_windows(window: subprocess.Popen, home: Path, target: Path) -> None:
