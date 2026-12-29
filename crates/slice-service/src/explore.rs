@@ -6,7 +6,7 @@
 //! temizlenir. Kullanıcının kendi `forceload`'ları sorulup korunur.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet, VecDeque},
     fs,
     path::Path,
     sync::{
@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::future::try_join_all;
 use serde::{Deserialize, Serialize};
 use slice_proto::{Event, Explore, LineKind, Reply, ServerId, State, World};
 use tokio::sync::{mpsc, oneshot};
@@ -31,8 +32,10 @@ use crate::{
 const JOURNAL: &str = "slice-uretim.json";
 /// Hücrenin kenarı, chunk. Bir seferde yüklenen en küçük parça.
 const CELL: i32 = 8;
-/// Aynı anda en çok bu kadar hücre (256 chunk) zorla yüklüdür.
-const FAST: usize = 4;
+/// Oyuncu varken hücre bu kenarda parçalara bölünür: 16 chunk.
+const SMALL: i32 = 4;
+/// Kimse yokken aynı anda en çok bu kadar chunk zorla yüklüdür.
+const FAST: usize = 256;
 pub const WIDEST: u32 = 2048;
 const NARROWEST: u32 = 16;
 /// Yeni dünyanın doğuş çevresi.
@@ -60,6 +63,26 @@ impl Cell {
     fn chunks(self) -> impl Iterator<Item = Chunk> {
         let xs = self.low.0..=self.high.0;
         xs.flat_map(move |x| (self.low.1..=self.high.1).map(move |z| (x, z)))
+    }
+
+    fn size(self) -> usize {
+        let side = |low: i32, high: i32| (high - low + 1) as usize;
+        side(self.low.0, self.high.0) * side(self.low.1, self.high.1)
+    }
+
+    /// En çok `SMALL` kenarlı parçaları.
+    fn quarters(self) -> impl Iterator<Item = Cell> {
+        let xs = (self.low.0..=self.high.0).step_by(SMALL as usize);
+        xs.flat_map(move |x| {
+            let zs = (self.low.1..=self.high.1).step_by(SMALL as usize);
+            zs.map(move |z| Cell {
+                low: (x, z),
+                high: (
+                    (x + SMALL - 1).min(self.high.0),
+                    (z + SMALL - 1).min(self.high.1),
+                ),
+            })
+        })
     }
 
     /// `forceload` komutunun sonuna, blok olarak.
@@ -288,7 +311,7 @@ async fn ask(console: &Console, command: String, expect: Expect) -> Result<Optio
 async fn unfinished(console: &Console, world: World, chunks: &[Chunk]) -> Result<Vec<Chunk>> {
     let mut left = Vec::new();
     // Konsol kuyruğu dolmasın diye öbek öbek.
-    for part in chunks.chunks(32) {
+    for part in chunks.chunks(128) {
         let mut asked = Vec::new();
         for chunk in part {
             let (x, z) = (chunk.0 * 16, chunk.1 * 16);
@@ -485,6 +508,32 @@ fn publish(instance: &Instance, work: Option<Explore>) {
     });
 }
 
+/// Oyunu ne kadar yoracağımız.
+#[derive(Default)]
+struct Pace {
+    /// Oyuncu varken aynı anda yüklenecek küçük parça sayısı; oyun rahatsa artar.
+    share: usize,
+}
+
+impl Pace {
+    /// En çok kaç chunk yüklü olsun, sonra ne kadar beklensin. `tick`: oyuncu varken oyunun bir
+    /// adımının süresi; sağlıklı oyunda 50 ms'dir.
+    fn next(&mut self, tick: Option<Duration>) -> (usize, Duration) {
+        let Some(tick) = tick else {
+            self.share = 0;
+            return (FAST, Duration::from_millis(50));
+        };
+        let (share, rest) = match tick.as_millis() {
+            100.. => (1, 5000),
+            58.. => (1, 1000),
+            _ => ((self.share + 1).min(4), 250),
+        };
+        self.share = share;
+        let small = (SMALL * SMALL) as usize;
+        (share * small, Duration::from_millis(rest))
+    }
+}
+
 struct Run {
     service: Service,
     instance: Arc<Instance>,
@@ -558,19 +607,16 @@ impl Run {
         }
     }
 
-    /// Aynı anda kaç hücre ve aralarda ne kadar dinlenme.
-    fn pace(&self, slow: bool) -> (usize, Duration) {
-        let data = self.instance.lock();
-        let tps = data.tps.unwrap_or(20.0);
-        if tps < 15.0 {
-            (1, Duration::from_secs(5))
-        } else if slow || tps < 18.5 {
-            (1, Duration::from_secs(1))
-        } else if !data.players.is_empty() {
-            (1, Duration::from_millis(500))
-        } else {
-            (FAST, Duration::from_millis(100))
+    /// Oyunun bir adımı ne kadar sürüyor? Konsol her adımda bir okunur, art arda sorulan
+    /// sorular bu yüzden adım sayar. Oyunun söylediği TPS dakikalık ortalamadır, geç kalır.
+    async fn tick(&self) -> Result<Duration> {
+        const ASKED: u32 = 10;
+        let spot = [(self.work.center[0].div_euclid(16), 0)];
+        let start = Instant::now();
+        for _ in 0..ASKED {
+            unfinished(&self.console, self.work.world, &spot).await?;
         }
+        Ok(start.elapsed() / ASKED)
     }
 
     async fn go(mut self, cells: Vec<Cell>) -> Result<()> {
@@ -603,48 +649,70 @@ impl Run {
     }
 
     async fn generate(&mut self, cells: &[Cell]) -> Result<()> {
-        let mut waiting = cells.iter().copied();
+        let mut waiting: VecDeque<Cell> = cells.iter().copied().collect();
+        let all: usize = cells.iter().map(|cell| cell.size()).sum();
         let mut loading: Vec<Loading> = Vec::new();
         let mut finished = 0;
         let mut saved = Instant::now();
-        let mut slow = false;
+        let mut pace = Pace::default();
         while !self.stopped() {
-            let (width, rest) = self.pace(slow);
-            while loading.len() < width {
-                let Some(cell) = waiting.next() else { break };
-                loading.push(self.add(cell).await?);
+            // Kimse yokken oyunun yavaşlaması kimseyi rahatsız etmez, hiç beklenmez.
+            let crowded = !self.instance.lock().players.is_empty();
+            let tick = if crowded {
+                Some(self.tick().await?)
+            } else {
+                None
+            };
+            let (most, rest) = pace.next(tick);
+            let mut adding = Vec::new();
+            let mut loaded: usize = loading.iter().map(|part| part.cell.size()).sum();
+            while let Some(cell) = waiting.pop_front() {
+                if crowded && cell.size() > (SMALL * SMALL) as usize {
+                    cell.quarters().for_each(|part| waiting.push_front(part));
+                    continue;
+                }
+                if loaded > 0 && loaded + cell.size() > most {
+                    waiting.push_front(cell);
+                    break;
+                }
+                loaded += cell.size();
+                adding.push(cell);
             }
+            // Birlikte sorulanlar oyunun tek adımında yanıtlanır.
+            loading.extend(try_join_all(adding.into_iter().map(|cell| self.add(cell))).await?);
             if loading.is_empty() {
                 break;
             }
             tokio::time::sleep(rest).await;
-            let asked = Instant::now();
-            let mut still = Vec::new();
-            for mut part in loading {
-                // Birkaçı bitmediyse hepsini sormaya gerek yok.
-                let few: Vec<Chunk> = {
-                    let step = (part.left.len() / 4).max(1);
-                    part.left.iter().copied().step_by(step).collect()
-                };
-                let ready = unfinished(&self.console, self.work.world, &few)
-                    .await?
-                    .is_empty();
-                if ready {
-                    part.left = unfinished(&self.console, self.work.world, &part.left).await?;
-                }
-                if part.left.is_empty() {
-                    self.remove(part.cell).await?;
-                    finished += 1;
-                } else if part.since.elapsed() > STUCK {
-                    return Err("Oyun araziyi üretmiyor.".into());
-                } else {
-                    still.push(part);
-                }
+            // Birkaçı bitmediyse hücrenin hepsini sormaya gerek yok.
+            let few = |part: &Loading| {
+                let step = (part.left.len() / 4).max(1);
+                part.left.iter().copied().step_by(step).collect::<Vec<_>>()
+            };
+            let some: Vec<Chunk> = loading.iter().flat_map(few).collect();
+            let left = unfinished(&self.console, self.work.world, &some).await?;
+            let ready = |part: &Loading| !part.left.iter().any(|chunk| left.contains(chunk));
+            let rest: Vec<Chunk> = (loading.iter().filter(|part| ready(part)))
+                .flat_map(|part| part.left.iter().copied())
+                .collect();
+            let left: HashSet<Chunk> = unfinished(&self.console, self.work.world, &rest)
+                .await?
+                .into_iter()
+                .chain(left)
+                .collect();
+            let asked: HashSet<Chunk> = rest.into_iter().collect();
+            for part in &mut loading {
+                part.left.retain(|c| !asked.contains(c) || left.contains(c));
             }
+            let (over, still): (Vec<_>, Vec<_>) =
+                loading.into_iter().partition(|part| part.left.is_empty());
             loading = still;
-            // Yanıtlar geç geliyorsa oyun zorlanıyor demektir.
-            slow = asked.elapsed() > Duration::from_millis(1500);
-            let done = finished as f32 / cells.len().max(1) as f32;
+            try_join_all(over.iter().map(|part| self.remove(part.cell))).await?;
+            finished += over.iter().map(|part| part.cell.size()).sum::<usize>();
+            if loading.iter().any(|part| part.since.elapsed() > STUCK) {
+                return Err("Oyun araziyi üretmiyor.".into());
+            }
+            let done = finished as f32 / all.max(1) as f32;
             if done - self.work.done >= 0.005 {
                 self.work.done = done;
                 if let Some(going) = &mut *self.instance.explorer.going() {
@@ -692,6 +760,33 @@ mod tests {
         }
         assert!(cells([0, 0], WIDEST).len() < 1200);
         assert!(!cells([EDGE, EDGE], 64).is_empty());
+    }
+
+    #[test]
+    fn players_make_it_gentle() {
+        let ms = Duration::from_millis;
+        let mut pace = Pace::default();
+        assert_eq!(pace.next(None).0, FAST);
+        let sizes = [50, 51, 50, 50, 50].map(|t| pace.next(Some(ms(t))).0);
+        assert_eq!(sizes, [16, 32, 48, 64, 64]);
+        assert_eq!(pace.next(Some(ms(70))), (16, ms(1000)));
+        assert_eq!(pace.next(Some(ms(160))), (16, ms(5000)));
+        assert_eq!(pace.next(Some(ms(50))).0, 32);
+        assert_eq!(pace.next(None).0, FAST);
+
+        let cell = Cell {
+            low: (-8, 0),
+            high: (-1, 5),
+        };
+        let parts: Vec<Cell> = cell.quarters().collect();
+        assert_eq!(parts.len(), 4);
+        assert!(parts.iter().all(|part| part.size() <= 16));
+        let chunks: BTreeSet<Chunk> = parts.iter().flat_map(|c| c.chunks()).collect();
+        assert_eq!(chunks, cell.chunks().collect());
+        assert_eq!(
+            parts.iter().map(|part| part.size()).sum::<usize>(),
+            cell.size()
+        );
     }
 
     #[test]

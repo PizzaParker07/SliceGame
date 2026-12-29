@@ -35,6 +35,7 @@ use crate::{
     process::{self, Input, Running},
     rules::Rules,
     software::{self, Release},
+    textures,
     work::{self, Busy, not_busy},
 };
 
@@ -379,6 +380,7 @@ struct Inner {
     maps: Arc<Maps>,
     modrinth: Modrinth,
     items: Items,
+    textures: textures::Shelf,
 }
 
 #[derive(Clone)]
@@ -421,6 +423,7 @@ impl Service {
         Ok(Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
             items: Items::new(&config.sources.items, &config.home)?,
+            textures: textures::Shelf::new(&config.home),
             modrinth: Modrinth::new(
                 &config.sources.modrinth,
                 &config.sources.modrinth_files,
@@ -475,6 +478,13 @@ impl Service {
                         server: instance.id.clone(),
                         players: data.players.clone(),
                     },
+                    Event::Textures {
+                        server: instance.id.clone(),
+                        textures: (data.record.installed.as_ref())
+                            .map_or(slice_proto::Textures::Missing, |i| {
+                                self.0.textures.state(&i.version)
+                            }),
+                    },
                     backups,
                 ]
                 .into_iter()
@@ -499,6 +509,10 @@ impl Service {
 
     pub(crate) fn config(&self) -> &Config {
         &self.0.config
+    }
+
+    pub(crate) fn texture_shelf(&self) -> &textures::Shelf {
+        &self.0.textures
     }
 
     pub(crate) fn web(&self) -> &Web {
@@ -665,8 +679,14 @@ impl Service {
                 radius,
             } => self.explore(&server, world, center, radius).await,
             Ask::StopExplore { server } => self.stop_explore(&server).await,
-            Ask::Places { .. } | Ask::Textures { .. } | Ask::GetTextures { .. } => {
-                Err("Bu özellik henüz hazır değil.".into())
+            // Yapıları `slice-mcmap` okuyacak.
+            Ask::Places { .. } => Err("Bu özellik henüz hazır değil.".into()),
+            Ask::Textures { server } => Ok(Reply::Textures {
+                textures: self.textures(&server)?,
+            }),
+            Ask::GetTextures { server } => {
+                self.get_textures(&server)?;
+                Ok(Reply::Done)
             }
             Ask::Start { server } => self.start(&self.instance(&server)?),
             Ask::Stop { server } => self.stop(&self.instance(&server)?, false),
@@ -1038,7 +1058,8 @@ impl Service {
             }
             return Err("Önce Minecraft EULA'sını onaylamanız gerekiyor.".into());
         }
-        let (send, receive) = mpsc::channel(64);
+        // Arazi üretimi bir seferde 128 soru sorar; kullanıcıya da yer kalsın.
+        let (send, receive) = mpsc::channel(256);
         data.input = Some(send);
         data.restart = false;
         instance.set(&mut data, State::Starting);
