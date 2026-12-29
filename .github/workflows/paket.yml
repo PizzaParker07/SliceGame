@@ -35,19 +35,22 @@ jobs:
             target
           key: paket-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: paket-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Sürüm
+        shell: bash
+        run: echo "SURUM=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
       - name: Derle
         run: cargo build --release --locked -p slice-app -p slice-service
       - name: Paketle
-        run: tools/paket/mac.sh target/release SliceGame-mac-${{ matrix.name }}
+        run: tools/paket/mac.sh target/release SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}
       - name: Duman denemesi
         run: |
           mkdir -p target/deneme
-          ditto -x -k "target/paket/SliceGame-mac-${{ matrix.name }}.zip" target/deneme
+          ditto -x -k "target/paket/SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}.zip" target/deneme
           python3 tools/paket/duman.py target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/pencere.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: SliceGame-mac-${{ matrix.name }}
+          name: SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}
           path: target/paket/*.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -77,6 +80,9 @@ jobs:
       - name: Hazır çizim kodlarını devreden çıkar
         shell: bash
         run: sed -i '/^GPUI_SHADERS_DIR/d' .cargo/config.toml
+      - name: Sürüm
+        shell: bash
+        run: echo "SURUM=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
       - name: Derle
         run: cargo build --release --locked -p slice-app -p slice-service
       - name: Çizim kodlarını ve simgeyi denetle
@@ -88,18 +94,18 @@ jobs:
           if (Test-Path target/paket) { Remove-Item -Recurse -Force target/paket }
           New-Item -ItemType Directory -Force $to | Out-Null
           Copy-Item target/release/slicegame.exe, target/release/slice-service.exe, tools/paket/OKU.txt $to
-          Compress-Archive $to target/paket/SliceGame-windows-x64.zip
+          Compress-Archive $to target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip
       - name: Duman denemesi
         shell: pwsh
         run: |
           # Makinenin ekranı pencereden dardır.
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          Expand-Archive -Force target/paket/SliceGame-windows-x64.zip target/deneme
+          Expand-Archive -Force target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip target/deneme
           python tools/paket/duman.py target/deneme/SliceGame/slicegame.exe target/goruntu/pencere.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: SliceGame-windows-x64
+          name: SliceGame-${{ env.SURUM }}-windows-x64
           path: target/paket/*.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -108,6 +114,18 @@ jobs:
           name: goruntu-windows
           path: target/goruntu
           if-no-files-found: ignore
+      # Protokol 2 konuşan, /v1/retire'ı bilmeyen eski servis.
+      - name: Eski servisi derle
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          git fetch --depth 1 origin 65f891a2a69130272d8ad8f6078e871fa9c0b8f2
+          git worktree add --detach target/eski-kaynak FETCH_HEAD
+          cargo build --locked -p slice-service --manifest-path target/eski-kaynak/Cargo.toml --target-dir target/eski
+      - name: Eski sürümden geçiş
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tools/paket/gecis.py target/eski/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
 
   # Paketi bekletmesin diye ayrı iş; hata ayıklama derlemesi zaten başka bir derlemedir.
   test:

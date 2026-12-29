@@ -19,6 +19,7 @@ pub mod modrinth;
 pub mod plugins;
 mod plugwork;
 mod process;
+pub mod replace;
 pub mod rules;
 mod service;
 pub mod snbt;

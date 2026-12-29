@@ -102,6 +102,33 @@ impl Shell {
             this.go_sample();
             cx.notify();
         }));
+        if matches!(live.status, Status::Old) {
+            let card = self
+                .glass(30.)
+                .relative()
+                .w(px(500.))
+                .p(px(34.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(title(30., "Eski sürüm hâlâ çalışıyor"))
+                .child(note(
+                    "Önceki SliceGame arka planda açık bir sunucuyu yönetiyor. Bu sürüme geçmek için sunucunun kapanması gerekiyor. Dünyan kaydedilir, içerideki oyuncular düşer.",
+                ))
+                .child(
+                    go("take-over", "Sunucuyu kapat ve geç", c(LIME)).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                live.link.take_over();
+                                live.status = Status::Trouble("Sunucu kaydedilip kapatılıyor.".into());
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(sample);
+            return middle(rise(card, "old", 0));
+        }
         if !live.known {
             let trouble = match &live.status {
                 Status::Trouble(why) => Some(why.clone()),

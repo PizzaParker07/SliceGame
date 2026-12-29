@@ -80,6 +80,15 @@ impl Running {
         Some(Self { pid, started })
     }
 
+    /// Numara gerçekten bu programa aitse.
+    pub fn named(pid: u32, name: &str) -> Option<Self> {
+        let system = system_with(pid)?;
+        let process = system.process(Pid::from_u32(pid))?;
+        let same = process.name().to_string_lossy().starts_with(name);
+        same.then(|| process.start_time())
+            .map(|started| Self { pid, started })
+    }
+
     pub fn alive(self) -> bool {
         system_with(self.pid)
             .as_ref()

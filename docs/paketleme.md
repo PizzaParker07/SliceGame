@@ -4,9 +4,9 @@ Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. `claude/slice-pak
 
 | Paket | Kime |
 |---|---|
-| `SliceGame-mac-apple-silicon` | M1 ve sonrası Mac, macOS 12+ |
-| `SliceGame-mac-intel` | Intel Mac, macOS 12+ |
-| `SliceGame-windows-x64` | Windows 10 ve 11 |
+| `SliceGame-<sürüm>-mac-apple-silicon` | M1 ve sonrası Mac, macOS 12+ |
+| `SliceGame-<sürüm>-mac-intel` | Intel Mac, macOS 12+ |
+| `SliceGame-<sürüm>-windows-x64` | Windows 10 ve 11 |
 
 `goruntu-*` artifact'ları duman denemesinin ekran görüntüleridir.
 
@@ -64,6 +64,8 @@ cargo build --release -p slice-app -p slice-service
 ```bash
 python3 tools/paket/duman.py target/release/slicegame goruntu.png
 ```
+
+`tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta, protokol 2 konuşan ilk sürümle yapar.
 
 ## Simge
 

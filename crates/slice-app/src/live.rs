@@ -37,6 +37,8 @@ pub enum Status {
     Connecting,
     Online,
     Trouble(SharedString),
+    /// Eski sürümün servisi açık bir sunucuyu yönetiyor; kullanıcının kararı bekleniyor.
+    Old,
 }
 
 enum Wait {
@@ -412,6 +414,7 @@ impl Shell {
                 }
                 live.ask(Ask::Servers, Wait::Other);
             }
+            News::OldVersion => live.status = Status::Old,
             News::Offline(why) => live.status = Status::Trouble(why.into()),
             News::Tile(ask, got) => {
                 if Some(&ask.server) == live.current.as_ref() {
