@@ -43,6 +43,24 @@ pub struct Tile {
     pub z: i32,
 }
 
+/// [`Map::scenes`] sınırları: kenar (blok), blok başına piksel, kare ve bütün karelerdeki değişiklik.
+pub const MAX_AREA: i32 = 256;
+pub const MAX_SCALE: u32 = 32;
+/// Tek karenin pikseli; örneğin 256×128 blok, blok başına 16.
+pub const MAX_PIXELS: u64 = 1 << 23;
+pub const MAX_FRAMES: usize = 64;
+pub const MAX_CHANGES: usize = 200_000;
+
+/// Diskteki dünyanın üstüne konan tek blok.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockChange {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// "minecraft:oak_planks" ya da "minecraft:oak_stairs[facing=east]". `None` hava.
+    pub block: Option<String>,
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// Dünya klasörü yok ya da klasör değil.
@@ -132,6 +150,36 @@ impl Map {
     /// Bu zoom'da içinde chunk olan karolar, sırasız.
     pub fn tiles(&self, world: World, zoom: u8) -> Vec<(i32, i32)> {
         self.dimension(world).tiles(zoom)
+    }
+
+    /// Dünyanın bir parçasının, `changes` uygulanmış gibi çizilmiş PNG'si. Bkz. [`Map::scenes`].
+    pub fn scene(
+        &self,
+        world: World,
+        area: [i32; 4],
+        scale: u32,
+        changes: &[BlockChange],
+    ) -> Option<Vec<u8>> {
+        self.scenes(world, area, scale, &[changes.to_vec()])?.pop()
+    }
+
+    /// Aynı alanın birden çok karesi; chunk'lar bir kez okunur.
+    ///
+    /// - `area`: blok, `[x0, z0, x1, z1)`.
+    /// - `scale`: blok başına piksel, 4 ve katları. Büyütme keskindir.
+    /// - Her kare diskteki dünyadan başlar; bir önceki karenin değişikliklerini taşımaz. Karede aynı
+    ///   bloğa birden çok değişiklik varsa sonuncusu geçerlidir.
+    ///
+    /// Dosyayı her çağrıda yeniden okur, karo önbelleğine dokunmaz. Alanda hiç chunk yoksa ya da
+    /// bir sınır aşılmışsa `None`; alanın üretilmemiş kısmı saydamdır.
+    pub fn scenes(
+        &self,
+        world: World,
+        area: [i32; 4],
+        scale: u32,
+        frames: &[Vec<BlockChange>],
+    ) -> Option<Vec<Vec<u8>>> {
+        self.dimension(world).scenes(area, scale, frames)
     }
 
     fn dimension(&self, world: World) -> &Dimension {

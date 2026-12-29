@@ -189,6 +189,18 @@ pub fn style(name: &str, props: Props) -> Style {
     style
 }
 
+/// "minecraft:oak_stairs[facing=east,half=bottom]" yazılışından görünüş. Köşeli kısım olmayabilir.
+pub fn parse(state: &str) -> Style {
+    let (name, list) = state.split_once('[').unwrap_or((state, ""));
+    let mut props = Props::default();
+    for prop in list.trim_end_matches(']').split(',') {
+        if let Some((key, value)) = prop.split_once('=') {
+            props.set(key.trim(), value.trim());
+        }
+    }
+    style(name.trim(), props)
+}
+
 fn plain(name: &str, props: Props) -> Style {
     let name = name.strip_prefix("waxed_").unwrap_or(name);
     if let Some(style) = exact(name, props) {
@@ -683,6 +695,20 @@ mod tests {
         assert_eq!(of("mod:azure_wool").texture, Texture::Smooth);
         assert_eq!(of("mod:zorp"), UNKNOWN);
         assert_eq!(of(""), UNKNOWN);
+    }
+
+    #[test]
+    fn written_states() {
+        let mut props = Props::default();
+        props.set("facing", "east");
+        let stairs = style("oak_stairs", props);
+        assert_eq!(
+            parse("minecraft:oak_stairs[facing=east,half=bottom]"),
+            stairs
+        );
+        assert_eq!(parse("oak_planks"), of("oak_planks"));
+        assert_eq!(parse("oak_planks["), of("oak_planks"));
+        assert_eq!(parse("[=,,]"), UNKNOWN);
     }
 
     #[test]

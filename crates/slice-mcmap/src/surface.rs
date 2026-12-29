@@ -5,6 +5,8 @@
 //!   ya da boş adlı tek alan olabilir.
 //! - 26.4: `Status` → `status`; biyomlar 4×4×4 hücre yerine blok başına.
 
+use std::collections::HashMap;
+
 use slice_proto::World;
 
 use crate::biomes;
@@ -84,6 +86,9 @@ impl<T> Paletted<'_, T> {
     }
 }
 
+/// Diskteki chunk'ın üstüne konacak bloklar: `(y, z * 16 + x)` → görünüş.
+pub type Edits = HashMap<(i32, usize), Style>;
+
 struct Section<'a> {
     y: i32,
     blocks: Paletted<'a, (&'a str, Props)>,
@@ -105,8 +110,15 @@ impl Section<'_> {
     }
 }
 
+/// Ayrıştırılmış chunk. Farklı değişikliklerle birden çok yüzeyi hesaplanabilir.
+pub struct Chunk<'a> {
+    /// Yukarıdan aşağı.
+    sections: Vec<Section<'a>>,
+    world: World,
+}
+
 /// `None`: chunk henüz tam üretilmemiş.
-pub fn read(bytes: &[u8], at: (i32, i32), world: World) -> Result<Option<Surface>> {
+pub fn read(bytes: &[u8], at: (i32, i32), world: World) -> Result<Option<Chunk<'_>>> {
     let mut sections: Vec<Section> = Vec::new();
     let (mut x, mut z, mut full) = (None, None, false);
     Reader::root(bytes)?.compound(|r, tag, name| {
@@ -135,12 +147,33 @@ pub fn read(bytes: &[u8], at: (i32, i32), world: World) -> Result<Option<Surface
         return Ok(None);
     }
     sections.sort_by_key(|s| std::cmp::Reverse(s.y));
-    let mut columns = match world {
-        World::Nether => under_the_roof(&sections)?,
-        _ => from_the_sky(&sections)?,
-    };
-    add_biomes(&mut columns, &sections)?;
-    Ok(Some(Surface { columns }))
+    Ok(Some(Chunk { sections, world }))
+}
+
+impl Chunk<'_> {
+    pub fn surface(&self, edits: &Edits) -> Result<Surface> {
+        // Tamamen hava olan bölüm dosyada bulunmayabilir; oraya konan blok da görünsün.
+        let mut layers: Vec<(i32, Option<&Section>)> =
+            self.sections.iter().map(|s| (s.y, Some(s))).collect();
+        for y in edits.keys().map(|(y, _)| y >> 4) {
+            if i8::try_from(y).is_ok() && !layers.iter().any(|(old, _)| *old == y) {
+                layers.push((y, None));
+            }
+        }
+        layers.sort_by_key(|(y, _)| std::cmp::Reverse(*y));
+        let layers = Layers { layers, edits };
+        let mut columns = match self.world {
+            World::Nether => under_the_roof(&layers)?,
+            _ => from_the_sky(&layers)?,
+        };
+        add_biomes(&mut columns, &self.sections)?;
+        Ok(Surface { columns })
+    }
+}
+
+struct Layers<'a> {
+    layers: Vec<(i32, Option<&'a Section<'a>>)>,
+    edits: &'a Edits,
 }
 
 fn section<'a>(r: &mut Reader<'a>) -> Result<Section<'a>> {
@@ -220,47 +253,53 @@ fn state<'a>(r: &mut Reader<'a>, tag: u8) -> Result<(&'a str, Props)> {
 
 /// Bölümün bloklarını yukarıdan aşağı, sütun sütun gezer. `visit` `true` dönerse sütun biter.
 fn descend(
-    sections: &[Section],
+    layers: &Layers,
     top: i32,
     mut visit: impl FnMut(usize, i32, Style) -> bool,
 ) -> Result<()> {
     let mut open: Vec<usize> = (0..256).collect();
-    for section in sections {
+    for (section_y, section) in &layers.layers {
         if open.is_empty() {
             break;
         }
         // Görünüşler yalnızca gerçekten bakılan bölümler için hesaplanır.
-        let styles: Vec<Style> = section
-            .blocks
-            .palette
+        let palette = section.map_or(&[][..], |s| &s.blocks.palette);
+        let styles: Vec<Style> = palette
             .iter()
             .map(|(name, props)| blocks::style(name, *props))
             .collect();
-        let base = section.y * 16;
-        let uniform = match styles.len() {
-            0 => Some(AIR),
-            1 => Some(styles[0]),
+        let base = section_y * 16;
+        let uniform = styles.first().copied().unwrap_or(AIR);
+        let packed = match section {
+            Some(section) if styles.len() > 1 => {
+                Some((&section.blocks, section.blocks.layout(4, &[4096])?.0))
+            }
             _ => None,
         };
-        let bits = match uniform {
-            Some(_) => 0,
-            None => section.blocks.layout(4, &[4096])?.0,
-        };
+        let edited = layers.edits.keys().any(|(y, _)| y >> 4 == *section_y);
         for y in (0..16).rev() {
             if base + y > top {
                 continue;
             }
             let mut error = false;
             open.retain(|&column| {
-                let style = match uniform {
-                    Some(style) => style,
-                    None => match section.blocks.index(bits, y as usize * 256 + column) {
-                        Ok(index) => styles[index],
-                        Err(Broken) => {
-                            error = true;
-                            return false;
+                let edit = if edited {
+                    layers.edits.get(&(base + y, column))
+                } else {
+                    None
+                };
+                let style = match (edit, packed) {
+                    (Some(style), _) => *style,
+                    (None, None) => uniform,
+                    (None, Some((blocks, bits))) => {
+                        match blocks.index(bits, y as usize * 256 + column) {
+                            Ok(index) => styles[index],
+                            Err(Broken) => {
+                                error = true;
+                                return false;
+                            }
                         }
-                    },
+                    }
                 };
                 !visit(column, base + y, style)
             });
@@ -317,14 +356,14 @@ fn boxed(columns: Vec<Column>) -> Result<Box<[Column; 256]>> {
     columns.into_boxed_slice().try_into().map_err(|_| Broken)
 }
 
-fn from_the_sky(sections: &[Section]) -> Result<Box<[Column; 256]>> {
+fn from_the_sky(layers: &Layers) -> Result<Box<[Column; 256]>> {
     let mut falling = [Falling::START; 256];
-    descend(sections, i32::MAX, |i, y, style| falling[i].meet(y, style))?;
+    descend(layers, i32::MAX, |i, y, style| falling[i].meet(y, style))?;
     boxed(falling.iter().map(|f| f.column).collect())
 }
 
 /// Tavanın altındaki ilk büyük boşluğun zemini; yoksa en büyük boşluğunki.
-fn under_the_roof(sections: &[Section]) -> Result<Box<[Column; 256]>> {
+fn under_the_roof(layers: &Layers) -> Result<Box<[Column; 256]>> {
     #[derive(Clone, Copy)]
     struct Search {
         falling: Falling,
@@ -341,7 +380,7 @@ fn under_the_roof(sections: &[Section]) -> Result<Box<[Column; 256]>> {
         rock: AIR,
     };
     let mut search = [start; 256];
-    descend(sections, NETHER_TOP, |i, y, style| {
+    descend(layers, NETHER_TOP, |i, y, style| {
         let s = &mut search[i];
         if !s.falling.meet(y, style) {
             s.room += 1;
@@ -377,10 +416,15 @@ fn add_biomes(columns: &mut [Column; 256], sections: &[Section]) -> Result<()> {
         if column.is_void() {
             continue;
         }
-        let y = column.height as i32;
-        if let Some(section) = sections.iter().find(|s| s.y == y >> 4)
-            && let Some(biome) = section.biome(i % 16, (y & 15) as usize, i / 16)?
-        {
+        let mut y = column.height as i32;
+        // Bölüm dosyada yoksa (yukarıya konan blok) altındaki ilk bölümün biyomu.
+        let Some(section) = sections.iter().find(|s| s.y <= y >> 4) else {
+            continue;
+        };
+        if section.y < y >> 4 {
+            y = 15;
+        }
+        if let Some(biome) = section.biome(i % 16, (y & 15) as usize, i / 16)? {
             column.biome = biome;
         }
     }

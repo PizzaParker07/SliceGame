@@ -1,4 +1,4 @@
-//! Yüzeyden piksele: 128×128 blok → 512×512 RGBA.
+//! Yüzeyden piksele: blok başına 4×4 piksel RGBA. Karo 128×128 blok → 512×512.
 //!
 //! Her şey dünya konumuna bağlıdır; komşu karolar aynı kuralla çizildiği için dikiş olmaz.
 //! Bunun için karonun çevresinden `BORDER` blokluk komşu da okunur.
@@ -10,12 +10,10 @@ use crate::surface::{Column, Surface};
 pub const TILE: usize = 512;
 /// Karo kenarındaki blok.
 pub const BLOCKS: i32 = 128;
-const SCALE: usize = (TILE as i32 / BLOCKS) as usize;
+pub const SCALE: usize = (TILE as i32 / BLOCKS) as usize;
 /// Çevreden okunan chunk.
 pub const MARGIN: i32 = 1;
-const BORDER: i32 = MARGIN * 16;
-/// Kenarlarıyla birlikte ızgara.
-const GRID: i32 = BLOCKS + 2 * BORDER;
+pub const BORDER: i32 = MARGIN * 16;
 
 /// Işık kuzeybatıdan gelir; gölge her pikselde bu kadar blok alçalır.
 const FALL: f32 = 0.58;
@@ -69,14 +67,16 @@ fn float(rgb: [u8; 3]) -> Rgb {
 
 struct Grid<'a> {
     cells: Vec<Option<&'a Column>>,
-    /// Izgaranın sol üst bloğunun dünya konumu.
+    /// Çizilen alanın sol üst bloğunun dünya konumu.
     origin: (i32, i32),
+    /// Çizilen alan, blok. Izgara her yanda `BORDER` kadar taşar.
+    size: (i32, i32),
 }
 
 impl Grid<'_> {
-    /// `x`, `z`: karo içi blok, −BORDER..BLOCKS+BORDER.
+    /// `x`, `z`: alan içi blok, −BORDER..size+BORDER.
     fn at(&self, x: i32, z: i32) -> Option<&Column> {
-        self.cells[((z + BORDER) * GRID + x + BORDER) as usize]
+        self.cells[((z + BORDER) * (self.size.0 + 2 * BORDER) + x + BORDER) as usize]
     }
 
     fn height(&self, x: i32, z: i32) -> Option<i32> {
@@ -106,31 +106,38 @@ impl Grid<'_> {
     }
 }
 
-/// `surfaces(chunk_x, chunk_z)`: karonun ve bir chunk çevresinin yüzeyleri.
-pub fn tile<'a>(tile: (i32, i32), surfaces: impl Fn(i32, i32) -> Option<&'a Surface>) -> Vec<u8> {
-    let origin = (tile.0 * BLOCKS, tile.1 * BLOCKS);
+/// `origin`'den başlayan `size` blokluk alan. `surfaces(chunk_x, chunk_z)`: alanın ve `BORDER`
+/// blokluk çevresinin yüzeyleri.
+pub fn area<'a>(
+    origin: (i32, i32),
+    size: (i32, i32),
+    surfaces: impl Fn(i32, i32) -> Option<&'a Surface>,
+) -> Vec<u8> {
+    let row = size.0 + 2 * BORDER;
     let mut grid = Grid {
-        cells: vec![None; (GRID * GRID) as usize],
+        cells: vec![None; (row * (size.1 + 2 * BORDER)) as usize],
         origin,
+        size,
     };
-    let chunks = BLOCKS / 16;
-    for cz in -MARGIN..chunks + MARGIN {
-        for cx in -MARGIN..chunks + MARGIN {
-            let Some(surface) = surfaces((origin.0 >> 4) + cx, (origin.1 >> 4) + cz) else {
+    let (left, top) = (origin.0 - BORDER, origin.1 - BORDER);
+    for cz in top >> 4..=(origin.1 + size.1 + BORDER - 1) >> 4 {
+        for cx in left >> 4..=(origin.0 + size.0 + BORDER - 1) >> 4 {
+            let Some(surface) = surfaces(cx, cz) else {
                 continue;
             };
-            for (z, row) in surface.columns.as_chunks::<16>().0.iter().enumerate() {
-                let start = (cz * 16 + z as i32 + BORDER) * GRID + cx * 16 + BORDER;
-                for (x, column) in row.iter().enumerate() {
-                    grid.cells[start as usize + x] = (!column.is_void()).then_some(column);
+            for (i, column) in surface.columns.iter().enumerate() {
+                let x = cx * 16 + i as i32 % 16 - left;
+                let z = cz * 16 + i as i32 / 16 - top;
+                if (0..row).contains(&x) && (0..size.1 + 2 * BORDER).contains(&z) {
+                    grid.cells[(z * row + x) as usize] = (!column.is_void()).then_some(column);
                 }
             }
         }
     }
 
-    let mut image = vec![0; TILE * TILE * 4];
-    for z in 0..BLOCKS {
-        for x in 0..BLOCKS {
+    let mut image = vec![0; size.0 as usize * size.1 as usize * SCALE * SCALE * 4];
+    for z in 0..size.1 {
+        for x in 0..size.0 {
             if let Some(column) = grid.at(x, z) {
                 block(&grid, x, z, column, &mut image);
             }
@@ -189,7 +196,8 @@ fn block(grid: &Grid, x: i32, z: i32, column: &Column, image: &mut [u8]) {
         cliffs(grid, x, z, height)
     };
 
-    let start = (z as usize * TILE + x as usize) * SCALE * 4;
+    let stride = grid.size.0 as usize * SCALE;
+    let start = (z as usize * stride + x as usize) * SCALE * 4;
     for v in 0..SCALE as i32 {
         for u in 0..SCALE as i32 {
             let pixel = Pixel {
@@ -221,7 +229,7 @@ fn block(grid: &Grid, x: i32, z: i32, column: &Column, image: &mut [u8]) {
                     c[2] * (1.0 - shade * 0.84),
                 ];
             }
-            let at = start + (v as usize * TILE + u as usize) * 4;
+            let at = start + (v as usize * stride + u as usize) * 4;
             for i in 0..3 {
                 image[at + i] = c[i] as u8;
             }
@@ -404,26 +412,27 @@ fn covered(style: &Style, c: Rgb, below: Rgb, light: f32, p: &Pixel) -> Option<R
 /// Fener ve meşalelerin çevresine sıcak ışık.
 fn glow(grid: &Grid, image: &mut [u8]) {
     let reach = (GLOW * SCALE as i32) as f32;
-    let edge = TILE as i32;
+    let (width, height) = (grid.size.0 * SCALE as i32, grid.size.1 * SCALE as i32);
     let mut light: Vec<f32> = Vec::new();
-    for z in -GLOW..BLOCKS + GLOW {
-        for x in -GLOW..BLOCKS + GLOW {
+    for z in -GLOW..grid.size.1 + GLOW {
+        for x in -GLOW..grid.size.0 + GLOW {
             let Some(column) = grid.at(x, z) else {
                 continue;
             };
             if !(column.over.glow || column.ground.glow && column.depth == 0) {
                 continue;
             }
-            light.resize(TILE * TILE, 0.0);
+            light.resize((width * height) as usize, 0.0);
             let (cx, cz) = (x * SCALE as i32 + 2, z * SCALE as i32 + 2);
-            let span =
-                |c: i32| (c - reach as i32).clamp(0, edge)..(c + reach as i32).clamp(0, edge);
-            for v in span(cz) {
-                for u in span(cx) {
+            let span = |c: i32, edge: i32| {
+                (c - reach as i32).clamp(0, edge)..(c + reach as i32).clamp(0, edge)
+            };
+            for v in span(cz, height) {
+                for u in span(cx, width) {
                     let far = ((u - cx).pow(2) + (v - cz).pow(2)) as f32;
                     let near = 1.0 - far.sqrt() / reach;
                     if near > 0.0 {
-                        let at = &mut light[v as usize * TILE + u as usize];
+                        let at = &mut light[(v * width + u) as usize];
                         // En güçlüsü kazanır: ışık tarlası beyaza boğulmaz.
                         *at = at.max(near.powf(1.5) * 0.5);
                     }

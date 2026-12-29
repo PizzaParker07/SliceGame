@@ -12,9 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use slice_proto::World;
 
 use crate::MAX_ZOOM;
+use crate::blocks::{self, AIR};
 use crate::draw::{self, TILE};
+use crate::nbt::Broken;
 use crate::region::{self, Header, ReadError, Region, Stamp};
-use crate::surface::{self, Surface};
+use crate::surface::{self, Edits, Surface};
+use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCALE};
 
 /// Çizim değişince artır: eski önbellek geçersiz olur.
 const RENDER_VERSION: u64 = 1;
@@ -105,6 +108,62 @@ fn region_dir(world: &Path, kind: World) -> PathBuf {
     ];
     let found = places.iter().find(|dir| dir.is_dir());
     found.unwrap_or(&places[0]).clone()
+}
+
+/// `job(0..count)` işlerini çekirdeklere böler ve bitmelerini bekler.
+fn spread(count: usize, job: impl Fn(usize) + Sync) {
+    let next = AtomicUsize::new(0);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    std::thread::scope(|scope| {
+        for _ in 0..cores.min(count) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= count {
+                        break;
+                    }
+                    job(i);
+                }
+            });
+        }
+    });
+}
+
+/// Chunk'ları bölge bölge, taze başlıkla okur: `(chunk, başlık girdisi, okunan)`. Okunamayan listede
+/// olmaz; ikinci değer, geçici bir dosya hatası olduysa `false`.
+fn read_chunks<T>(
+    dir: &Path,
+    mut chunks: Vec<At>,
+    read: impl Fn(&mut Region, At) -> Result<Option<T>, ReadError>,
+) -> (Vec<(At, u64, T)>, bool) {
+    chunks.sort_by_key(|chunk| region_of(*chunk));
+    let (mut found, mut whole) = (Vec::new(), true);
+    for group in chunks.chunk_by(|a, b| region_of(*a) == region_of(*b)) {
+        let path = dir.join(region::file_name(region_of(group[0])));
+        let mut region = match Region::open(&path) {
+            Ok(region) => region,
+            Err(_) => {
+                whole = false;
+                continue;
+            }
+        };
+        for &chunk in group {
+            let mut result = read(&mut region, chunk);
+            if result.is_err()
+                && let Ok(again) = Region::open(&path)
+            {
+                // Tam okurken sunucu chunk'ı taşımış olabilir: taze başlıkla bir kez daha.
+                region = again;
+                result = read(&mut region, chunk);
+            }
+            match result {
+                Ok(Some(value)) => found.push((chunk, region.header[region::index(chunk)], value)),
+                Ok(None) | Err(ReadError::Broken) => {}
+                Err(ReadError::Io) => whole = false,
+            }
+        }
+    }
+    (found, whole)
 }
 
 struct Pixels {
@@ -275,17 +334,7 @@ impl Dimension {
             let all = (0..side * side).map(|i| (x + i % side, z + i / side));
             all.filter(|at| state.print(level, *at).is_some()).collect()
         };
-        let next = AtomicUsize::new(0);
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-        std::thread::scope(|scope| {
-            for _ in 0..cores.min(jobs.len()) {
-                scope.spawn(|| {
-                    while let Some(&at) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        self.fill(level, at);
-                    }
-                });
-            }
-        });
+        spread(jobs.len(), |i| self.fill(level, jobs[i]));
     }
 
     /// Karo diskte güncel değilse üretir.
@@ -335,7 +384,11 @@ impl Dimension {
 
     fn render(&self, at: At, print: u64) -> (Pixels, Option<Vec<u8>>) {
         let (surfaces, whole) = self.surfaces(at);
-        let rgba = draw::tile(at, |x, z| surfaces.get(&(x, z)).map(|s| &**s));
+        let rgba = draw::area(
+            (at.0 * draw::BLOCKS, at.1 * draw::BLOCKS),
+            (draw::BLOCKS, draw::BLOCKS),
+            |x, z| surfaces.get(&(x, z)).map(|s| &**s),
+        );
         let pixels = Pixels { rgba, whole };
         let png = self.store(0, at, print, &pixels);
         (pixels, png)
@@ -358,35 +411,9 @@ impl Dimension {
             }
             state.dir.clone()
         };
-        missing.sort_by_key(|chunk| region_of(*chunk));
-
-        let mut whole = true;
-        let mut fresh = Vec::new();
-        for group in missing.chunk_by(|a, b| region_of(*a) == region_of(*b)) {
-            let path = dir.join(region::file_name(region_of(group[0])));
-            let Ok(mut region) = Region::open(&path) else {
-                whole = false;
-                continue;
-            };
-            for &chunk in group {
-                let mut result = self.load(&mut region, chunk);
-                if result.is_err()
-                    && let Ok(again) = Region::open(&path)
-                {
-                    // Tam okurken sunucu chunk'ı taşımış olabilir: taze başlıkla bir kez daha.
-                    region = again;
-                    result = self.load(&mut region, chunk);
-                }
-                match result {
-                    Ok(Some(surface)) => {
-                        let entry = region.header[region::index(chunk)];
-                        fresh.push((chunk, entry, Arc::new(surface)));
-                    }
-                    Ok(None) | Err(ReadError::Broken) => {}
-                    Err(ReadError::Io) => whole = false,
-                }
-            }
-        }
+        let (fresh, whole) = read_chunks(&dir, missing, |region, chunk| {
+            Ok(self.load(region, chunk)?.map(Arc::new))
+        });
 
         let mut state = lock(&self.state);
         for (chunk, entry, surface) in fresh {
@@ -403,7 +430,103 @@ impl Dimension {
         let Some(bytes) = region.chunk(chunk)? else {
             return Ok(None);
         };
-        surface::read(&bytes, chunk, self.kind).map_err(|_| ReadError::Broken)
+        let read = || {
+            let chunk = surface::read(&bytes, chunk, self.kind)?;
+            chunk.map(|c| c.surface(&Edits::new())).transpose()
+        };
+        read().map_err(|_: Broken| ReadError::Broken)
+    }
+
+    // ---- Sahne ----
+
+    /// Alanın, her kare için ayrı değişikliklerle çizilmiş PNG'leri. Önbelleklere dokunmaz.
+    pub fn scenes(
+        &self,
+        [x0, z0, x1, z1]: [i32; 4],
+        scale: u32,
+        frames: &[Vec<BlockChange>],
+    ) -> Option<Vec<Vec<u8>>> {
+        const FAR: i32 = 30_000_000;
+        let inside = |v: i32| (-FAR..=FAR).contains(&v);
+        if ![x0, z0, x1, z1].into_iter().all(inside)
+            || !(1..=MAX_AREA).contains(&(x1 - x0))
+            || !(1..=MAX_AREA).contains(&(z1 - z0))
+            || !scale.is_multiple_of(draw::SCALE as u32)
+            || !(1..=MAX_SCALE).contains(&scale)
+            || (x1 - x0) as u64 * (z1 - z0) as u64 * scale as u64 * scale as u64 > MAX_PIXELS
+            || frames.len() > MAX_FRAMES
+            || frames.iter().map(Vec::len).sum::<usize>() > MAX_CHANGES
+        {
+            return None;
+        }
+
+        // Alanın gölgesini etkileyen çevre de okunur, oradaki değişiklikler de uygulanır.
+        let span = |from: i32, to: i32| (from - draw::BORDER) >> 4..=(to + draw::BORDER - 1) >> 4;
+        let (across, down) = (span(x0, x1), span(z0, z1));
+        let mut edits: HashMap<At, Vec<Edits>> = HashMap::new();
+        for (frame, changes) in frames.iter().enumerate() {
+            for change in changes {
+                let chunk = (change.x >> 4, change.z >> 4);
+                if !across.contains(&chunk.0) || !down.contains(&chunk.1) {
+                    continue;
+                }
+                let style = change.block.as_deref().map_or(AIR, blocks::parse);
+                let column = ((change.z & 15) * 16 + (change.x & 15)) as usize;
+                let edits = edits.entry(chunk);
+                // Aynı bloğa ikinci değişiklik öncekini ezer.
+                edits.or_insert_with(|| vec![Edits::new(); frames.len()])[frame]
+                    .insert((change.y, column), style);
+            }
+        }
+
+        let chunks = down.flat_map(|z| across.clone().map(move |x| (x, z)));
+        let dir = region_dir(&self.world, self.kind);
+        // Chunk bir kez açılır; yüzeyi yalnızca değişikliği farklı olan kareler için hesaplanır.
+        let (read, _) = read_chunks(&dir, chunks.collect(), |region, at| {
+            let Some(bytes) = region.chunk(at)? else {
+                return Ok(None);
+            };
+            let read = || {
+                let Some(chunk) = surface::read(&bytes, at, self.kind)? else {
+                    return Ok(None);
+                };
+                let Some(edits) = edits.get(&at) else {
+                    return Ok(Some(vec![Arc::new(chunk.surface(&Edits::new())?)]));
+                };
+                let mut surfaces: Vec<Arc<Surface>> = Vec::with_capacity(edits.len());
+                for (i, edit) in edits.iter().enumerate() {
+                    surfaces.push(match edits[..i].iter().position(|old| old == edit) {
+                        Some(same) => surfaces[same].clone(),
+                        None => Arc::new(chunk.surface(edit)?),
+                    });
+                }
+                Ok(Some(surfaces))
+            };
+            read().map_err(|_: Broken| ReadError::Broken)
+        });
+        let surfaces: HashMap<At, Vec<Arc<Surface>>> =
+            read.into_iter().map(|(at, _, each)| (at, each)).collect();
+        let shown = |x: i32, z: i32| {
+            (x0 >> 4..=(x1 - 1) >> 4).contains(&x) && (z0 >> 4..=(z1 - 1) >> 4).contains(&z)
+        };
+        if !surfaces.keys().any(|at| shown(at.0, at.1)) {
+            return None;
+        }
+
+        let size = (x1 - x0, z1 - z0);
+        let pngs: Vec<Mutex<Option<Vec<u8>>>> = frames.iter().map(|_| Mutex::default()).collect();
+        spread(pngs.len(), |frame| {
+            let rgba = draw::area((x0, z0), size, |x, z| {
+                let each = surfaces.get(&(x, z))?;
+                // Değişmeyen chunk'ın tek yüzeyi bütün karelerindir.
+                each.get(frame).or(each.first()).map(|s| &**s)
+            });
+            let width = size.0 as usize * draw::SCALE;
+            let times = scale as usize / draw::SCALE;
+            *lock(&pngs[frame]) = encode(&enlarge(rgba, width, times), width * times);
+        });
+        let take = |png: Mutex<_>| png.into_inner().unwrap_or_else(PoisonError::into_inner);
+        pngs.into_iter().map(take).collect()
     }
 
     // ---- Disk önbelleği: 8 bayt iz + PNG ----
@@ -424,7 +547,7 @@ impl Dimension {
 
     fn store(&self, zoom: u8, at: At, print: u64, pixels: &Pixels) -> Option<Vec<u8>> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let png = encode(&pixels.rgba)?;
+        let png = encode(&pixels.rgba, TILE)?;
         if pixels.whole {
             let path = self.path(zoom, at);
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
@@ -556,9 +679,31 @@ fn shrink(from: &[u8], to: &mut [u8], (i, j): (usize, usize)) {
     }
 }
 
-fn encode(rgba: &[u8]) -> Option<Vec<u8>> {
+/// En yakın komşuyla `times` kat büyütür: pikseller keskin kalır.
+fn enlarge(rgba: Vec<u8>, width: usize, times: usize) -> Vec<u8> {
+    if times == 1 {
+        return rgba;
+    }
+    let mut out = Vec::with_capacity(rgba.len() * times * times);
+    for row in rgba.chunks_exact(width * 4) {
+        let start = out.len();
+        for pixel in row.as_chunks::<4>().0 {
+            for _ in 0..times {
+                out.extend(pixel);
+            }
+        }
+        let end = out.len();
+        for _ in 1..times {
+            out.extend_from_within(start..end);
+        }
+    }
+    out
+}
+
+fn encode(rgba: &[u8], width: usize) -> Option<Vec<u8>> {
+    let height = rgba.len() / 4 / width;
     let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, TILE as u32, TILE as u32);
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
     let (pixels, _) = rgba.as_chunks::<4>();
