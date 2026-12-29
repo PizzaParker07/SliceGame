@@ -153,6 +153,11 @@ impl Job {
 
 fn end(instance: &Instance, data: &mut Data, error: Option<String>) {
     if let Some(busy) = data.busy.take() {
+        let software = data.record.software;
+        let error = match busy.kind {
+            Kind::Plugin => error.map(|e| software::wording(software, e)),
+            _ => error,
+        };
         instance.tell(news(&instance.id, busy.kind, None, error));
     }
 }
@@ -214,7 +219,8 @@ pub fn not_busy(data: &Data) -> Result<()> {
     match data.busy.as_ref().map(|busy| busy.kind) {
         None => Ok(()),
         Some(Kind::Plugin | Kind::Quiet) => {
-            Err("Eklenti değişikliği sürüyor. Bitmesini bekleyin.".into())
+            let text = "Eklenti değişikliği sürüyor. Bitmesini bekleyin.";
+            Err(software::wording(data.record.software, text.into()))
         }
         Some(Kind::Harm) => Err("Geri alma sürüyor. Bitmesini bekleyin.".into()),
         Some(_) => Err("Yedekleme sürüyor. Bitmesini bekleyin.".into()),

@@ -157,7 +157,7 @@ fn level_kind(level: &str) -> Option<LineKind> {
 }
 
 /// `<Ad> söz`, `[Not Secure] <Ad> söz` ve takım ön ekli `<[VIP] Ad> söz`.
-/// `[Not Secure] [Server] söz` (`say`) ve `[Not Secure] * Ad ...` (`me`) da sohbettir
+/// `[Server] söz` (`say`, eski sürümlerde yalın) ve `[Not Secure] * Ad ...` (`me`) da sohbettir
 /// ama konuşan oyuncu olarak gösterilmez.
 fn chat(text: &str) -> Option<(Option<&str>, &str)> {
     match text.strip_prefix("[Not Secure] ") {
@@ -165,6 +165,7 @@ fn chat(text: &str) -> Option<(Option<&str>, &str)> {
             Some((name, said)) => (Some(name), said),
             None => (None, rest),
         }),
+        None if text.starts_with("[Server] ") => Some((None, text)),
         None => player_chat(text).map(|(name, said)| (Some(name), said)),
     }
 }
@@ -319,6 +320,15 @@ mod tests {
         assert_eq!((say.kind, say.who), (LineKind::Chat, None));
         assert_eq!(say.text, "[Server] merhaba koy");
         assert!(!read("[12:34:56 INFO]: <Ali> System chat: x").system);
+        // 1.16.5: başlığı ve ön eki farklı.
+        let old =
+            read("[12:34:56] [Server thread/INFO] [minecraft/DedicatedServer]: [Server] merhaba");
+        assert_eq!((old.kind, old.who), (LineKind::Chat, None));
+        assert_eq!(old.text, "[Server] merhaba");
+        assert_eq!(
+            read("[12:34:56 INFO]: [Server: Saved]").kind,
+            LineKind::Info
+        );
     }
 
     #[test]

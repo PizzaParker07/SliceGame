@@ -502,8 +502,22 @@ impl Service {
         let instance = self.instance(server)?;
         // Açılırken de son bilinen gösterilebilir.
         if let Ok(Some(console)) = self.rule_console(&instance) {
-            let _turn = instance.rules.turn.lock().await;
-            read(&instance, &console).await?;
+            // Kapalıyken yalnız zorluk değişmiş olabilir; kurallar hiç okunmadıysa beklenir.
+            let names = instance.rules.edit(instance.folder(), |store| store.names);
+            if names.is_none() {
+                let _turn = instance.rules.turn.lock().await;
+                read(&instance, &console).await?;
+            } else {
+                // Son bilinen hemen gider, tazesi haber olarak ardından.
+                let instance = instance.clone();
+                tokio::spawn(async move {
+                    let _turn = instance.rules.turn.lock().await;
+                    match read(&instance, &console).await {
+                        Ok(_) => instance.publish_rules(),
+                        Err(e) => eprintln!("{}: {e}", instance.id.0),
+                    }
+                });
+            }
         }
         let (settings, restart) = instance.rules.view(instance.folder());
         Ok(Reply::GameSettings { settings, restart })

@@ -555,6 +555,27 @@ impl Service {
     }
 
     pub async fn answer(&self, ask: Ask) -> Result<Reply> {
+        let addons = match &ask {
+            Ask::Plugins { server }
+            | Ask::FindPlugins { server, .. }
+            | Ask::PluginOffer { server, .. }
+            | Ask::InstallPlugin { server, .. }
+            | Ask::SwitchPlugin { server, .. }
+            | Ask::UpdatePlugin { server, .. }
+            | Ask::DeletePlugin { server, .. } => self.instance(server).ok(),
+            _ => None,
+        };
+        let result = self.carry_out(ask).await;
+        match addons {
+            Some(instance) => result.map_err(|e| {
+                let software = instance.lock().record.software;
+                software::wording(software, e)
+            }),
+            None => result,
+        }
+    }
+
+    async fn carry_out(&self, ask: Ask) -> Result<Reply> {
         match ask {
             Ask::Hello { .. } => Err("Zaten bağlısınız.".into()),
             Ask::Servers => Ok(Reply::Servers {
@@ -889,6 +910,8 @@ impl Service {
         let moved = before.is_some_and(|i| i.version != minecraft);
         {
             let mut data = instance.lock();
+            // `installed` kaybolursa onarım eski sürümü kurup yeni dünyayı bozmasın.
+            data.record.wanted = Some(minecraft.clone());
             data.record.installed = Some(Installed {
                 version: minecraft,
                 build: release.build,
@@ -1248,7 +1271,10 @@ fn settle_changes(instance: &Instance) {
     if let Err(e) = instance.plugins.settle() {
         instance.say(
             LineKind::Warn,
-            format!("Eklenti değişikliği uygulanamadı: {e}"),
+            software::wording(
+                instance.lock().record.software,
+                format!("Eklenti değişikliği uygulanamadı: {e}"),
+            ),
         );
     }
 }

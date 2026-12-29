@@ -2524,6 +2524,12 @@ async fn game_settings_are_read_and_changed() {
     })
     .await;
 
+    // Bilinen ayarlar beklemeden gelir, tazesi ardından duyurulur.
+    c.events.clear();
+    assert_eq!(c.settings(&id).await.0.fall_damage, Some(false));
+    c.event(|e| matches!(e, Event::GameSettings { .. }).then_some(()))
+        .await;
+
     c.stop(&id).await;
     assert!(
         properties().contains("view-distance=6\n") && properties().contains("gamemode=creative\n")
@@ -2767,6 +2773,8 @@ async fn versions_only_move_forward() {
     assert_eq!(seen.last(), Some(&State::Stopped));
     assert_eq!(w.service.servers()[0].version, "Forge 26.3");
     assert!(!old.exists(), "eski kütüphaneler kaldı");
+    let record = fs::read_to_string(folder.join("slice.json")).unwrap();
+    assert!(record.contains("\"wanted\": \"26.3\""), "{record}");
     let args = fs::read_to_string(folder.join("user_jvm_args.txt")).unwrap();
     assert_eq!(args, "-XX:+UseZGC", "kullanıcının Java ayarı korunur");
     c.events.clear();
@@ -2828,6 +2836,18 @@ async fn mods_go_to_their_own_folder() {
     );
     c.install(&id, "modana").await.unwrap();
     assert_eq!(names(&folder.join("mods")), ["Api.jar", "Mod.jar"]);
+    let ghost = Ask::SwitchPlugin {
+        server: id.clone(),
+        file: "yok.jar".into(),
+        on: false,
+    };
+    assert_eq!(c.ask(ghost).await, Err("Böyle bir mod yok.".into()));
+    c.done(Ask::UpdatePlugin {
+        server: id.clone(),
+        file: "Mod.jar".into(),
+    })
+    .await;
+    assert_eq!(c.plugin_work().await, Err("Mod zaten güncel.".into()));
     assert!(!folder.join("plugins").exists());
     let list = c.plugins(&id).await;
     assert!(
