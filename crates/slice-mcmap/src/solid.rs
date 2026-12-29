@@ -93,6 +93,7 @@ struct Face {
     /// Üst yüz bu kadar alçaktadır (su).
     drop: i16,
     clear: bool,
+    water: bool,
 }
 
 impl Face {
@@ -379,11 +380,11 @@ impl<'a> Grid<'a> {
     fn cube_face(&self, at: usize, dir: usize, atlas: &Atlas, tints: &mut Tints) -> Option<Face> {
         let flags = self.flag(at);
         let model = &self.models[self.cells[at] as usize];
-        let (side, drop, clear) = match &model.cube {
-            Some(sides) => (sides[dir], 0, model.clear),
+        let (side, drop, clear, water) = match &model.cube {
+            Some(sides) => (sides[dir], 0, model.clear, false),
             None if flags & OTHER != 0 && dir == UP && self.flat_fluid(at, model.fluid) => {
-                let clear = model.fluid == Fluid::Water;
-                (atlas.fluid(model.fluid), 2, clear)
+                let water = model.fluid == Fluid::Water;
+                (atlas.fluid(model.fluid), 2, water, water)
             }
             None => return None,
         };
@@ -400,9 +401,10 @@ impl<'a> Grid<'a> {
             spot,
             tint,
             ao,
-            light,
+            light: lit(model, light),
             drop,
             clear,
+            water,
         })
     }
 
@@ -460,7 +462,8 @@ impl<'a> Grid<'a> {
                 let (right, low) = (u + w as u16 * 16, v + h as u16 * 16);
                 let uv = [[u, v], [u, low], [right, low], [right, v]];
                 push(
-                    piece, face.clear, at, uv, dir as u8, face.tint, face.ao, face.light,
+                    piece, face.clear, face.water, at, uv, dir as u8, face.tint, face.ao,
+                    face.light,
                 );
             }
         }
@@ -568,9 +571,11 @@ impl<'a> Grid<'a> {
                 }
                 _ => ([3; 4], [light[0] << 4 | light[1]; 4]),
             };
+            let light = lit(model, light);
             push(
                 piece,
                 model.clear,
+                false,
                 place,
                 quad.uv,
                 quad.dir,
@@ -662,9 +667,14 @@ impl<'a> Grid<'a> {
             });
             let place = place.map(|p| std::array::from_fn(|k| p[k] + corner[k]));
             let [sky, block] = self.light(to);
-            let light = [sky << 4 | block; 4];
-            let clear = fluid == Fluid::Water;
-            push(piece, clear, place, uv, dir as u8, tint, [3; 4], light);
+            let mut light = [sky << 4 | block; 4];
+            let water = fluid == Fluid::Water;
+            if !water {
+                light = light.map(|v| v | 15);
+            }
+            push(
+                piece, water, water, place, uv, dir as u8, tint, [3; 4], light,
+            );
         }
     }
 }
@@ -695,10 +705,20 @@ fn light<'a>(sections: &'a [crate::surface::Section<'a>], low: i32, high: i32) -
     light
 }
 
+/// Işık yayan bloğun kendi yüzlerinde blok ışığı en yüksektir.
+fn lit(model: &Model, light: [u8; 4]) -> [u8; 4] {
+    if model.glows {
+        light.map(|v| v | 15)
+    } else {
+        light
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push(
     piece: &mut Piece,
     clear: bool,
+    water: bool,
     at: [[i16; 3]; 4],
     uv: [[u16; 2]; 4],
     dir: u8,
@@ -714,7 +734,7 @@ fn push(
             tint,
             face: dir | ao << 3,
             light: light[i],
-            spare: 0,
+            spare: water as u8,
         }
     });
     let list = if clear {

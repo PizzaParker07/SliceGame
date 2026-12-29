@@ -63,7 +63,9 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 - Işık chunk'tan okunur. Gök ışığı kaydı yoksa (Nether, End) açık yer 15, içerisi uzaklığa göre
   azalır; Nether'ın karanlığını çizen taraf ayarlar.
 - Nether'da tavan kaldırılır: her sütunda en az 8 blokluk ilk salonun üstü, salon yoksa y 96'dan yukarısı.
-- Zoom 0 karosu değişince içindeki 4×4 parça eskir.
+- `map.stamp(world, x, z)` parçanın kimliğidir; saklanan parça onunla geçerli sayılır. 2B karoyu
+  değiştirmeyen yer altı değişikliklerini de yakalar. Son `refresh()`'teki hâli söyler.
+- `spare` su yüzeyinde 1, başka her yerde 0'dır. Işık yayan blokların kendi yüzlerinde blok ışığı 15'tir.
 
 ### Özgün dokular
 
