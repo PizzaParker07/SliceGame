@@ -276,6 +276,33 @@ fn rule_line(text: &str) -> Option<(&str, &str, bool)> {
     Some((name, value.trim_start_matches(':').trim(), set))
 }
 
+/// `Seed: [-4172144997902289642]`
+fn seed_line(text: &str) -> Option<&str> {
+    let seed = text.strip_prefix("Seed: ")?.trim_matches(['[', ']']);
+    seed.parse::<i64>().is_ok().then_some(seed)
+}
+
+fn forced_line(text: &str) -> bool {
+    let starts = [
+        "Marked ",
+        "Unmarked ",
+        "No chunks were ",
+        "No force loaded chunks ",
+    ];
+    starts.iter().any(|start| text.starts_with(start)) || text.contains("force loaded chunk")
+}
+
+/// `execute if block` yüklü yerde sonucu söyler, yüklü olmayanda reddeder.
+fn loaded_line(text: &str) -> Option<&'static str> {
+    if text.starts_with("Test passed") || text.starts_with("Test failed") {
+        Some("yes")
+    } else if text.starts_with("That position is not loaded") {
+        Some("no")
+    } else {
+        None
+    }
+}
+
 fn difficulty_line(text: &str) -> Option<Difficulty> {
     const STARTS: [&str; 3] = [
         "The difficulty is ",
@@ -293,6 +320,12 @@ pub enum Expect {
     /// Bu gamerule'un değeri.
     Rule(&'static str),
     Difficulty,
+    /// `forceload`'un herhangi bir yanıtı; metnin kendisi döner.
+    Forced,
+    /// Bir yer yüklü mü: "yes" ya da "no".
+    Loaded,
+    /// Dünyanın tohumu.
+    Seed,
 }
 
 /// `None`: oyun böyle bir kural tanımıyor.
@@ -302,7 +335,7 @@ struct Question {
     expect: Expect,
     /// Kullanıcının değişikliği: yanıtı konsolda görünür.
     shown: bool,
-    asked: Instant,
+    until: Instant,
     reply: oneshot::Sender<Answer>,
 }
 
@@ -320,12 +353,12 @@ impl Dialog {
         expect: Expect,
         shown: bool,
         reply: oneshot::Sender<Answer>,
-        now: Instant,
+        until: Instant,
     ) {
         self.questions.push_back(Question {
             expect,
             shown,
-            asked: now,
+            until,
             reply,
         });
     }
@@ -341,12 +374,16 @@ impl Dialog {
             return false;
         };
         let unknown = text.starts_with("Incorrect argument for command")
-            || text.starts_with("Unknown or incomplete command");
+            || text.starts_with("Unknown or incomplete command")
+            || text.starts_with("Unknown dimension ");
         let answer = match question.expect {
             Expect::Rule(wanted) => rule_line(text)
                 .filter(|(name, ..)| *name == wanted)
                 .map(|(_, v, _)| v.to_owned()),
             Expect::Difficulty => difficulty_line(text).map(word),
+            Expect::Forced => forced_line(text).then(|| text.to_owned()),
+            Expect::Seed => seed_line(text).map(str::to_owned),
+            Expect::Loaded => loaded_line(text).map(str::to_owned),
         };
         if answer.is_none() && !unknown {
             return false;
@@ -362,7 +399,7 @@ impl Dialog {
     }
 
     pub fn tick(&mut self, now: Instant) {
-        let late = |q: &Question| now.duration_since(q.asked) > REPLY;
+        let late = |q: &Question| now > q.until;
         if self.questions.front().is_some_and(late) {
             // Sıra bozulmuş olabilir: sonrakiler de yanlış eşleşmesin.
             for question in self.questions.drain(..) {
@@ -384,6 +421,7 @@ async fn say(console: &Console, command: String, expect: Expect, shown: bool) ->
         command,
         expect,
         shown,
+        patience: REPLY,
         reply,
     };
     (console.try_send(input)).map_err(|_| "Sunucu komutları okumuyor.")?;
@@ -429,7 +467,7 @@ async fn names(instance: &Instance, console: &Console) -> Result<Option<Names>> 
 
 async fn read(instance: &Instance, console: &Console) -> Result<Option<Names>> {
     let names = names(instance, console).await?;
-    let mut last = GameSettings::default();
+    let mut absent = Vec::new();
     let mut fire = None;
     if let Some(names) = names {
         // Hepsi birlikte yazılır; yanıtlar aynı sırayla gelir.
@@ -441,6 +479,7 @@ async fn read(instance: &Instance, console: &Console) -> Result<Option<Names>> {
                     command: format!("gamerule {name}"),
                     expect: Expect::Rule(name),
                     shown: false,
+                    patience: REPLY,
                     reply,
                 };
                 (rule, console.try_send(input).map(|()| answer))
@@ -449,16 +488,25 @@ async fn read(instance: &Instance, console: &Console) -> Result<Option<Names>> {
         for (rule, answer) in asked {
             let answer = answer.map_err(|_| "Sunucu komutları okumuyor.")?;
             let value = answer.await.map_err(|_| "Sunucu kapandı.")??;
-            rule.put(&mut last, value.as_deref());
+            if value.is_none() {
+                absent.push(*rule);
+            }
             if *rule == Rule::Fire {
                 fire = value.and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0);
             }
         }
     }
+    if names.is_none() {
+        absent.extend(RULES);
+    }
     let level = say(console, "difficulty".into(), Expect::Difficulty, false).await?;
-    last.difficulty = level.as_deref().and_then(difficulty);
     instance.rules.edit(instance.folder(), |store| {
-        store.last = last;
+        // Değerleri `heard` satırlar geldikçe yazdı; burada yeniden yazmak, okuma sürerken
+        // yapılan bir değişikliği eskisiyle ezerdi.
+        for rule in absent {
+            rule.put(&mut store.last, None);
+        }
+        store.last.difficulty = level.as_deref().and_then(difficulty);
         store.fire = fire.or(store.fire);
     });
     Ok(names)

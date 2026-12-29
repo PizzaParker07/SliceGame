@@ -1,23 +1,34 @@
 //! Uygulamanın durumu ve bütün ekranların ortak çerçevesi: başlık, dock, pencere düğmeleri.
 
-use std::{cell::Cell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::VecDeque,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    AnyElement, Bounds, Context, Corners, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Stateful,
-    Window, WindowControlArea, bounds, canvas, div, fill, linear_color_stop, linear_gradient,
-    point, prelude::*, px, rgba, size,
+    AnimationExt, AnyElement, Bounds, Context, Corners, Div, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString,
+    SpringAnimation, Stateful, Window, WindowControlArea, bounds, canvas, div, fill,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgba, size,
 };
 use image::{RgbaImage, imageops};
-use slice_proto::{Ask, State};
+use slice_proto::{Ask, Software, State};
 
 use crate::{
     art::{Art, Picture, frosted, hash, picture},
     data::{self, Person, Plugin},
     icons::icon,
+    island::{Islands, Scene},
+    link,
     live::{Live, MEMORY, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
+    motion::{self, LIVELY},
     setup::state_word,
+    sound::Taps,
+    sound::{self, Sound},
     tiles::{self, VOID},
     ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
 };
@@ -95,10 +106,43 @@ pub struct Ground {
     pub frost: Picture,
 }
 
+/// Kurulum sahnesinin gidişatı.
+struct Stage {
+    software: Software,
+    before: Software,
+    turn: f32,
+    built: f32,
+    working: bool,
+    last: Option<Instant>,
+    notch: (usize, i32),
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            software: Software::Paper,
+            before: Software::Paper,
+            turn: 1.0,
+            built: 0.0,
+            working: false,
+            last: None,
+            notch: (0, -1),
+        }
+    }
+}
+
 pub struct Shell {
     /// Gerçek sunucuya bağlıyken dolu; örnek gezilirken boş.
     pub live: Option<Live>,
     pub picker: bool,
+    /// Her ekran değişiminde artar; giriş hareketleri baştan oynar.
+    pub visit: usize,
+    /// Haritanın kalan yakınlaşması ve ekrandaki yeri; her karede biraz erir.
+    rush: (f32, Spot, Option<Instant>),
+    pub explorer: bool,
+    seen: Page,
+    islands: Rc<Islands>,
+    stage: Stage,
     pub erasing: bool,
     notice: Option<(SharedString, u32)>,
     pub page: Page,
@@ -183,9 +227,16 @@ impl Shell {
         })
         .detach();
 
+        sound::set_quiet(link::quiet());
         let mut shell = Self {
             live: None,
             picker: false,
+            visit: 0,
+            rush: (0.0, (0.0, 0.0), None),
+            explorer: false,
+            seen: Page::Map,
+            islands: Islands::new(),
+            stage: Stage::default(),
             erasing: false,
             notice: None,
             page: Page::Map,
@@ -567,7 +618,11 @@ impl Shell {
     /// Bu boyutun haritası çıkmış mı?
     pub fn charted(&self) -> bool {
         let area = |l: &Live| l.area(self.dim).is_some();
-        self.live.as_ref().is_none_or(|l| self.real() && area(l))
+        // Yeni dünyanın ilk çevresi üretilirken boş harita yerine ada görünür.
+        let born = |l: &Live| l.newborn.is_none();
+        self.live
+            .as_ref()
+            .is_none_or(|l| self.real() && area(l) && born(l))
     }
 
     fn on_screen(&self, room: Room) -> Bounds<Pixels> {
@@ -648,7 +703,8 @@ impl Shell {
 
     /// Buzlu cam panel: arkasında haritanın bulanık kopyası, haritayla birlikte kayar.
     pub fn glass(&self, radius: f32) -> Div {
-        let frost = self.frost();
+        // Sahnenin üstünde arkada harita yok; cam yalnızca koyulaştırır.
+        let frost = if self.scenic() { None } else { self.frost() };
         div()
             .occlude()
             .rounded(px(radius))
@@ -669,6 +725,89 @@ impl Shell {
                 .absolute()
                 .inset_0(),
             )
+    }
+
+    /// Harita yerine ada mı görünüyor?
+    pub fn scenic(&self) -> bool {
+        self.live.is_some() && (!self.ready() || self.page == Page::Map && !self.charted())
+    }
+
+    /// Adanın bu karedeki hâli; örülme ve gök geçişi burada ilerler.
+    fn scene(&mut self) -> Option<Scene> {
+        if !self.scenic() {
+            self.stage.last = None;
+            return None;
+        }
+        let live = self.live.as_ref()?;
+        let server = live.server().filter(|_| self.ready());
+        let software = server.map_or(live.draft_software, |s| s.software);
+        let working = server.and_then(|s| match s.state {
+            State::Installing { done, .. } => Some(done),
+            _ => None,
+        });
+        let stage = &mut self.stage;
+        let step = stage
+            .last
+            .map_or(0.0, |at| at.elapsed().as_secs_f32().min(0.1));
+        stage.last = Some(Instant::now());
+        if stage.software != software {
+            (stage.before, stage.software) = (stage.software, software);
+            (stage.turn, stage.built) = (0.0, 0.0);
+        }
+        // Kurulum başlayınca ada sıfırdan örülür.
+        if working.is_some() && !stage.working {
+            stage.built = 0.0;
+        }
+        stage.working = working.is_some();
+        stage.turn = (stage.turn + step * 1.6).min(1.0);
+        let old = (stage.built * 26.0) as i32;
+        stage.built = match working {
+            Some(done) => {
+                stage.built + (done.max(0.03) - stage.built) * (1.0 - (-step * 2.5).exp())
+            }
+            None => (stage.built + step * 0.85).min(1.0),
+        };
+        if (stage.built * 26.0) as i32 > old {
+            sound::play_at(Sound::Tap, 0.8 + stage.built * 0.7);
+        }
+        Some(Scene {
+            software,
+            built: stage.built,
+            before: stage.before,
+            turn: stage.turn,
+            middle: (0.345, 0.45),
+        })
+    }
+
+    /// Haritayı `at` noktasına doğru yumuşakça yakınlaştırır.
+    pub fn rush(&mut self, amount: f32, at: Spot) {
+        self.rush.0 = (self.rush.0 + amount).clamp(-2.5, 2.5);
+        self.rush.1 = at;
+    }
+
+    /// Kalan yakınlaşmanın bir kısmını uygular; bitmediyse `true`.
+    fn glide(&mut self) -> bool {
+        let (left, at, last) = self.rush;
+        if left == 0.0 {
+            return false;
+        }
+        let step = last.map_or(0.016, |t| t.elapsed().as_secs_f32().min(0.05));
+        let mut part = left * (1.0 - (-step * 15.0).exp());
+        if left.abs() < 0.004 {
+            part = left;
+        }
+        self.views[self.dim].zoom(part, at, self.area);
+        let rest = left - part;
+        self.rush = (rest, at, (rest != 0.0).then(Instant::now));
+        rest != 0.0
+    }
+
+    /// Sürgü bir çentik atlayınca tıkırdar; yukarı çıktıkça incelir.
+    fn notch(&mut self, slider: usize, at: i32) {
+        if self.stage.notch != (slider, at) {
+            self.stage.notch = (slider, at);
+            sound::play_at(Sound::Tick, 0.85 + at as f32 / 60.0);
+        }
     }
 
     /// Bir sürgünün yerini kaydeden görünmez katman.
@@ -712,12 +851,14 @@ impl Shell {
                     let steps = (part * (most - least) as f32 / 512.0).round() as u32;
                     live.draft.1 = least + steps * 512;
                 }
+                self.notch(i, (part * 32.0) as i32);
             }
             Some(Grab::Game(i)) => {
                 let (i, part) = (*i, along(&self.tracks[*i], true));
                 if let Some(live) = &mut self.live {
                     live.game_drag = Some((i, part));
                 }
+                self.notch(i, (part * 30.0) as i32);
             }
             Some(Grab::Split) => self.split = (f32::from(at.x) / self.area.0).clamp(0.08, 0.92),
             Some(Grab::Time) => {
@@ -750,10 +891,12 @@ impl Shell {
                     .line_height(px(40.))
                     .font_weight(FontWeight::BOLD)
                     .when(menu, |d| {
-                        d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                            this.picker ^= true;
-                            cx.notify();
-                        }))
+                        d.cursor_pointer()
+                            .taps()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.picker ^= true;
+                                cx.notify();
+                            }))
                     })
                     .child(title)
                     .when(menu, |d| d.child(icon("caret-down", 22., white(0.8)))),
@@ -804,7 +947,7 @@ impl Shell {
                     label
                 };
                 let on = page == self.page;
-                let side = if on { 70. } else { 60. };
+                let up = SpringAnimation::new(LIVELY).to(if on { 1.0 } else { 0.0 });
                 let badge = match page {
                     Page::Chat if self.unread > 0 && !on => Some(self.unread),
                     Page::Damage if on => None,
@@ -822,12 +965,13 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(side))
-                    .rounded(px(side * 0.32))
+                    .size(px(60.))
+                    .rounded(px(20.))
                     .bg(c(color))
                     .cursor_pointer()
+                    .taps()
                     .when(on, |d| {
-                        d.mt(px(-28.)).shadow_lg().child(
+                        d.shadow_lg().child(
                             div()
                                 .absolute()
                                 .top(px(-34.))
@@ -844,7 +988,10 @@ impl Shell {
                                 ),
                         )
                     })
-                    .when(!on, |d| d.hover(|s| s.mt(px(-10.))).tooltip(tip(label)))
+                    .when(!on, |d| {
+                        d.hover(|s| s.bg(c(color).opacity(0.82)))
+                            .tooltip(tip(label))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.page = page;
                         if page == Page::Chat {
@@ -868,7 +1015,7 @@ impl Shell {
                     }))
                     .child(icon(
                         glyph,
-                        side * 0.5,
+                        31.,
                         if dark { c(0x3A2A00) } else { gpui::white() },
                     ))
                     .when_some(badge, |d, count| {
@@ -887,6 +1034,9 @@ impl Shell {
                                 .justify_center()
                                 .child(bold(13., count.to_string())),
                         )
+                    })
+                    .with_spring((label, 0usize), up, |d, up| {
+                        d.size(px(60. + 10. * up)).mt(px(-28. * up))
                     })
                     .into_any_element();
                 let gap =
@@ -924,6 +1074,7 @@ impl Shell {
                     .size(px(42.))
                     .rounded_full()
                     .cursor_pointer()
+                    .taps()
                     .hover(|s| s.bg(white(0.16)))
                     .child(icon(glyph, side, gpui::white()))
             };
@@ -963,6 +1114,7 @@ impl Shell {
                             .size(px(42.))
                             .rounded_full()
                             .cursor_pointer()
+                            .taps()
                             .hover(|s| s.bg(white(0.16)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.searching ^= true;
@@ -972,6 +1124,38 @@ impl Shell {
                                 cx.notify();
                             }))
                             .child(icon("magnifying-glass", 20., gpui::white())),
+                    )
+                    .child(
+                        div()
+                            .id("sound")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(42.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(white(0.16)))
+                            .tooltip(tip(if sound::quiet() {
+                                "Sesi aç"
+                            } else {
+                                "Sesi kapat"
+                            }))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                let quiet = !sound::quiet();
+                                sound::set_quiet(quiet);
+                                link::keep_quiet(quiet);
+                                sound::play(Sound::On);
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if sound::quiet() {
+                                    "speaker-slash"
+                                } else {
+                                    "speaker-high"
+                                },
+                                20.,
+                                gpui::white(),
+                            )),
                     )
                     .child(
                         control("min", "minus", 20., WindowControlArea::Min)
@@ -998,6 +1182,7 @@ impl Shell {
                             .p(px(7.))
                             .rounded(px(14.))
                             .cursor_pointer()
+                            .taps()
                             .hover(|s| s.bg(white(0.14)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.show(i);
@@ -1158,10 +1343,21 @@ impl Render for Shell {
         self.area = (f32::from(viewport.width), f32::from(viewport.height));
         let area = self.area;
         self.views[self.dim].fit(area);
+        if self.glide() {
+            window.request_animation_frame();
+        }
 
+        let scene = self.scene();
         if !self.ready() {
             let body = self.front_page(window, cx);
-            return self.frame(true, body, cx).child(self.corner(window, cx));
+            return self
+                .frame(true, scene, body, cx)
+                .child(self.corner(window, cx));
+        }
+        if self.seen != self.page {
+            self.seen = self.page;
+            self.visit += 1;
+            sound::play(Sound::Open);
         }
         let (title, about) = self.titles();
         let live = self.live.is_some();
@@ -1183,7 +1379,13 @@ impl Render for Shell {
         };
         let blurred =
             self.page != Page::Map && (live || self.page != Page::Damage) || !self.charted();
-        self.frame(blurred, body, cx)
+        let inner = div().absolute().inset_0().child(body);
+        let body = match self.page {
+            // Harita yerinde durur; yalnızca sayfalar yükselerek gelir.
+            Page::Map => inner.into_any_element(),
+            _ => motion::rise(inner, ("page", self.visit), 0).into_any_element(),
+        };
+        self.frame(blurred, scene, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
             .children((live && self.page == Page::Settings).then(|| self.settings_tabs(cx)))
@@ -1206,7 +1408,13 @@ pub fn sample_views() -> [View; 3] {
 
 impl Shell {
     /// Arka plan, gövde ve pencereyi taşıma şeridi.
-    fn frame(&self, blurred: bool, body: AnyElement, cx: &mut Context<Self>) -> Div {
+    fn frame(
+        &self,
+        blurred: bool,
+        scene: Option<Scene>,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .relative()
             .size_full()
@@ -1217,7 +1425,10 @@ impl Shell {
             .text_size(px(15.))
             .line_height(px(20.))
             .child(self.drag_listener(cx))
-            .child(self.backdrop(blurred))
+            .map(|d| match scene {
+                Some(scene) => d.child(self.islands.show(scene)),
+                None => d.child(self.backdrop(blurred)),
+            })
             .child(body)
             // Pencere üstten tutulup taşınır.
             .child(

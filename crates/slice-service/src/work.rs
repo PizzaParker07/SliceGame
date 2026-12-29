@@ -337,6 +337,8 @@ impl Service {
         })
         .await?;
 
+        // Üretim sürerken dünya hiç durulmaz.
+        self.quiet_world(instance).await;
         let (input, version, players) = {
             let data = instance.lock();
             let open = open_for_backup(&data)?;
@@ -639,6 +641,7 @@ impl Service {
             data.record = record;
             data.state = server.resting();
             server.read_invite_only(&mut data);
+            server.read_seed(&mut data);
             server.rules.forget();
             drop(data);
             settle(&root, &id);

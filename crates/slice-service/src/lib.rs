@@ -5,6 +5,7 @@ mod allow;
 pub mod api;
 pub mod backup;
 pub mod console;
+mod explore;
 pub mod files;
 pub mod harm;
 mod harmwork;
@@ -12,6 +13,7 @@ mod hold;
 pub mod install;
 pub mod items;
 pub mod java;
+mod level;
 mod map;
 pub mod modrinth;
 pub mod plugins;
@@ -24,7 +26,7 @@ pub mod software;
 pub mod track;
 mod work;
 
-pub use api::{TileRequest, TileSource};
+pub use api::{PieceRequest, TileRequest, TileSource};
 pub use map::Maps;
 pub use service::{Config, Service};
 

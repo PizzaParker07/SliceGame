@@ -12,6 +12,7 @@ use crate::{
     art::Picture,
     icons::icon,
     shell::Shell,
+    sound::Taps,
     tiles::VOID,
     ui::{RED, bar, bold, c, crop, pill, round, shade, soft, tip, white},
 };
@@ -316,7 +317,7 @@ impl Shell {
                             .child(bold(16., work.step.clone()))
                             .child(bold(16., format!("%{:.0}", work.done * 100.0))),
                     )
-                    .child(bar(work.done, 9., accent).relative())
+                    .child(bar(("backup-bar", 1_usize), work.done, 9., accent).relative())
                     .child(
                         self.on_backup(
                             pill("drop", "Vazgeç", white(0.16), gpui::white())
@@ -346,6 +347,7 @@ impl Shell {
                     .h(px(124.))
                     .rounded(px(25.))
                     .cursor_pointer()
+                    .taps()
                     .hover(|s| s.opacity(0.88))
                     .child(crop(
                         backups.shots.get(&id).cloned().flatten(),
@@ -397,6 +399,7 @@ impl Shell {
             .h(px(124.))
             .gap(px(8.))
             .cursor_pointer()
+            .taps()
             .when(!can, |d| d.opacity(0.5))
             .child(div().relative().child(icon("plus", 30., gpui::white())))
             .child(bold(16., "Şimdi yedekle").relative());
@@ -421,6 +424,7 @@ impl Shell {
                     .py(px(9.))
                     .rounded(px(14.))
                     .cursor_pointer()
+                    .taps()
                     .when(on, |d| d.bg(gpui::white()).text_color(crate::ui::ink()))
                     .child(bold(15., label));
                 self.on_backup(
@@ -447,6 +451,7 @@ impl Shell {
                     .rounded(px(13.))
                     .bg(white(0.14))
                     .cursor_pointer()
+                    .taps()
                     .hover(|s| s.bg(white(0.24)))
                     .tooltip(tip(label))
                     .child(icon(id, 17., gpui::white()));

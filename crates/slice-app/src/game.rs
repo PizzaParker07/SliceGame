@@ -8,7 +8,10 @@ use slice_proto::{Ask, Difficulty, GameSettings, GameVersion, Software, State};
 
 use crate::{
     icons::icon,
+    motion::{raised, rise, shown as fade, thumb},
     shell::{Grab, Shell},
+    sound::Taps,
+    sound::{self, Sound},
     ui::{AMBER, LIME, bold, c, ink, pill, soft, white},
 };
 
@@ -232,11 +235,15 @@ impl Shell {
         let part = |label: &'static str, value: bool, cx: &mut Context<Self>| {
             div()
                 .id(label)
-                .px(px(26.))
+                .relative()
+                .w(px(106.))
+                .flex()
+                .justify_center()
                 .py(px(9.))
                 .rounded(px(17.))
                 .cursor_pointer()
-                .when(game == value, |d| d.bg(gpui::white()).text_color(ink()))
+                .taps()
+                .when(game == value, |d| d.text_color(ink()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(live) = &mut this.live {
                         live.game_tab = value;
@@ -253,12 +260,14 @@ impl Shell {
             .flex()
             .justify_center()
             .child(
-                self.glass(22.)
-                    .relative()
-                    .flex()
-                    .p(px(5.))
-                    .child(div().relative().child(part("Oyun", true, cx)))
-                    .child(div().relative().child(part("Sunucu", false, cx))),
+                self.glass(22.).relative().p(px(5.)).child(
+                    div()
+                        .relative()
+                        .flex()
+                        .child(thumb("tabs", usize::from(!game), 2, gpui::white(), 17.))
+                        .child(part("Oyun", true, cx))
+                        .child(part("Sunucu", false, cx)),
+                ),
             )
     }
 
@@ -305,7 +314,7 @@ impl Shell {
                     .bg(white(0.12))
                     .when(part.is_none(), |d| d.opacity(0.4))
                     .when(part.is_some(), |d| {
-                        d.cursor_pointer().on_mouse_down(
+                        d.cursor_pointer().taps().on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                                 this.grab = Some(Grab::Game(i));
@@ -314,16 +323,17 @@ impl Shell {
                         )
                     })
                     .child(self.track(i))
-                    .child(
+                    .child(raised(
                         div()
                             .absolute()
                             .left_0()
                             .right_0()
                             .bottom_0()
-                            .h(gpui::relative(shown))
                             .rounded(px(30.))
                             .bg(c(color)),
-                    )
+                        "level",
+                        shown,
+                    ))
                     .child(
                         div()
                             .absolute()
@@ -349,8 +359,7 @@ impl Shell {
                     )
             });
         let bars: Vec<_> = bars.collect();
-        let levels = LEVELS.map(|(level, label, _, color)| {
-            let on = game.difficulty == Some(level);
+        let levels = LEVELS.map(|(level, label, _, _)| {
             div()
                 .id(label)
                 .flex_1()
@@ -359,7 +368,8 @@ impl Shell {
                 .py(px(14.))
                 .rounded(px(16.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(c(color)))
+                .taps()
+                .relative()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_game(GameSettings {
                         difficulty: Some(level),
@@ -414,7 +424,19 @@ impl Shell {
                             .rounded(px(21.))
                             .bg(white(0.11))
                             .when(game.difficulty.is_none(), |d| d.opacity(0.4))
-                            .children(levels),
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .children(
+                                        LEVELS
+                                            .iter()
+                                            .position(|l| game.difficulty == Some(l.0))
+                                            .map(|i| thumb("level", i, 4, c(LEVELS[i].3), 16.)),
+                                    )
+                                    .children(levels),
+                            ),
                     ),
             );
         let tile = |i: usize, cx: &mut Context<Self>| {
@@ -426,7 +448,8 @@ impl Shell {
                 Some(false) => no,
                 None => missing,
             };
-            self.glass(24.)
+            let card = self
+                .glass(24.)
                 .id(("game-tile", i))
                 .relative()
                 .flex_1()
@@ -439,17 +462,21 @@ impl Shell {
                 .when(value.is_none(), |d| d.opacity(0.5))
                 .when(value.is_some(), |d| {
                     d.cursor_pointer()
+                        .taps()
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            sound::play(if on { Sound::Off } else { Sound::On });
                             let mut change = GameSettings::default();
                             set(&mut change, !on);
                             this.set_game(change);
                             cx.notify();
                         }))
                 })
-                .when(on, |d| {
-                    d.text_color(ink())
-                        .child(div().absolute().inset_0().rounded(px(24.)).bg(white(0.93)))
-                })
+                .when(on, |d| d.text_color(ink()))
+                .child(fade(
+                    div().absolute().inset_0().rounded(px(24.)).bg(white(0.93)),
+                    "lit",
+                    on,
+                ))
                 .child(
                     div()
                         .relative()
@@ -469,8 +496,8 @@ impl Shell {
                             .font_weight(FontWeight::MEDIUM)
                             .child(text),
                     ),
-                )
-                .into_any_element()
+                );
+            rise(card, ("tile", self.visit * 16 + i), i).into_any_element()
         };
         let rows: Vec<Div> = (0..3)
             .map(|row| {
@@ -546,33 +573,30 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Kurulumda sunucu türü.
+    /// Kurulumda sunucu türü: yan yana beş kare, arkalarında kayan zemin.
     pub fn software_picker(&self, now: Software, cx: &mut Context<Self>) -> Div {
-        let rows = SOFTWARE.map(|(software, name, about, color)| {
+        let index = SOFTWARE.iter().position(|s| s.0 == now).unwrap_or(0);
+        let cells = SOFTWARE.map(|(software, name, _, color)| {
             let on = software == now;
             div()
                 .id(name)
+                .relative()
+                .flex_1()
                 .flex()
+                .flex_col()
                 .items_center()
-                .gap(px(14.))
-                .p(px(12.))
+                .gap(px(8.))
+                .py(px(12.))
                 .rounded(px(19.))
                 .cursor_pointer()
-                .border_2()
-                .border_color(if on {
-                    gpui::white()
-                } else {
-                    gpui::transparent_black()
-                })
-                .bg(white(if on { 0.16 } else { 0.08 }))
-                .hover(|s| s.bg(white(0.2)))
+                .taps()
+                .when(on, |d| d.text_color(ink()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick_software(software);
                     cx.notify();
                 }))
                 .child(
                     div()
-                        .flex_none()
                         .size(px(38.))
                         .rounded(px(12.))
                         .bg(c(color))
@@ -589,20 +613,20 @@ impl Shell {
                             gpui::white(),
                         )),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(bold(17., name))
-                        .child(soft(13.5, about).truncate()),
-                )
+                .child(bold(14., name))
         });
         div()
             .relative()
-            .flex()
-            .flex_col()
-            .gap(px(7.))
-            .children(rows)
+            .p(px(5.))
+            .rounded(px(24.))
+            .bg(white(0.12))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .child(thumb("software", index, SOFTWARE.len(), gpui::white(), 19.))
+                    .children(cells),
+            )
     }
 
     /// Sürüm düğmeleri. `picked` boşsa önerilen seçilidir.
@@ -648,6 +672,7 @@ impl Shell {
                 .px(px(14.))
                 .rounded(px(13.))
                 .cursor_pointer()
+                .taps()
                 .bg(if on { gpui::white() } else { white(0.13) })
                 .when(on, |d| d.text_color(ink()))
                 .hover(|s| s.opacity(0.85))
@@ -672,7 +697,7 @@ impl Shell {
             .child(
                 div()
                     .id("versions")
-                    .max_h(px(130.))
+                    .max_h(px(84.))
                     .overflow_y_scroll()
                     .flex()
                     .flex_wrap()

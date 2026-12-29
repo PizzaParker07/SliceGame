@@ -158,8 +158,9 @@ impl Tracker {
     }
 
     /// Az önce yazıldıysa ya da kayıt kapalıysa bekletmez.
-    pub fn want_save(&mut self, reply: oneshot::Sender<()>, now: Instant) {
-        let recent = self.saved.is_some_and(|at| now.duration_since(at) < SAVED);
+    /// `fresh`: az önceki kayıt yetmez.
+    pub fn want_save(&mut self, reply: oneshot::Sender<()>, fresh: bool, now: Instant) {
+        let recent = !fresh && self.saved.is_some_and(|at| now.duration_since(at) < SAVED);
         if recent || self.saving_off {
             let _ = reply.send(());
         } else {

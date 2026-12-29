@@ -14,6 +14,7 @@ use crate::{
     game::modded,
     icons::icon,
     shell::{Field, Shell},
+    sound::Taps,
     ui::{AMBER, RED, bar, bold, c, pill, round, soft, switch, white},
 };
 
@@ -226,7 +227,7 @@ impl Shell {
                             .child(bold(16., work.step.clone()))
                             .child(bold(16., format!("%{:.0}", work.done * 100.0))),
                     )
-                    .child(bar(work.done, 9., self.accent()).relative()),
+                    .child(bar(("plugin-bar", 1_usize), work.done, 9., self.accent()).relative()),
             ),
             None if waits && running => {
                 let restart = pill("reload", "Yeniden başlat", self.accent(), c(0x10200A))
@@ -299,6 +300,7 @@ impl Shell {
                 .gap(px(9.))
                 .w(px(172.))
                 .cursor_pointer()
+                .taps()
         };
         let tiles = plugins
             .list
@@ -560,6 +562,7 @@ impl Shell {
                 .p(px(14.))
                 .rounded(px(22.))
                 .cursor_pointer()
+                .taps()
                 .bg(gpui::black().opacity(if on { 0.62 } else { 0.4 }))
                 .border_2()
                 .border_color(if on {
