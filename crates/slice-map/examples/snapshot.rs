@@ -1,0 +1,47 @@
+//! Haritayı pencere açmadan PNG'ye çizer: `cargo run -p slice-map --example snapshot -- cikti.png`
+use slice_map::{Camera, MapRenderer, View, world::World};
+
+fn main() {
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "harita.png".into());
+    let number = |name: &str, or: f32| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let world = World::demo(
+        &["Baran", "Ece", "Kaya", "Mira", "Tuna", "Deniz"],
+        number("EXTRA", 0.0) as usize,
+    );
+    let mut map = MapRenderer::standalone(&world).expect("ekran kartı");
+    let mut camera = Camera {
+        distance: number("DIST", 330.0),
+        ..Default::default()
+    };
+    camera.pitch = number("PITCH", camera.pitch);
+    if let Ok(focus) = std::env::var("BASE") {
+        camera.target = world.bases[focus.parse::<usize>().expect("üs numarası")].pos;
+    }
+    if let Ok(focus) = std::env::var("MONUMENT") {
+        camera.target = world.monuments[focus.parse::<usize>().expect("anıt numarası")].pos;
+    }
+    let view = View {
+        camera,
+        daylight: number("DAY", 1.0),
+        time: 3.0,
+        show_bases: true,
+        show_players: true,
+        selected: None,
+        background: 0x111213,
+    };
+    let size = (1200, 760);
+    let start = std::time::Instant::now();
+    let mut pixels = map.render_to_bytes(&world, &view, size).expect("çizim");
+    println!("{} parça, {:?}", map.static_count, start.elapsed());
+    for p in pixels.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    image::save_buffer(path, &pixels, size.0, size.1, image::ColorType::Rgba8).expect("kayıt");
+}

@@ -1,0 +1,49 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod data;
+mod icons;
+mod map_thread;
+mod map_view;
+mod pages;
+mod shell;
+mod theme;
+mod widgets;
+
+use std::borrow::Cow;
+
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+
+fn main() {
+    gpui_platform::application()
+        .with_assets(icons::Icons)
+        .run(|cx: &mut App| {
+            let fonts: [&'static [u8]; 5] = [
+                include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+                include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+                include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+                include_bytes!("../assets/fonts/Geist-Bold.ttf"),
+                include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
+            ];
+            cx.text_system()
+                .add_fonts(fonts.map(Cow::Borrowed).to_vec())
+                .expect("gömülü yazı tipleri geçerli");
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            let window = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(1080.), px(680.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("SliceGame".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| shell::Shell::new(window, cx)),
+            );
+            cx.spawn(async move |cx| {
+                window.await.expect("pencere açılamadı");
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
+        });
+}
