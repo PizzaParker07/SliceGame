@@ -3,8 +3,12 @@
 //! Her şey dünya konumuna bağlıdır; komşu karolar aynı kuralla çizildiği için dikiş olmaz.
 //! Bunun için karonun çevresinden `BORDER` blokluk komşu da okunur.
 
-use crate::biomes;
-use crate::blocks::{Layer, Style, Texture, Tint};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::atlas::{Atlas, Top};
+use crate::blocks::{LAVA, Layer, Style, Texture, Tint};
+use crate::model::Fluid;
 use crate::surface::{Column, Surface};
 
 pub const TILE: usize = 512;
@@ -66,11 +70,27 @@ fn float(rgb: [u8; 3]) -> Rgb {
 }
 
 struct Grid<'a> {
+    /// Biyom başına çim, yaprak ve su rengi.
+    palette: Vec<[Rgb; 3]>,
+    original: Option<Original<'a>>,
+    /// Blok başına piksel: 4 ya da özgün dokuyla 16.
+    pixels: usize,
     cells: Vec<Option<&'a Column>>,
     /// Çizilen alanın sol üst bloğunun dünya konumu.
     origin: (i32, i32),
     /// Çizilen alan, blok. Izgara her yanda `BORDER` kadar taşar.
     size: (i32, i32),
+}
+
+/// Özgün dokuyla çizerken blokların yukarıdan görünüşleri.
+struct Original<'a> {
+    atlas: &'a Atlas,
+    tops: Vec<Option<Arc<Top>>>,
+    /// Çizilen her blok için zeminin ve üstündekinin `tops` içindeki yeri; 0 yok.
+    places: Vec<[u16; 2]>,
+    width: i32,
+    water: Option<Arc<Top>>,
+    lava: Option<Arc<Top>>,
 }
 
 impl Grid<'_> {
@@ -86,10 +106,7 @@ impl Grid<'_> {
     /// Biyom renklerinin 5×5 ortalaması: sınırlar yumuşar.
     fn biome(&self, x: i32, z: i32) -> [Rgb; 3] {
         let middle = self.at(x, z).map_or(u8::MAX, |c| c.biome);
-        let colours = |index: u8| {
-            let biome = biomes::get(index);
-            [biome.grass, biome.foliage, biome.water].map(float)
-        };
+        let colours = |index: u8| self.palette[(index as usize).min(self.palette.len() - 1)];
         let around = || (-2..=2).flat_map(|j| (-2..=2).map(move |i| (i, j)));
         let near = |(i, j)| self.at(x + i, z + j).map_or(middle, |c| c.biome);
         if around().all(|at| near(at) == middle) {
@@ -107,14 +124,28 @@ impl Grid<'_> {
 }
 
 /// `origin`'den başlayan `size` blokluk alan. `surfaces(chunk_x, chunk_z)`: alanın ve `BORDER`
-/// blokluk çevresinin yüzeyleri.
+/// blokluk çevresinin yüzeyleri. `pixels`: blok başına piksel, 4 ya da 16; atlas özgün değilse 4.
 pub fn area<'a>(
     origin: (i32, i32),
     size: (i32, i32),
+    atlas: &'a Atlas,
+    pixels: usize,
     surfaces: impl Fn(i32, i32) -> Option<&'a Surface>,
 ) -> Vec<u8> {
     let row = size.0 + 2 * BORDER;
+    let original = atlas.is_original().then(|| Original {
+        atlas,
+        tops: vec![None],
+        places: vec![[0; 2]; (size.0 * size.1) as usize],
+        width: size.0,
+        water: atlas.fluid_top(Fluid::Water),
+        lava: atlas.fluid_top(Fluid::Lava),
+    });
+    let mut known: HashMap<&str, u16> = HashMap::new();
     let mut grid = Grid {
+        palette: atlas.palette().iter().map(|all| all.map(float)).collect(),
+        original,
+        pixels,
         cells: vec![None; (row * (size.1 + 2 * BORDER)) as usize],
         origin,
         size,
@@ -125,17 +156,33 @@ pub fn area<'a>(
             let Some(surface) = surfaces(cx, cz) else {
                 continue;
             };
+            let looks: Vec<u16> = match &mut grid.original {
+                Some(original) => {
+                    let looks = surface.looks.iter();
+                    looks.map(|look| original.find(&mut known, look)).collect()
+                }
+                None => Vec::new(),
+            };
             for (i, column) in surface.columns.iter().enumerate() {
                 let x = cx * 16 + i as i32 % 16 - left;
                 let z = cz * 16 + i as i32 / 16 - top;
                 if (0..row).contains(&x) && (0..size.1 + 2 * BORDER).contains(&z) {
                     grid.cells[(z * row + x) as usize] = (!column.is_void()).then_some(column);
                 }
+                let (x, z) = (x - BORDER, z - BORDER);
+                if let Some(original) = &mut grid.original
+                    && (0..size.0).contains(&x)
+                    && (0..size.1).contains(&z)
+                {
+                    let look = |at: u32| looks.get(at as usize).copied().unwrap_or(0);
+                    original.places[(z * size.0 + x) as usize] =
+                        [look(column.ground_look), look(column.over_look)];
+                }
             }
         }
     }
 
-    let mut image = vec![0; size.0 as usize * size.1 as usize * SCALE * SCALE * 4];
+    let mut image = vec![0; size.0 as usize * size.1 as usize * pixels * pixels * 4];
     for z in 0..size.1 {
         for x in 0..size.0 {
             if let Some(column) = grid.at(x, z) {
@@ -196,10 +243,23 @@ fn block(grid: &Grid, x: i32, z: i32, column: &Column, image: &mut [u8]) {
         cliffs(grid, x, z, height)
     };
 
-    let stride = grid.size.0 as usize * SCALE;
-    let start = (z as usize * stride + x as usize) * SCALE * 4;
-    for v in 0..SCALE as i32 {
-        for u in 0..SCALE as i32 {
+    let pixels = grid.pixels;
+    let stride = grid.size.0 as usize * pixels;
+    let start = (z as usize * stride + x as usize) * pixels * 4;
+    let tops = grid.original.as_ref().map(|o| o.of(x, z, column, pixels));
+    let coarse = (pixels / SCALE) as i32;
+    for pv in 0..pixels as i32 {
+        for pu in 0..pixels as i32 {
+            // Kendi desenlerimiz blok başına 4 pikseldir.
+            let (u, v) = (pu / coarse, pv / coarse);
+            let texel = |top: Option<&Top>, colours: &[Rgb; 3]| {
+                let top = top?;
+                let texel = top.at(pu as usize, pv as usize, pixels);
+                let tint = colours[top.tint];
+                let rgb: Rgb =
+                    std::array::from_fn(|c| texel.plain[c] + texel.tinted[c] * tint[c] / 255.0);
+                Some((rgb, texel.alpha))
+            };
             let pixel = Pixel {
                 u,
                 v,
@@ -207,19 +267,33 @@ fn block(grid: &Grid, x: i32, z: i32, column: &Column, image: &mut [u8]) {
                 wz,
                 n: hash(wx.wrapping_mul(4) + u, wz.wrapping_mul(4) + v, 3),
             };
-            let mut c = scale(textured(&column.ground, ground, &pixel), light);
+            let own = || textured(&column.ground, ground, &pixel);
+            let mut c = match texel(tops.and_then(|t| t[0]), &biome) {
+                // Bütünüyle boş görünüş (yalnızca yan yüzleri olan model) zemin olamaz.
+                Some((rgb, alpha)) if alpha > 0.0 => mix(scale(own(), 0.55), rgb, alpha),
+                _ => own(),
+            };
+            c = scale(c, light);
             if water {
-                c = under_water(column, c, biome[2], &pixel);
+                c = match texel(tops.and_then(|t| t[2]), &biome) {
+                    Some((rgb, _)) => below_original(column, c, rgb),
+                    None => under_water(column, c, biome[2], &pixel),
+                };
             }
-            if column.over.layer == Layer::Over
-                && let Some(top) = covered(&column.over, over, c, light, &pixel)
-            {
-                c = top;
+            if column.over.layer == Layer::Over {
+                match texel(tops.and_then(|t| t[1]), &biome) {
+                    Some((rgb, alpha)) => c = mix(c, scale(rgb, light), alpha),
+                    None => {
+                        if let Some(top) = covered(&column.over, over, c, light, &pixel) {
+                            c = top;
+                        }
+                    }
+                }
             }
-            if highlight && v == 0 {
+            if highlight && pv < (coarse + 1) / 2 {
                 c = mix(c, [255.0; 3], 0.10);
             }
-            let shade = cliffs.shade(u, v);
+            let shade = cliffs.shade(pu, pv, pixels as i32);
             if shade > 0.0 {
                 let shade = if lava || water { shade * 0.55 } else { shade };
                 // Gölge hafif mavidir.
@@ -229,7 +303,7 @@ fn block(grid: &Grid, x: i32, z: i32, column: &Column, image: &mut [u8]) {
                     c[2] * (1.0 - shade * 0.84),
                 ];
             }
-            let at = start + (v as usize * stride + u as usize) * 4;
+            let at = start + (pv as usize * stride + pu as usize) * 4;
             for i in 0..3 {
                 image[at + i] = c[i] as u8;
             }
@@ -242,7 +316,7 @@ fn block(grid: &Grid, x: i32, z: i32, column: &Column, image: &mut [u8]) {
 #[derive(Default)]
 struct Cliffs {
     steps: [[i32; SHADOW as usize + 1]; 3],
-    any: bool,
+    highest: i32,
 }
 
 fn cliffs(grid: &Grid, x: i32, z: i32, height: i32) -> Cliffs {
@@ -257,27 +331,27 @@ fn cliffs(grid: &Grid, x: i32, z: i32, height: i32) -> Cliffs {
             };
             let rise = grid.height(x - i, z - j).unwrap_or(height) - height;
             cliffs.steps[side as usize][far as usize] = rise;
-            cliffs.any |= rise > 0;
+            cliffs.highest = cliffs.highest.max(rise);
         }
     }
     cliffs
 }
 
 impl Cliffs {
-    fn shade(&self, u: i32, v: i32) -> f32 {
-        if !self.any {
-            return 0.0;
-        }
-        for step in 1..=(SHADOW - 1) * SCALE as i32 {
+    /// `u`, `v`: blok içi piksel, 0..`pixels`.
+    fn shade(&self, u: i32, v: i32, pixels: i32) -> f32 {
+        let fall = FALL * SCALE as f32 / pixels as f32;
+        let last = ((self.highest as f32 / fall) as i32).min((SHADOW - 1) * pixels);
+        for step in 1..=last {
             // Pikselin (u, v) `step` kadar kuzeybatısı kaç blok ötede?
-            let i = (step - u + 3).div_euclid(4);
-            let j = (step - v + 3).div_euclid(4);
+            let i = (step - u + pixels - 1).div_euclid(pixels);
+            let j = (step - v + pixels - 1).div_euclid(pixels);
             let rise = match i - j {
                 0 => self.steps[0][i as usize],
                 1 => self.steps[1][j as usize],
                 _ => self.steps[2][i as usize],
             };
-            if rise as f32 > step as f32 * FALL {
+            if rise as f32 > step as f32 * fall {
                 return if rise == 1 { 0.2 } else { 0.36 };
             }
         }
@@ -376,6 +450,45 @@ fn under_water(column: &Column, floor: Rgb, water: Rgb, p: &Pixel) -> Rgb {
     c
 }
 
+/// Özgün su dokusuyla: derinleştikçe koyulaşır, sığda dip seçilir.
+fn below_original(column: &Column, floor: Rgb, water: Rgb) -> Rgb {
+    let depth = column.depth as f32;
+    let dark = 1.3 - 0.5 * (1.0 - (-(depth - 1.0) / 9.0).exp());
+    let clear = 0.34 * (-(depth - 1.0) / 2.2).exp();
+    mix(scale(water, dark), floor, clear).map(|v| v.min(255.0))
+}
+
+impl Original<'_> {
+    fn find<'b>(&mut self, known: &mut HashMap<&'b str, u16>, look: &'b str) -> u16 {
+        *known
+            .entry(look)
+            .or_insert_with(|| match self.atlas.top(look) {
+                Some(top) if self.tops.len() < u16::MAX as usize => {
+                    self.tops.push(Some(top));
+                    (self.tops.len() - 1) as u16
+                }
+                _ => 0,
+            })
+    }
+
+    /// Zemin, üstündeki ve su; özgün görünüşü olmayan `None`.
+    fn of(&self, x: i32, z: i32, column: &Column, pixels: usize) -> [Option<&Top>; 3] {
+        let width = self.width;
+        let [ground, over] = self.places[(z * width + x) as usize];
+        let top = |at: u16| self.tops[at as usize].as_deref();
+        let lava = column.ground.texture == Texture::Lava && column.ground.rgb == LAVA;
+        let ground = if lava {
+            self.lava.as_deref()
+        } else {
+            top(ground)
+        };
+        // Çiçek uzaktan kaybolmasın: 4 pikselde bizim noktamız daha okunaklı.
+        let dot = pixels == SCALE && column.over.texture == Texture::Flower;
+        let over = if dot { None } else { top(over) };
+        [ground, over, self.water.as_deref()]
+    }
+}
+
 /// Zeminin üstündeki ince şeyin bu pikseli; boşsa `None`.
 fn covered(style: &Style, c: Rgb, below: Rgb, light: f32, p: &Pixel) -> Option<Rgb> {
     let square = |size: i32, salt: u32| {
@@ -411,8 +524,9 @@ fn covered(style: &Style, c: Rgb, below: Rgb, light: f32, p: &Pixel) -> Option<R
 
 /// Fener ve meşalelerin çevresine sıcak ışık.
 fn glow(grid: &Grid, image: &mut [u8]) {
-    let reach = (GLOW * SCALE as i32) as f32;
-    let (width, height) = (grid.size.0 * SCALE as i32, grid.size.1 * SCALE as i32);
+    let scale = grid.pixels as i32;
+    let reach = (GLOW * scale) as f32;
+    let (width, height) = (grid.size.0 * scale, grid.size.1 * scale);
     let mut light: Vec<f32> = Vec::new();
     for z in -GLOW..grid.size.1 + GLOW {
         for x in -GLOW..grid.size.0 + GLOW {
@@ -423,7 +537,7 @@ fn glow(grid: &Grid, image: &mut [u8]) {
                 continue;
             }
             light.resize((width * height) as usize, 0.0);
-            let (cx, cz) = (x * SCALE as i32 + 2, z * SCALE as i32 + 2);
+            let (cx, cz) = (x * scale + scale / 2, z * scale + scale / 2);
             let span = |c: i32, edge: i32| {
                 (c - reach as i32).clamp(0, edge)..(c + reach as i32).clamp(0, edge)
             };

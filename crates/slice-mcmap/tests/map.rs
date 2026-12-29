@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, World};
+use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, Place, World};
 use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
 
@@ -431,6 +431,7 @@ fn damage(format: Format) {
         let map = folder.open();
         map.tile(World::Overworld, 0, 0, 0);
         map.solid(World::Overworld, 0, 0);
+        map.places(World::Overworld);
     }
 }
 
@@ -649,30 +650,40 @@ fn many_threads_at_once() {
     let mut w = flat(-8..8, -8..8);
     w.write(&region, Format::New);
     let map = folder.open();
-    let pngs = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..8)
-            .map(|i| {
-                let map = &map;
-                scope.spawn(move || {
-                    if i % 4 == 3 {
-                        map.refresh();
-                    }
-                    map.tile(World::Overworld, (i % 3) as u8, -1, -1).unwrap()
+    let ask = |busy: &mut dyn FnMut()| {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|i| {
+                    let map = &map;
+                    scope.spawn(move || {
+                        if i % 4 == 3 {
+                            map.refresh();
+                        }
+                        map.tile(World::Overworld, (i % 3) as u8, -1, -1).unwrap()
+                    })
                 })
-            })
-            .collect();
-        for round in 0..3 {
+                .collect();
+            busy();
+            let pngs = threads.into_iter().map(|t| t.join().unwrap());
+            pngs.collect::<HashSet<_>>()
+        })
+    };
+    // Dünya yazılırken: eski ya da yeni hâl gelebilir ama her sonuç bütün bir resimdir.
+    let mut round = 0;
+    let pngs = ask(&mut || {
+        while round < 3 {
             w.set(-5, 63, round, "red_wool");
             w.save(-1, 0);
             w.write(&region, Format::New);
             map.refresh();
+            round += 1;
         }
-        threads
-            .into_iter()
-            .map(|t| t.join().unwrap())
-            .collect::<HashSet<_>>()
     });
-    assert_eq!(pngs.len(), 3, "her zoom için tek sonuç");
+    pngs.iter().for_each(|png| drop(Image::open(png)));
+    // Dünya durunca herkes aynı resmi alır.
+    map.refresh();
+    let _ = std::fs::remove_dir_all(folder.cache());
+    assert_eq!(ask(&mut || {}).len(), 3, "her zoom için tek sonuç");
     map.refresh();
     assert!(is_red(tile(&map, 0, -1, 0).block(123, 2)));
 }
@@ -1365,4 +1376,117 @@ fn grass_takes_the_colour_of_its_biome() {
         [pixels[at], pixels[at + 1], pixels[at + 2]]
     };
     assert_eq!((texel(2), texel(12)), ([0, 156, 200], [100, 70, 50]));
+}
+
+#[test]
+fn tiles_use_original_textures_when_present() {
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    look.cube_models();
+    // Sol yarısı kırmızı, sağ yarısı mavi: yön ve ayrıntı belli olsun.
+    look.texture("block/stone", (16, 16), |u, _| {
+        if u < 8 {
+            [200, 0, 0, 255]
+        } else {
+            [0, 0, 200, 255]
+        }
+    });
+    look.block("stone");
+    let mut w = Synth::new();
+    for (x, z) in (-16..48).flat_map(|x| (-16..48).map(move |z| (x, z))) {
+        w.column(x, z, 60, 64, "stone");
+    }
+    w.set(40, 63, 40, "sand");
+    w.write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let plain = map.tile(World::Overworld, 0, 0, 0).unwrap();
+    let far = map.tile(World::Overworld, 1, 0, 0).unwrap();
+    assert!(
+        map.close(World::Overworld, 0, 0).is_none(),
+        "dokusuz yakın karo yok"
+    );
+
+    let own = map.atlas();
+    map.set_atlas(look.atlas());
+    let zoom0 = tile(&map, 0, 0, 0);
+    let (left, right) = (zoom0.at(41, 41), zoom0.at(43, 41));
+    assert!(left[0] > 150 && left[2] == 0, "{left:?}");
+    assert!(right[2] > 150 && right[0] == 0, "{right:?}");
+    // Dokusu olmayan blok kendi rengimizde.
+    let sand = Image::open(&plain).block(40, 40);
+    assert_eq!(zoom0.block(40, 40), sand);
+    assert!(map.tile(World::Overworld, 1, 0, 0).unwrap() != far);
+
+    let close = Image::open(&map.close(World::Overworld, 0, 0).unwrap());
+    let (left, right) = (close.at(16 * 5 + 7, 90), close.at(16 * 5 + 8, 90));
+    assert!(left[0] > 150 && left[2] == 0 && right[2] > 150 && right[0] == 0);
+    // Yarısı üretilmiş karonun gerisi saydam, ötesi yok.
+    let edge = Image::open(&map.close(World::Overworld, 1, 0).unwrap());
+    assert_eq!((edge.at(255, 0)[3], edge.at(256, 0)[3]), (255, 0));
+    assert!(map.close(World::Overworld, 2, 0).is_none());
+    assert!(map.close(World::Overworld, -1, -1).is_some());
+    assert!(map.close(World::Overworld, i32::MIN, 0).is_none());
+
+    // Sahne de aynı dokuyu, 16 pikselde bütün ayrıntısıyla kullanır.
+    let changes = [change(1, 64, 0, Some("stone"))];
+    let png = map
+        .scene(World::Overworld, [0, 0, 4, 1], 16, &changes)
+        .unwrap();
+    let (width, _, pixels) = sized(&png);
+    let at = |x: usize| &pixels[(8 * width as usize + x) * 4..][..3];
+    assert!(at(16 + 7)[0] > 150 && at(16 + 8)[2] > 150);
+
+    // Dokular geri alınınca eski görüntü aynen gelir.
+    map.set_atlas(own);
+    assert!(map.tile(World::Overworld, 0, 0, 0).unwrap() == plain);
+    assert!(map.tile(World::Overworld, 1, 0, 0).unwrap() == far);
+}
+
+#[test]
+fn structures_are_found_once() {
+    let place = |kind: &str, x, z| Place {
+        kind: kind.into(),
+        x,
+        z,
+    };
+    for format in [Format::New, Format::Old, Format::Level] {
+        let folder = Folder::new();
+        let region = folder.region("overworld");
+        let mut w = flat(-2..3, -1..2);
+        w.starts = vec![
+            ((0, 0), "minecraft:village_plains", [4, 2, 14, 12]),
+            // Yarım chunk'ta ve eski, ad alanı yazılmamış ad.
+            ((-2, -1), "Stronghold", [-30, -14, -26, -10]),
+            ((1, 1), "aether:gold_dungeon", [20, 20, 30, 30]),
+            // Aynı yapı komşu chunk'ta da kayıtlı.
+            ((2, 1), "aether:gold_dungeon", [20, 20, 30, 30]),
+            // Uydurma kutu: chunk'ın ortası sayılır.
+            (
+                (2, 0),
+                "minecraft:igloo",
+                [i32::MAX - 100, 0, i32::MAX - 100, 0],
+            ),
+        ];
+        w.proto = vec![(-2, -1)];
+        w.write(&region, format);
+        let map = folder.open();
+        let expected = [
+            place("aether:gold_dungeon", 25, 25),
+            place("minecraft:igloo", 40, 8),
+            place("minecraft:stronghold", -28, -12),
+            place("minecraft:village_plains", 9, 7),
+        ];
+        assert_eq!(map.places(World::Overworld), expected);
+        assert_eq!(map.places(World::Overworld), expected);
+        assert!(map.places(World::Nether).is_empty());
+
+        // Yeni chunk eklenir, silinen bölgedekiler gider.
+        w.starts
+            .push(((40, 0), "minecraft:monument", [640, 0, 650, 10]));
+        w.save(40, 0);
+        w.write(&region, format);
+        assert_eq!(map.places(World::Overworld).len(), 5);
+        std::fs::remove_file(region.join("r.1.0.mca")).unwrap();
+        assert_eq!(map.places(World::Overworld), expected);
+    }
 }

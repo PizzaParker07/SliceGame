@@ -21,6 +21,7 @@ mod blocks;
 mod draw;
 mod model;
 mod nbt;
+mod places;
 mod png_file;
 mod region;
 mod solid;
@@ -33,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 pub use atlas::Atlas;
-pub use slice_proto::World;
 pub use slice_proto::solid::Piece;
+pub use slice_proto::{Place, World};
 
 use world::Dimension;
 
@@ -160,7 +161,20 @@ impl Map {
     /// Önbellekte günceli varsa diskten okunur, yoksa çizilir. Üst zoom'da eksik alt karoların
     /// hepsi çizilir; büyük dünyada ilk istek uzun sürebilir.
     pub fn tile(&self, world: World, zoom: u8, x: i32, z: i32) -> Option<Vec<u8>> {
-        self.dimension(world).tile(zoom, (x, z))
+        self.dimension(world).tile(&self.atlas(), zoom, (x, z))
+    }
+
+    /// Zoom 0'dan yakın karo: 32×32 blok, blok başına 16 piksel özgün doku (512×512 PNG). `x` ve
+    /// `z` blok konumunun 32'ye bölümüdür; bir zoom 0 karosunda 4×4 tanesi vardır.
+    ///
+    /// Özgün dokular yüklü değilse `None`: zoom 0'ı büyütmek aynı görüntüyü verir. Diske saklanmaz.
+    pub fn close(&self, world: World, x: i32, z: i32) -> Option<Vec<u8>> {
+        // Dünya sınırı ±30 milyon blok.
+        let inside = |v: i32| (-1_000_000..=1_000_000).contains(&v);
+        if !inside(x) || !inside(z) {
+            return None;
+        }
+        self.dimension(world).close(&self.atlas(), (x, z))
     }
 
     /// Dünya dosyalarına yeniden bakar; son bakıştan beri değişen, eklenen ve silinen karoları
@@ -206,7 +220,8 @@ impl Map {
         scale: u32,
         frames: &[Vec<BlockChange>],
     ) -> Option<Vec<Vec<u8>>> {
-        self.dimension(world).scenes(area, scale, frames)
+        self.dimension(world)
+            .scenes(&self.atlas(), area, scale, frames)
     }
 
     /// 3B parçaların dokusu. Parçalardaki doku yerleri bu atlasa göredir.
@@ -215,7 +230,8 @@ impl Map {
         atlas.clone()
     }
 
-    /// Dokular indirilince. Önceki parçalar yeni atlasla kullanılamaz.
+    /// Dokular indirilince. Önceki 3B parçalar yeni atlasla kullanılamaz; 2B karolar da artık bu
+    /// dokularla çizilir, `refresh` bunu ayrıca bildirmez.
     pub fn set_atlas(&self, atlas: Arc<Atlas>) {
         *self.atlas.write().unwrap_or_else(PoisonError::into_inner) = atlas;
     }
@@ -227,6 +243,14 @@ impl Map {
     /// verdiği zoom 0 karosunun içindeki 4×4 parça eskimiş olur.
     pub fn solid(&self, world: World, x: i32, z: i32) -> Option<Piece> {
         self.dimension(world).solid(&self.atlas(), x, z)
+    }
+
+    /// Oyunun yerleştirdiği yapılar (köy, tapınak, kale...), ada ve yere göre sıralı, tekrarsız.
+    /// Henüz kimsenin gitmediği yarım chunk'lardakiler de vardır.
+    ///
+    /// İlk çağrı bütün chunk'ları okur ve uzun sürebilir; sonrakiler yalnızca yenileri.
+    pub fn places(&self, world: World) -> Vec<Place> {
+        self.dimension(world).places()
     }
 
     fn dimension(&self, world: World) -> &Dimension {

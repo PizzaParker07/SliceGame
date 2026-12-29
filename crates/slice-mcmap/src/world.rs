@@ -9,24 +9,27 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use slice_proto::World;
 use slice_proto::solid::Piece;
+use slice_proto::{Place, World};
 
 use crate::MAX_ZOOM;
-use crate::atlas::Atlas;
+use crate::atlas::{Atlas, PIXELS};
 use crate::blocks::{self, AIR};
 use crate::draw::{self, TILE};
 use crate::nbt::Broken;
+use crate::places::Places;
 use crate::png_file;
 use crate::region::{self, Header, ReadError, Region, Stamp};
 use crate::solid;
-use crate::surface::{self, Edits, Surface};
+use crate::surface::{self, Edit, Edits, Surface};
 use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCALE};
 
 /// Çizim değişince artır: eski önbellek geçersiz olur.
-const RENDER_VERSION: u64 = 3;
+const RENDER_VERSION: u64 = 4;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
+/// Yakın karonun kenarı, blok.
+const CLOSE_BLOCKS: i32 = 32;
 const CHUNKS: i32 = draw::BLOCKS / 16;
 
 type At = (i32, i32);
@@ -65,6 +68,7 @@ pub struct Dimension {
     refreshing: Mutex<()>,
     /// Üst zoom'lar tek tek kurulur; her biri kendi içinde koşut çalışır.
     building: Mutex<()>,
+    places: Mutex<Places>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -141,7 +145,7 @@ pub fn region_dir(world: &Path, kind: World) -> PathBuf {
 }
 
 /// `job(0..count)` işlerini çekirdeklere böler ve bitmelerini bekler.
-fn spread(count: usize, job: impl Fn(usize) + Sync) {
+pub fn spread(count: usize, job: impl Fn(usize) + Sync) {
     let next = AtomicUsize::new(0);
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     std::thread::scope(|scope| {
@@ -249,6 +253,7 @@ impl Dimension {
             state: Mutex::default(),
             refreshing: Mutex::default(),
             building: Mutex::default(),
+            places: Mutex::default(),
         }
     }
 
@@ -369,26 +374,36 @@ impl Dimension {
 
     // ---- Karo ----
 
-    pub fn tile(&self, zoom: u8, at: At) -> Option<Vec<u8>> {
+    /// Karonun izi; özgün dokuyla çizilen ayrı sayılır.
+    fn print(&self, atlas: &Atlas, zoom: u8, at: At) -> Option<u64> {
         let print = lock(&self.state).print(zoom, at)?;
+        Some(if atlas.id == 0 {
+            print
+        } else {
+            blend(print, atlas.id)
+        })
+    }
+
+    pub fn tile(&self, atlas: &Atlas, zoom: u8, at: At) -> Option<Vec<u8>> {
+        let print = self.print(atlas, zoom, at)?;
         if let Some(png) = self.cached(zoom, at, print) {
             return Some(png);
         }
         if zoom == 0 {
-            return self.render(at, print).1;
+            return self.render(atlas, at, print).1;
         }
         let _one = lock(&self.building);
         // Beklerken başkası kurmuş olabilir.
-        let print = lock(&self.state).print(zoom, at)?;
+        let print = self.print(atlas, zoom, at)?;
         if let Some(png) = self.cached(zoom, at, print) {
             return Some(png);
         }
-        self.prepare(zoom, at);
-        self.compose(zoom, at, print).1
+        self.prepare(atlas, zoom, at);
+        self.compose(atlas, zoom, at, print).1
     }
 
     /// `at` altındaki işi çekirdeklere böler. Sonuç disk önbelleğindedir.
-    fn prepare(&self, zoom: u8, at: At) {
+    fn prepare(&self, atlas: &Atlas, zoom: u8, at: At) {
         let level = zoom.saturating_sub(3);
         let side = 1 << (zoom - level);
         let jobs: Vec<At> = {
@@ -397,46 +412,44 @@ impl Dimension {
             let all = (0..side * side).map(|i| (x + i % side, z + i / side));
             all.filter(|at| state.print(level, *at).is_some()).collect()
         };
-        spread(jobs.len(), |i| self.fill(level, jobs[i]));
+        spread(jobs.len(), |i| self.fill(atlas, level, jobs[i]));
     }
 
     /// Karo diskte güncel değilse üretir.
-    fn fill(&self, zoom: u8, at: At) {
-        // Kilit bu satırda bırakılmalı; çizim onu yeniden ister.
-        let print = lock(&self.state).print(zoom, at);
-        let Some(print) = print else {
+    fn fill(&self, atlas: &Atlas, zoom: u8, at: At) {
+        let Some(print) = self.print(atlas, zoom, at) else {
             return;
         };
         if self.cached(zoom, at, print).is_some() {
             return;
         }
         if zoom == 0 {
-            self.render(at, print);
+            self.render(atlas, at, print);
         } else {
-            self.compose(zoom, at, print);
+            self.compose(atlas, zoom, at, print);
         }
     }
 
-    fn pixels(&self, zoom: u8, at: At) -> Option<Pixels> {
-        let print = lock(&self.state).print(zoom, at)?;
+    fn pixels(&self, atlas: &Atlas, zoom: u8, at: At) -> Option<Pixels> {
+        let print = self.print(atlas, zoom, at)?;
         if let Some(rgba) = self.cached(zoom, at, print).and_then(|png| decode(&png)) {
             return Some(Pixels { rgba, whole: true });
         }
         Some(if zoom == 0 {
-            self.render(at, print).0
+            self.render(atlas, at, print).0
         } else {
-            self.compose(zoom, at, print).0
+            self.compose(atlas, zoom, at, print).0
         })
     }
 
-    fn compose(&self, zoom: u8, at: At, print: u64) -> (Pixels, Option<Vec<u8>>) {
+    fn compose(&self, atlas: &Atlas, zoom: u8, at: At, print: u64) -> (Pixels, Option<Vec<u8>>) {
         let mut pixels = Pixels {
             rgba: vec![0; TILE * TILE * 4],
             whole: true,
         };
         for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let child = (at.0 * 2 + i as i32, at.1 * 2 + j as i32);
-            if let Some(part) = self.pixels(zoom - 1, child) {
+            if let Some(part) = self.pixels(atlas, zoom - 1, child) {
                 shrink(&part.rgba, &mut pixels.rgba, (i, j));
                 pixels.whole &= part.whole;
             }
@@ -445,11 +458,13 @@ impl Dimension {
         (pixels, png)
     }
 
-    fn render(&self, at: At, print: u64) -> (Pixels, Option<Vec<u8>>) {
-        let (surfaces, whole) = self.surfaces(at);
+    fn render(&self, atlas: &Atlas, at: At, print: u64) -> (Pixels, Option<Vec<u8>>) {
+        let (surfaces, whole) = self.surfaces(around(at));
         let rgba = draw::area(
             (at.0 * draw::BLOCKS, at.1 * draw::BLOCKS),
             (draw::BLOCKS, draw::BLOCKS),
+            atlas,
+            draw::SCALE,
             |x, z| surfaces.get(&(x, z)).map(|s| &**s),
         );
         let pixels = Pixels { rgba, whole };
@@ -457,13 +472,38 @@ impl Dimension {
         (pixels, png)
     }
 
-    /// Karonun ve bir chunk çevresinin yüzeyleri. Okunamayan chunk listede olmaz.
-    fn surfaces(&self, tile: At) -> (HashMap<At, Arc<Surface>>, bool) {
+    /// Yakın karo: 32×32 blok, blok başına 16 piksel. Yalnızca özgün dokuyla; diske yazılmaz.
+    pub fn close(&self, atlas: &Atlas, at: At) -> Option<Vec<u8>> {
+        const SIDE: i32 = CLOSE_BLOCKS;
+        if !atlas.is_original() {
+            return None;
+        }
+        // Üstündeki zoom 0 karosu yoksa burada chunk da yoktur.
+        let above = (at.0.div_euclid(4), at.1.div_euclid(4));
+        lock(&self.state).print(0, above)?;
+        let first = (at.0 * 2, at.1 * 2);
+        let chunks = (-1..3).flat_map(|z| (-1..3).map(move |x| (first.0 + x, first.1 + z)));
+        let (surfaces, _) = self.surfaces(chunks);
+        let inside = [(0, 0), (1, 0), (0, 1), (1, 1)];
+        if !inside
+            .iter()
+            .any(|(x, z)| surfaces.contains_key(&(first.0 + x, first.1 + z)))
+        {
+            return None;
+        }
+        let origin = (at.0 * SIDE, at.1 * SIDE);
+        let find = |x, z| surfaces.get(&(x, z)).map(|s| &**s);
+        let rgba = draw::area(origin, (SIDE, SIDE), atlas, PIXELS, find);
+        png_file::encode(&rgba, TILE)
+    }
+
+    /// Verilen chunk'ların yüzeyleri. Okunamayan chunk listede olmaz.
+    fn surfaces(&self, chunks: impl Iterator<Item = At>) -> (HashMap<At, Arc<Surface>>, bool) {
         let mut found = HashMap::new();
         let mut missing: Vec<At> = Vec::new();
         let dir = {
             let mut state = lock(&self.state);
-            for chunk in around(tile) {
+            for chunk in chunks {
                 if state.entry(chunk) == 0 {
                     continue;
                 }
@@ -498,6 +538,10 @@ impl Dimension {
             chunk.map(|c| c.surface(&Edits::new())).transpose()
         };
         read().map_err(|_: Broken| ReadError::Broken)
+    }
+
+    pub fn places(&self) -> Vec<Place> {
+        lock(&self.places).read(&region_dir(&self.world, self.kind))
     }
 
     // ---- 3B ----
@@ -538,6 +582,7 @@ impl Dimension {
     /// Alanın, her kare için ayrı değişikliklerle çizilmiş PNG'leri. Önbelleklere dokunmaz.
     pub fn scenes(
         &self,
+        atlas: &Atlas,
         [x0, z0, x1, z1]: [i32; 4],
         scale: u32,
         frames: &[Vec<BlockChange>],
@@ -566,12 +611,16 @@ impl Dimension {
                 if !across.contains(&chunk.0) || !down.contains(&chunk.1) {
                     continue;
                 }
-                let style = change.block.as_deref().map_or(AIR, blocks::parse);
+                let name = change.block.as_deref().unwrap_or("minecraft:air");
+                let edit = Edit {
+                    style: change.block.as_deref().map_or(AIR, blocks::parse),
+                    look: name.to_owned(),
+                };
                 let column = ((change.z & 15) * 16 + (change.x & 15)) as usize;
                 let edits = edits.entry(chunk);
                 // Aynı bloğa ikinci değişiklik öncekini ezer.
                 edits.or_insert_with(|| vec![Edits::new(); frames.len()])[frame]
-                    .insert((change.y, column), style);
+                    .insert((change.y, column), edit);
             }
         }
 
@@ -610,15 +659,18 @@ impl Dimension {
         }
 
         let size = (x1 - x0, z1 - z0);
+        // Özgün doku 16 pikselde gerçek ayrıntısıyla çizilir.
+        let sharp = atlas.is_original() && scale.is_multiple_of(PIXELS as u32);
+        let pixels = if sharp { PIXELS } else { draw::SCALE };
         let pngs: Vec<Mutex<Option<Vec<u8>>>> = frames.iter().map(|_| Mutex::default()).collect();
         spread(pngs.len(), |frame| {
-            let rgba = draw::area((x0, z0), size, |x, z| {
+            let rgba = draw::area((x0, z0), size, atlas, pixels, |x, z| {
                 let each = surfaces.get(&(x, z))?;
                 // Değişmeyen chunk'ın tek yüzeyi bütün karelerindir.
                 each.get(frame).or(each.first()).map(|s| &**s)
             });
-            let width = size.0 as usize * draw::SCALE;
-            let times = scale as usize / draw::SCALE;
+            let width = size.0 as usize * pixels;
+            let times = scale as usize / pixels;
             *lock(&pngs[frame]) = png_file::encode(&enlarge(rgba, width, times), width * times);
         });
         let take = |png: Mutex<_>| png.into_inner().unwrap_or_else(PoisonError::into_inner);

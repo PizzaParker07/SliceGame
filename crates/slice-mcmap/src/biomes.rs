@@ -76,10 +76,6 @@ pub fn from_number(number: i32) -> u8 {
     })
 }
 
-pub fn get(index: u8) -> &'static Biome {
-    &TABLE[(index as usize).min(TABLE.len() - 1)].1
-}
-
 /// Özgün dokular için renkler: oyunun 256×256'lık renk haritalarından, sıcaklık ve yağışa göre.
 /// Her biyom için çim, yaprak, su.
 pub fn original(grass: &[[u8; 4]], foliage: &[[u8; 4]]) -> Vec<[[u8; 3]; 3]> {

@@ -30,6 +30,9 @@ pub struct Column {
     pub ground: Style,
     /// Zeminin üstündeki ince şey; yoksa `Layer::Air`.
     pub over: Style,
+    /// `Surface::looks` içindeki yerleri; özgün doku bunlardan bulunur.
+    pub ground_look: u32,
+    pub over_look: u32,
     /// Görünen yüzeyin yüksekliği (suyun üstü dahil).
     pub height: i16,
     /// Su derinliği; 0 ise su yok.
@@ -42,6 +45,8 @@ pub struct Column {
 const EMPTY: Column = Column {
     ground: AIR,
     over: AIR,
+    ground_look: NO_LOOK,
+    over_look: NO_LOOK,
     height: 0,
     depth: 0,
     biome: u8::MAX,
@@ -58,6 +63,8 @@ impl Column {
 pub struct Surface {
     /// `z * 16 + x`
     pub columns: Box<[Column; 256]>,
+    /// Görünen blok durumları: "minecraft:oak_stairs[facing=east,half=bottom]".
+    pub looks: Vec<String>,
 }
 
 /// Paletteki blok durumu.
@@ -73,6 +80,37 @@ impl<'a> Block<'a> {
     /// Aynı durumu tanımak için.
     pub fn key(&self) -> (&'a str, &'a [u8]) {
         (self.name, self.raw)
+    }
+
+    /// Görünüşü etkilemeyen özellikler olmadan tek satır.
+    fn look(&self) -> String {
+        const UNSEEN: [&str; 12] = [
+            "distance",
+            "persistent",
+            "stage",
+            "waterlogged",
+            "powered",
+            "occupied",
+            "instrument",
+            "note",
+            "triggered",
+            "enabled",
+            "power",
+            "honey_level",
+        ];
+        let mut text = self.name.to_owned();
+        let mut start = '[';
+        for (key, value) in self.properties() {
+            if !UNSEEN.contains(&key) {
+                text.push(start);
+                text.extend([key, "=", value]);
+                start = ',';
+            }
+        }
+        if start == ',' {
+            text.push(']');
+        }
+        text
     }
 
     pub fn properties(&self) -> Vec<(&'a str, &'a str)> {
@@ -153,7 +191,27 @@ impl<T> Paletted<'_, T> {
 }
 
 /// Diskteki chunk'ın üstüne konacak bloklar: `(y, z * 16 + x)` → görünüş.
-pub type Edits = HashMap<(i32, usize), Style>;
+pub type Edits = HashMap<(i32, usize), Edit>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    pub style: Style,
+    /// "minecraft:oak_stairs[facing=east]"
+    pub look: String,
+}
+
+/// Görünmeyen ya da hiç gösterilmeyen blok.
+pub const NO_LOOK: u32 = u32::MAX;
+/// Gezilirken: bu bit varsa değişiklik listesinden (`yükseklik << 8 | sütun`), yoksa dosyadan
+/// (`bölüm << 12 | palet`). Ad yalnızca sonunda, görünen bloklar için okunur.
+const EDITED: u32 = 1 << 31;
+
+/// Gezilirken görülen blok: rengi ve blok durumunun `looks` içindeki yeri.
+#[derive(Clone, Copy)]
+struct Seen {
+    style: Style,
+    look: u32,
+}
 
 pub struct Section<'a> {
     pub y: i32,
@@ -317,12 +375,13 @@ impl Chunk<'_> {
             World::Nether => under_the_roof(&layers)?,
             _ => from_the_sky(&layers)?,
         };
+        let looks = name_looks(&mut columns, &layers);
         if self.biomes.is_empty() {
             add_biomes(&mut columns, &self.sections)?;
         } else {
             self.add_old_biomes(&mut columns);
         }
-        Ok(Surface { columns })
+        Ok(Surface { columns, looks })
     }
 
     fn add_old_biomes(&self, columns: &mut [Column; 256]) {
@@ -469,21 +528,28 @@ fn state<'a>(r: &mut Reader<'a>, tag: u8) -> Result<Block<'a>> {
 fn descend(
     layers: &Layers,
     top: i32,
-    mut visit: impl FnMut(usize, i32, Style) -> bool,
+    mut visit: impl FnMut(usize, i32, Seen) -> bool,
 ) -> Result<()> {
     let mut open: Vec<usize> = (0..256).collect();
-    for (section_y, section) in &layers.layers {
+    for (order, (section_y, section)) in layers.layers.iter().enumerate() {
         if open.is_empty() {
             break;
         }
         // Görünüşler yalnızca gerçekten bakılan bölümler için hesaplanır.
         let palette = section.map_or(&[][..], |s| &s.blocks.palette);
-        let styles: Vec<Style> = palette
+        let styles: Vec<Seen> = palette
             .iter()
-            .map(|block| blocks::style(block.name, block.props))
+            .enumerate()
+            .map(|(i, block)| Seen {
+                style: blocks::style(block.name, block.props),
+                look: (order << 12 | i) as u32,
+            })
             .collect();
         let base = section_y * 16;
-        let uniform = styles.first().copied().unwrap_or(AIR);
+        let uniform = styles.first().copied().unwrap_or(Seen {
+            style: AIR,
+            look: NO_LOOK,
+        });
         let packed = match section {
             Some(section) if styles.len() > 1 => {
                 Some((&section.blocks, section.blocks.layout(4, &[4096])?))
@@ -503,7 +569,10 @@ fn descend(
                     None
                 };
                 let style = match (edit, packed) {
-                    (Some(style), _) => *style,
+                    (Some(edit), _) => Seen {
+                        style: edit.style,
+                        look: EDITED | ((base + y + 2048) as u32) << 8 | column as u32,
+                    },
                     (None, None) => uniform,
                     (None, Some((blocks, layout))) => {
                         match blocks.index(layout, y as usize * 256 + column) {
@@ -525,6 +594,39 @@ fn descend(
     Ok(())
 }
 
+/// Sütunlarda kalan blok durumlarının adları, tekrarsız ve sıralı; sütunlar bu listeye bağlanır.
+fn name_looks(columns: &mut [Column; 256], layers: &Layers) -> Vec<String> {
+    let name = |look: u32| -> Option<String> {
+        if look & EDITED != 0 && look != NO_LOOK {
+            let at = ((look >> 8 & 0xffff) as i32 - 2048, (look & 255) as usize);
+            return Some(layers.edits.get(&at)?.look.clone());
+        }
+        let (_, section) = layers.layers.get((look >> 12) as usize)?;
+        Some(
+            (*section)?
+                .blocks
+                .palette
+                .get((look & 0xfff) as usize)?
+                .look(),
+        )
+    };
+    let mut names: HashMap<u32, Option<String>> = HashMap::new();
+    for look in columns.iter().flat_map(|c| [c.ground_look, c.over_look]) {
+        names.entry(look).or_insert_with(|| name(look));
+    }
+    let mut kept: Vec<String> = names.values().flatten().cloned().collect();
+    kept.sort_unstable();
+    kept.dedup();
+    let place = |name: &String| kept.binary_search(name).ok().map(|i| i as u32);
+    for look in columns
+        .iter_mut()
+        .flat_map(|c| [&mut c.ground_look, &mut c.over_look])
+    {
+        *look = names[look].as_ref().and_then(place).unwrap_or(NO_LOOK);
+    }
+    kept
+}
+
 /// Bir sütunu yukarıdan aşağı biriktirir.
 #[derive(Clone, Copy)]
 struct Falling {
@@ -539,12 +641,13 @@ impl Falling {
     };
 
     /// `true`: zemin bulundu.
-    fn meet(&mut self, y: i32, style: Style) -> bool {
+    fn meet(&mut self, y: i32, Seen { style, look }: Seen) -> bool {
         match style.layer {
             Layer::Air => false,
             Layer::Over => {
                 if self.water.is_none() && self.column.over.layer == Layer::Air {
                     self.column.over = style;
+                    self.column.over_look = look;
                     self.column.height = y as i16;
                 }
                 false
@@ -557,6 +660,7 @@ impl Falling {
             }
             Layer::Solid => {
                 self.column.ground = style;
+                self.column.ground_look = look;
                 if self.water.is_none() {
                     self.column.height = y as i16;
                 }
@@ -570,33 +674,38 @@ fn boxed(columns: Vec<Column>) -> Result<Box<[Column; 256]>> {
     columns.into_boxed_slice().try_into().map_err(|_| Broken)
 }
 
-fn from_the_sky(layers: &Layers) -> Result<Box<[Column; 256]>> {
+type Columns = Box<[Column; 256]>;
+
+fn from_the_sky(layers: &Layers) -> Result<Columns> {
     let mut falling = [Falling::START; 256];
-    descend(layers, i32::MAX, |i, y, style| falling[i].meet(y, style))?;
+    descend(layers, i32::MAX, |i, y, seen| falling[i].meet(y, seen))?;
     boxed(falling.iter().map(|f| f.column).collect())
 }
 
 /// Tavanın altındaki ilk büyük boşluğun zemini; yoksa en büyük boşluğunki.
-fn under_the_roof(layers: &Layers) -> Result<Box<[Column; 256]>> {
+fn under_the_roof(layers: &Layers) -> Result<Columns> {
     #[derive(Clone, Copy)]
     struct Search {
         falling: Falling,
         room: i32,
         best: i32,
         found: Column,
-        rock: Style,
+        rock: Seen,
     }
     let start = Search {
         falling: Falling::START,
         room: 0,
         best: 0,
         found: EMPTY,
-        rock: AIR,
+        rock: Seen {
+            style: AIR,
+            look: NO_LOOK,
+        },
     };
     let mut search = [start; 256];
-    descend(layers, NETHER_TOP, |i, y, style| {
+    descend(layers, NETHER_TOP, |i, y, seen| {
         let s = &mut search[i];
-        if !s.falling.meet(y, style) {
+        if !s.falling.meet(y, seen) {
             s.room += 1;
             return false;
         }
@@ -605,8 +714,8 @@ fn under_the_roof(layers: &Layers) -> Result<Box<[Column; 256]>> {
             s.found = s.falling.column;
         }
         // Tavanın kendisi değil, altındaki kaya.
-        if y < NETHER_TOP - 5 && s.rock.layer == Layer::Air {
-            s.rock = style;
+        if y < NETHER_TOP - 5 && s.rock.style.layer == Layer::Air {
+            s.rock = seen;
         }
         (s.falling, s.room) = (Falling::START, 0);
         s.best >= ROOM
@@ -616,7 +725,8 @@ fn under_the_roof(layers: &Layers) -> Result<Box<[Column; 256]>> {
             return s.found;
         }
         Column {
-            ground: s.rock,
+            ground: s.rock.style,
+            ground_look: s.rock.look,
             height: 64,
             buried: true,
             ..EMPTY
