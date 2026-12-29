@@ -1,6 +1,6 @@
 # Eklentiler: plan
 
-Yedekler birleşince başlanır. O zamana kadar `slice-proto` değişmez.
+Türler `slice-proto` içinde: `Plugin`, `FoundPlugin`, `PluginOffer`.
 
 ## Kullanıcı ne yapar?
 
@@ -15,7 +15,7 @@ Yedekler birleşince başlanır. O zamana kadar `slice-proto` değişmez.
 - Zorunlu bağımlılıklar listelenir ve kullanıcı onaylarsa birlikte kurulur.
 - Kapatmak dosyayı silmez, adını `.jar.kapali` yapar. Silmek ayar klasörüne dokunmaz.
 - Kullanıcının elle koyduğu jar'lar da listelenir (`plugin.yml` ya da `paper-plugin.yml` okunur) ve izinsiz değiştirilmez.
-- Güncelleme ve silme, önce yedek alır.
+- Güncelleme ve silme, önce yedek alır. Sunucu açıkken de yapılabilir; dosya kilitliyse (Windows) kapatınca uygulanır.
 - Aramalar servisten yapılır. Modrinth'e sunucu, oyuncu ya da kullanıcı bilgisi gönderilmez.
 
 ## Sonraki adım: Zararlar

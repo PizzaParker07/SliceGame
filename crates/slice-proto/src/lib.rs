@@ -3,7 +3,8 @@
 //! Taşıma: `ws://127.0.0.1:<port>/v1`, her çerçeve bir [`ToService`] ya da [`ToClient`] (JSON).
 //! Harita karoları: `GET /v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{z}.png`.
 //! Yedeğin resmi: `GET /v1/servers/{server}/backups/{backup}.png`.
-//! Ayrıntılar: docs/mimari.md
+//! Eklenti simgesi: `GET /v1/plugins/{project}.png`, servis Modrinth'ten alıp küçültür.
+//! Ayrıntılar: docs/mimari.md, docs/eklentiler.md
 
 use serde::{Deserialize, Serialize};
 
@@ -195,7 +196,62 @@ pub struct BackupPlan {
     pub keep: u32,
 }
 
-/// Süren yedek ya da geri dönüş. `done` 0..=1.
+/// Sunucuda duran bir eklenti dosyası.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plugin {
+    /// Dosyanın açıkken adı, örneğin "Chunky-1.4.jar". Kimlik olarak kullanılır.
+    pub file: String,
+    pub name: String,
+    pub version: String,
+    pub about: Option<String>,
+    pub authors: Vec<String>,
+    pub on: bool,
+    /// Modrinth'teki projesi. Elle konan dosya özetinden tanınamazsa `None`.
+    pub project: Option<String>,
+    /// Bu sunucuya uyan daha yeni sürüm.
+    pub newer: Option<String>,
+    /// Açık sunucuda bu değişiklik henüz geçerli değil, yeniden başlatmak gerekir.
+    pub waits: bool,
+}
+
+/// Modrinth aramasında çıkan eklenti.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundPlugin {
+    pub project: String,
+    pub name: String,
+    pub about: String,
+    pub author: String,
+    pub downloads: u64,
+    pub installed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Release,
+    Beta,
+    Alpha,
+}
+
+/// Kurulmadan önce kullanıcıya gösterilen her şey.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginOffer {
+    pub project: String,
+    pub name: String,
+    pub author: String,
+    pub downloads: u64,
+    /// Kurulacak sürümün Modrinth kimliği; onayda geri gönderilir.
+    pub release: String,
+    pub version: String,
+    pub channel: Channel,
+    pub bytes: u64,
+    /// Modrinth'teki sayfası.
+    pub page: String,
+    /// Birlikte kurulacak zorunlu eklentiler, kurulu olmayanlar.
+    pub needs: Vec<String>,
+}
+
+/// Süren iş. `done` 0..=1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Work {
     pub step: String,
@@ -304,6 +360,10 @@ pub enum Ask {
         server: ServerId,
         backup: String,
     },
+    /// Süren yedeği ya da geri dönüşü bırakır.
+    CancelBackup {
+        server: ServerId,
+    },
     DeleteBackup {
         server: ServerId,
         backup: String,
@@ -311,6 +371,41 @@ pub enum Ask {
     PlanBackups {
         server: ServerId,
         plan: BackupPlan,
+    },
+    Plugins {
+        server: ServerId,
+    },
+    /// Sunucunun sürümüne uyan eklentiler. Boş metin en çok indirilenleri getirir.
+    FindPlugins {
+        server: ServerId,
+        text: String,
+        /// Atlanacak sonuç sayısı.
+        skip: u32,
+    },
+    PluginOffer {
+        server: ServerId,
+        project: String,
+    },
+    /// Yalnızca kullanıcı `PluginOffer` içeriğini görüp onaylayınca gönderilir.
+    InstallPlugin {
+        server: ServerId,
+        project: String,
+        release: String,
+    },
+    SwitchPlugin {
+        server: ServerId,
+        file: String,
+        on: bool,
+    },
+    /// Önce yedek alır.
+    UpdatePlugin {
+        server: ServerId,
+        file: String,
+    },
+    /// Önce yedek alır. Eklentinin ayar klasörü durur.
+    DeletePlugin {
+        server: ServerId,
+        file: String,
     },
     /// Haritanın sınırı ve en uzak zoom'u.
     Map {
@@ -363,6 +458,17 @@ pub enum Reply {
         backups: Vec<Backup>,
         plan: BackupPlan,
     },
+    Plugins {
+        plugins: Vec<Plugin>,
+    },
+    FoundPlugins {
+        found: Vec<FoundPlugin>,
+        /// Toplam sonuç.
+        total: u32,
+    },
+    PluginOffer {
+        offer: PluginOffer,
+    },
 }
 
 /// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
@@ -393,6 +499,17 @@ pub enum Event {
         server: ServerId,
         backups: Vec<Backup>,
         plan: BackupPlan,
+    },
+    /// Eklenti listesinin son hâli, ada göre sıralı.
+    Plugins {
+        server: ServerId,
+        plugins: Vec<Plugin>,
+    },
+    /// Eklenti kurma, güncelleme ya da silme ilerledi. `None`: bitti.
+    PluginWork {
+        server: ServerId,
+        work: Option<Work>,
+        error: Option<String>,
     },
     /// Yedekleme işi ilerledi. `None`: bitti. `error` varsa başarısız oldu.
     BackupWork {
