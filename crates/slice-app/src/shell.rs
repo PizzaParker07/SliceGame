@@ -1,55 +1,46 @@
-//! Uygulamanın durumu, sol menü ve sunucu seçici.
+//! Uygulamanın durumu ve bütün ekranların ortak çerçevesi: başlık, dock, pencere düğmeleri.
 
 use std::{cell::Cell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    MouseButton, Pixels, Point, Render, RenderImage, SharedString, Stateful, Window,
-    WindowControlArea, div, prelude::*, px,
+    AnyElement, Bounds, Context, Corners, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Stateful,
+    Window, WindowControlArea, bounds, canvas, div, fill, linear_color_stop, linear_gradient,
+    point, prelude::*, px, rgba, size,
 };
+use image::{RgbaImage, imageops};
 
 use crate::{
-    data::{self, GAMES, PLAYERS, Plugin, Server, State},
+    art::{Art, Picture, frosted, hash, picture},
+    data::{self, Person, Plugin},
     icons::icon,
-    map::{Rng, Spot, View, World, grid_name, picture},
-    theme,
-    widgets::{glyph, small, tip},
+    map::{SIZE, Spot, View, Walker, is_dry},
+    ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
+    Map,
     Players,
     Chat,
-    Reports,
-    Map,
-    Bans,
+    Damage,
     Console,
     Plugins,
+    Worlds,
     Backups,
     Settings,
 }
 
-type Link = (Page, &'static str, &'static str);
-const GROUPS: [(&str, &[Link]); 2] = [
-    (
-        "Moderasyon",
-        &[
-            (Page::Players, "users", "Oyuncular"),
-            (Page::Chat, "chat-circle-dots", "Sohbet"),
-            (Page::Reports, "shield-warning", "Raporlar"),
-            (Page::Map, "map-trifold", "Harita"),
-            (Page::Bans, "lock", "Yasaklar"),
-        ],
-    ),
-    (
-        "Kontrol",
-        &[
-            (Page::Console, "terminal-window", "Konsol"),
-            (Page::Plugins, "puzzle-piece", "Eklentiler"),
-            (Page::Backups, "archive", "Yedekler"),
-            (Page::Settings, "gear-six", "Ayarlar"),
-        ],
-    ),
+const DOCK: [(Page, &str, u32, &str); 9] = [
+    (Page::Map, "map-trifold", 0x4FAE4A, "Harita"),
+    (Page::Players, "users", 0x3F7DF0, "Oyuncular"),
+    (Page::Chat, "chat-circle-dots", 0xFFC83D, "Sohbet"),
+    (Page::Damage, "shield-warning", 0xF2553D, "Zararlar"),
+    (Page::Console, "terminal-window", 0x17191C, "Konsol"),
+    (Page::Plugins, "puzzle-piece", 0x8A5CF0, "Eklentiler"),
+    (Page::Worlds, "globe-hemisphere-west", 0x18A3A3, "Dünyalar"),
+    (Page::Backups, "archive", 0xF08A2C, "Yedekler"),
+    (Page::Settings, "gear-six", 0x8B9096, "Ayarlar"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,101 +51,98 @@ pub enum LineKind {
     Command,
 }
 
-pub struct LogLine {
-    pub time: SharedString,
-    pub text: SharedString,
-    pub kind: LineKind,
-}
-
-pub struct Settings {
-    pub slots: u32,
-    pub world: u32,
-    pub gather: u32,
-    pub pvp: bool,
-    pub auto_update: bool,
-    pub auto_restart: bool,
-}
-
-/// Haritada açılıp kapanan katmanlar.
-pub struct Layers {
-    pub grid: bool,
-    pub names: bool,
-    pub players: bool,
-    pub sleepers: bool,
-    pub events: bool,
-    pub chat: bool,
-    pub trails: bool,
-    pub only_tracked: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Field {
-    Menu,
-    Player,
     Command,
+    Say,
+    Search,
 }
 
-/// Sağ tıkın neye yapıldığı.
-#[derive(Clone, Copy)]
-pub enum Target {
-    Player(usize),
-    Ground(Spot),
+/// Fareyle sürüklenen şey.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Grab {
+    Map {
+        last: Point<Pixels>,
+        moved: f32,
+    },
+    /// Ayarlardaki dikey sürgüler.
+    Rule(usize),
+    Split,
+    Time,
+}
+
+/// Bir boyutun (Dünya, Nether, End) resimleri.
+#[derive(Clone)]
+pub struct Ground {
+    pub source: Arc<RgbaImage>,
+    pub full: Picture,
+    pub frost: Picture,
 }
 
 pub struct Shell {
-    pub servers: Vec<Server>,
-    pub current: usize,
     pub page: Page,
-    pub open: bool,
-    closed_groups: Vec<usize>,
-    pub picker: bool,
-    pub menu: Option<(Point<Pixels>, Target)>,
+    pub dim: usize,
+    pub grounds: [Option<Ground>; 3],
+    pub views: [View; 3],
+    /// Pencerenin boyutu; harita bütün pencereyi kaplar.
+    pub area: Spot,
+    pub art: Art,
+    pub people: Vec<Person>,
+    pub walkers: Vec<Walker>,
+    pub speech: Vec<Option<(SharedString, u32)>>,
+    pub selected: Option<usize>,
+    pub follow: bool,
+    pub gone: Vec<usize>,
+
+    pub grab: Option<Grab>,
+    pub tracks: [Rc<Cell<Bounds<Pixels>>>; 6],
+    pub rules: [f32; 4],
+    pub toggles: [bool; 6],
+    pub difficulty: usize,
+    pub split: f32,
+    pub time: f32,
+    pub playing: bool,
+    pub restored: bool,
 
     pub plugins: Vec<Plugin>,
-    pub settings: Settings,
-    pub log: VecDeque<LogLine>,
-    /// (konuşan, saat, mesaj); konuşan yoksa sunucu duyurusu.
-    pub chat: VecDeque<(Option<usize>, SharedString, SharedString)>,
+    pub plugin: usize,
+    pub backup: usize,
+    pub chat: VecDeque<(Option<usize>, SharedString)>,
+    pub unread: usize,
+    pub log: VecDeque<(SharedString, SharedString, LineKind)>,
     texts: [String; 3],
     focus: [FocusHandle; 3],
-    root: FocusHandle,
     clock: u32,
-    rng: Rng,
-
-    pub world: World,
-    pub map_large: Option<Arc<RenderImage>>,
-    pub map_small: Option<Arc<RenderImage>>,
-    pub faces: Vec<Arc<RenderImage>>,
-    pub view: View,
-    pub map_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub drag: Option<(Point<Pixels>, f32)>,
-    pub layers: Layers,
-    /// Haritadaki avatarın çapı.
-    pub face_size: f32,
-    pub tracked: Vec<usize>,
-    pub drops: Vec<(&'static str, &'static str, Spot)>,
-    pub gone: Vec<usize>,
+    pub searching: bool,
 }
 
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Haritanın çözülmesi zaman alır; pencere beklemeden açılsın.
-        for large in [false, true] {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Haritaların çözülmesi zaman alır; pencere beklemeden açılsın.
+        for dim in 0..3 {
             let work = cx.background_executor().spawn(async move {
-                picture(if large {
-                    include_bytes!("../assets/map/ada.jpg")
-                } else {
-                    include_bytes!("../assets/map/ada-kucuk.jpg")
-                })
+                let bytes: &[u8] = match dim {
+                    0 => include_bytes!("../assets/maps/dunya.png"),
+                    1 => include_bytes!("../assets/maps/nether.png"),
+                    _ => include_bytes!("../assets/maps/end.png"),
+                };
+                let source = image::load_from_memory(bytes)
+                    .expect("gömülü harita geçerli")
+                    .into_rgba8();
+                let (w, h) = source.dimensions();
+                // İki kat büyütme, yakınlaşınca blok kenarlarını keskin tutar.
+                let full = imageops::resize(&source, w * 2, h * 2, imageops::FilterType::Nearest);
+                Ground {
+                    frost: frosted(&source),
+                    full: picture(full),
+                    source: Arc::new(source),
+                }
             });
             cx.spawn(async move |this, cx| {
-                let image = work.await;
+                let ground = work.await;
                 let _ = this.update(cx, |this, cx| {
-                    *(if large {
-                        &mut this.map_large
-                    } else {
-                        &mut this.map_small
-                    }) = Some(image);
+                    this.grounds[dim] = Some(ground);
+                    this.warm_up(dim);
                     cx.notify();
                 });
             })
@@ -164,268 +152,249 @@ impl Shell {
             let mut frame = 0u32;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(40))
+                    .timer(Duration::from_millis(33))
                     .await;
                 frame += 1;
-                let alive = this.update(cx, |this, cx| {
-                    if this.running() {
-                        this.world.step(0.04);
-                    }
-                    if frame.is_multiple_of(25) {
-                        this.second();
-                    }
-                    if this.page == Page::Map || frame.is_multiple_of(25) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
+                if this.update(cx, |this, cx| this.tick(frame, cx)).is_err() {
                     return;
                 }
             }
         })
         .detach();
 
-        let root = cx.focus_handle();
-        window.focus(&root, cx);
-        let world = World::new(PLAYERS.len(), 6);
-        let tracked = vec![6, 1, 3];
-        let start = world.players[tracked[0]].at;
+        let people = data::people();
         let mut shell = Self {
-            servers: data::servers(),
-            current: 0,
             page: Page::Map,
-            open: true,
-            closed_groups: Vec::new(),
-            picker: false,
-            menu: None,
+            dim: 0,
+            grounds: [None, None, None],
+            views: [
+                View {
+                    center: (128.0, 92.0),
+                    scale: 9.6,
+                },
+                View {
+                    center: (142.0, 82.0),
+                    scale: 9.6,
+                },
+                View {
+                    center: (130.0, 92.0),
+                    scale: 8.0,
+                },
+            ],
+            area: (1440.0, 900.0),
+            art: Art::new(people.len()),
+            walkers: people.iter().map(|p| Walker::new(p.home)).collect(),
+            speech: people.iter().map(|_| None).collect(),
+            people,
+            selected: Some(3),
+            follow: false,
+            gone: Vec::new(),
+            grab: None,
+            tracks: Default::default(),
+            rules: [0.40, 0.38, 0.30, 0.30],
+            toggles: [true, false, true, false, true, false],
+            difficulty: 3,
+            split: 0.5,
+            time: 0.58,
+            playing: false,
+            restored: false,
             plugins: data::plugins(),
-            settings: Settings {
-                slots: 100,
-                world: 4000,
-                gather: 2,
-                pvp: true,
-                auto_update: true,
-                auto_restart: true,
-            },
-            log: VecDeque::new(),
+            plugin: 3,
+            backup: 3,
             chat: VecDeque::new(),
+            unread: 3,
+            log: VecDeque::new(),
             texts: Default::default(),
             focus: std::array::from_fn(|_| cx.focus_handle()),
-            root,
-            clock: 18 * 3600 + 42 * 60 + 7,
-            rng: Rng::new(7),
-            world,
-            map_large: None,
-            map_small: None,
-            faces: data::AVATARS.iter().map(|bytes| picture(bytes)).collect(),
-            view: View {
-                center: (start.0 + 0.03, start.1 - 0.01),
-                side: 4600.0,
-            },
-            map_bounds: Rc::default(),
-            drag: None,
-            layers: Layers {
-                grid: true,
-                names: true,
-                players: true,
-                sleepers: false,
-                events: true,
-                chat: false,
-                trails: true,
-                only_tracked: false,
-            },
-            face_size: 36.0,
-            tracked,
-            drops: Vec::new(),
-            gone: Vec::new(),
+            clock: 18 * 3600 + 38 * 60,
+            searching: false,
         };
-        shell.say("Sunucu hazır, 28015 portu dinleniyor", LineKind::Info);
-        shell.say("SliceGame Köprüsü 0.1.0 yüklendi", LineKind::Info);
-        for (who, text) in &data::CHAT[..7] {
-            shell.clock += 23;
-            shell.speak(Some(*who), *text);
+        shell.say("Paper hazır, 25565 portu dinleniyor", LineKind::Info);
+        for (who, line) in &data::CHAT[..6] {
+            shell.clock += 41;
+            shell.speak(Some(*who), *line);
         }
+        shell.unread = 3;
         shell
     }
 
-    pub fn server(&self) -> &Server {
-        &self.servers[self.current]
-    }
-
-    pub fn running(&self) -> bool {
-        self.server().state == State::Running
-    }
-
-    /// Şu an oyunda olanlar. Örnekte yalnızca ilk sunucuda oyuncu var.
-    pub fn online(&self) -> Vec<usize> {
-        if self.current != 0 || !self.running() {
-            return Vec::new();
-        }
-        (0..PLAYERS.len())
-            .filter(|i| !self.gone.contains(i))
-            .collect()
-    }
-
-    /// Oyuncu aramasına uyanlar.
-    pub fn matching(&self) -> Vec<usize> {
-        let needle = self.text(Field::Player).to_lowercase();
-        let mut online = self.online();
-        online.retain(|i| {
-            PLAYERS[*i].to_lowercase().contains(&needle) || data::steam_id(*i).contains(&needle)
-        });
-        online
-    }
-
-    pub fn text(&self, field: Field) -> &str {
-        &self.texts[field as usize]
-    }
-
-    fn time(&self) -> SharedString {
-        let t = self.clock;
-        format!("{:02}:{:02}:{:02}", t / 3600 % 24, t / 60 % 60, t % 60).into()
-    }
-
-    pub fn say(&mut self, text: impl Into<SharedString>, kind: LineKind) {
-        self.log.push_back(LogLine {
-            time: self.time(),
-            text: text.into(),
-            kind,
-        });
-        if self.log.len() > 200 {
-            self.log.pop_front();
-        }
-    }
-
-    pub fn speak(&mut self, who: Option<usize>, text: impl Into<SharedString>) {
-        let text = text.into();
-        let speaker = who.map_or("SUNUCU", |i| PLAYERS[i]);
-        self.say(format!("{speaker}: {text}"), LineKind::Chat);
-        self.chat.push_back((who, self.time(), text));
-        if self.chat.len() > 60 {
-            self.chat.pop_front();
-        }
-    }
-
-    fn second(&mut self) {
-        self.clock += 1;
-        if self.clock.is_multiple_of(4) {
-            for i in 0..self.servers.len() {
-                if self.servers[i].state == State::Restarting {
-                    self.servers[i].state = State::Running;
-                    self.say(format!("{} açıldı", self.servers[i].name), LineKind::Info);
-                }
-            }
-        }
-        if self.current == 0 && self.running() && self.clock.is_multiple_of(6) {
-            if self.rng.unit() > 0.45 {
-                let (who, text) = data::CHAT[self.rng.below(data::CHAT.len())];
-                if !self.gone.contains(&who) {
-                    self.speak(Some(who), text);
-                }
-            } else {
-                let line = data::EVENTS[self.rng.below(data::EVENTS.len())];
-                self.say(line, LineKind::Info);
-            }
-        }
-    }
-
-    pub fn set_state(&mut self, state: State) {
-        let name = self.server().name;
-        let (line, kind) = match state {
-            State::Restarting => (format!("{name} açılıyor"), LineKind::Info),
-            State::Stopped => (format!("{name} kaydedildi ve durduruldu"), LineKind::Warn),
-            State::Running => (format!("{name} açıldı"), LineKind::Info),
-        };
-        self.servers[self.current].state = state;
-        self.say(line, kind);
-    }
-
-    pub fn track(&mut self, player: usize) {
-        if !self.tracked.contains(&player) {
-            self.tracked.push(player);
-            if self.tracked.len() > 5 {
-                self.tracked.remove(0);
-            }
-        }
-    }
-
-    /// Oyuncuyu takibe alır ve haritayı ona götürür.
-    pub fn show_on_map(&mut self, player: usize) {
-        self.track(player);
-        self.page = Page::Map;
-        self.view.center = self.world.players[player].at;
-        self.view.side = self.view.side.max(3600.0);
-    }
-
-    pub fn remove_player(&mut self, player: usize, how: &str) {
-        self.gone.push(player);
-        self.tracked.retain(|p| *p != player);
-        self.say(format!("{} {how}", PLAYERS[player]), LineKind::Warn);
-    }
-
-    pub fn run_command(&mut self, command: &str) {
-        let command = command.trim();
-        if command.is_empty() {
+    /// İzler açılışta boş görünmesin diye oyuncular biraz önceden yürür.
+    fn warm_up(&mut self, dim: usize) {
+        let Some(ground) = self.grounds[dim].clone() else {
             return;
+        };
+        for (i, walker) in self
+            .walkers
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| self.people[*i].dim == dim)
+        {
+            for _ in 0..700 {
+                walker.step(i, 0.06, |at| is_dry(&ground.source, at));
+            }
         }
-        self.say(format!("> {command}"), LineKind::Command);
-        let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
-        let known = PLAYERS
-            .iter()
-            .position(|p| *p == rest)
-            .filter(|i| !self.gone.contains(i));
-        match (name, known) {
-            ("say", _) if !rest.is_empty() => self.speak(None, rest.to_string()),
-            ("status", _) => {
+    }
+
+    fn tick(&mut self, frame: u32, cx: &mut Context<Self>) {
+        for (i, walker) in self.walkers.iter_mut().enumerate() {
+            if let Some(ground) = &self.grounds[self.people[i].dim] {
+                walker.step(i, 0.033, |at| is_dry(&ground.source, at));
+            }
+        }
+        if let (true, Some(i)) = (self.follow, self.selected) {
+            self.views[self.dim].center = self.walkers[i].at;
+        }
+        if self.playing {
+            self.time += 0.0016;
+            if self.time >= 1.0 {
+                self.time = 1.0;
+                self.playing = false;
+            }
+        }
+        if frame.is_multiple_of(30) {
+            self.clock += 1;
+            let now = self.clock;
+            self.speech
+                .iter_mut()
+                .filter(|s| s.as_ref().is_some_and(|(_, end)| *end < now))
+                .for_each(|s| *s = None);
+            if now.is_multiple_of(5) {
+                let pick = (hash(now as i32, 1, 9) * data::CHAT.len() as f32) as usize;
+                let (who, line) = data::CHAT[pick.min(data::CHAT.len() - 1)];
+                if !self.gone.contains(&who) {
+                    self.speak(Some(who), line);
+                }
+            } else if now.is_multiple_of(13) {
                 self.say(
-                    format!("{} oyuncu, 58 FPS, 61.204 varlık", self.online().len()),
+                    data::EVENTS[(now / 13) as usize % data::EVENTS.len()],
                     LineKind::Info,
                 );
             }
-            ("save", _) => self.say("Kayıt tamamlandı, 0,43 sn", LineKind::Info),
-            ("kick", Some(i)) => self.remove_player(i, "sunucudan atıldı"),
+        }
+        if matches!(self.page, Page::Map | Page::Damage) || frame.is_multiple_of(30) {
+            cx.notify();
+        }
+    }
+
+    pub fn accent(&self) -> gpui::Hsla {
+        c(if self.dim == 1 { AMBER } else { LIME })
+    }
+    pub fn view(&self) -> View {
+        self.views[self.dim]
+    }
+    pub fn online(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.people.len()).filter(|i| !self.gone.contains(i))
+    }
+    pub fn here(&self) -> Vec<usize> {
+        self.online()
+            .filter(|i| self.people[*i].dim == self.dim)
+            .collect()
+    }
+
+    pub fn say(&mut self, line: impl Into<SharedString>, kind: LineKind) {
+        let t = self.clock;
+        let time = format!("{:02}.{:02}", t / 3600 % 24, t / 60 % 60);
+        self.log.push_back((time.into(), line.into(), kind));
+        if self.log.len() > 120 {
+            self.log.pop_front();
+        }
+    }
+    pub fn speak(&mut self, who: Option<usize>, line: impl Into<SharedString>) {
+        let line = line.into();
+        self.say(
+            format!("{} {line}", who.map_or("Sunucu", |i| self.people[i].name)),
+            LineKind::Chat,
+        );
+        if let Some(i) = who {
+            self.speech[i] = Some((line.clone(), self.clock + 9));
+        }
+        self.chat.push_back((who, line));
+        if self.chat.len() > 60 {
+            self.chat.pop_front();
+        }
+        if self.page != Page::Chat {
+            self.unread = (self.unread + 1).min(99);
+        }
+    }
+
+    pub fn show(&mut self, player: usize) {
+        self.page = Page::Map;
+        self.dim = self.people[player].dim;
+        self.selected = Some(player);
+        self.views[self.dim].center = self.walkers[player].at;
+    }
+    pub fn remove(&mut self, player: usize, how: &str) {
+        self.gone.push(player);
+        if self.selected == Some(player) {
+            self.selected = None;
+            self.follow = false;
+        }
+        self.say(
+            format!("{} {how}", self.people[player].name),
+            LineKind::Warn,
+        );
+    }
+
+    pub fn run(&mut self, command: &str) {
+        let command = command.trim().trim_start_matches('/');
+        if command.is_empty() {
+            return;
+        }
+        self.say(command.to_string(), LineKind::Command);
+        let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
+        let known = self.online().find(|i| self.people[*i].name == rest);
+        match (name, known) {
+            ("say", _) if !rest.is_empty() => self.speak(None, rest.to_string()),
+            ("list", _) => {
+                let names: Vec<_> = self.online().map(|i| self.people[i].name).collect();
+                self.say(
+                    format!("{} kişi: {}", names.len(), names.join(", ")),
+                    LineKind::Info,
+                );
+            }
+            ("save-all", _) => self.say("Dünya kaydedildi", LineKind::Info),
+            ("time", _) => self.say("Saat değişti", LineKind::Info),
+            ("kick", Some(i)) => self.remove(i, "sunucudan atıldı"),
             ("kick", None) => self.say(format!("Oyuncu bulunamadı: {rest}"), LineKind::Warn),
-            ("help", _) => self.say("say, status, save, kick <oyuncu>", LineKind::Info),
             _ => self.say(
-                format!("Komut bulunamadı: {name}. help yazabilirsin."),
+                format!("Komut bulunamadı: {name}. say, list, save-all, time, kick"),
                 LineKind::Warn,
             ),
         }
     }
 
-    fn enter(&mut self, field: Field) {
-        match field {
-            Field::Menu => {
-                if let Some((page, ..)) = self.links().first() {
-                    self.page = *page;
-                    self.texts[field as usize].clear();
-                }
-            }
-            Field::Player => {
-                if let Some(i) = self.matching().first().copied() {
-                    self.show_on_map(i);
-                    self.texts[field as usize].clear();
-                }
-            }
-            Field::Command => {
-                let command = std::mem::take(&mut self.texts[field as usize]);
-                self.run_command(&command);
-            }
-        }
+    pub fn text(&self, field: Field) -> &str {
+        &self.texts[field as usize]
     }
-
-    fn on_field_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.modifiers.control || key.modifiers.platform {
             return;
         }
         let text = &mut self.texts[field as usize];
         match key.key.as_str() {
-            "enter" => self.enter(field),
+            "enter" => {
+                let text = std::mem::take(text);
+                match field {
+                    Field::Command => self.run(&text),
+                    Field::Say if !text.trim().is_empty() => self.speak(None, text),
+                    Field::Search => {
+                        let found = self.found(&text);
+                        if let Some(i) = found.first() {
+                            self.show(*i);
+                        }
+                        self.searching = false;
+                    }
+                    _ => {}
+                }
+            }
             "backspace" => {
                 text.pop();
             }
-            "escape" => text.clear(),
+            "escape" => {
+                text.clear();
+                self.searching = false;
+            }
             _ => match &key.key_char {
                 Some(typed) if !typed.chars().any(char::is_control) => text.push_str(typed),
                 _ => return,
@@ -434,8 +403,12 @@ impl Shell {
         cx.stop_propagation();
         cx.notify();
     }
-
-    /// Tek satırlık yazı alanının içi: odaklanınca imleç, boşken ipucu.
+    pub fn found(&self, needle: &str) -> Vec<usize> {
+        let needle = needle.trim().to_lowercase();
+        self.online()
+            .filter(|i| self.people[*i].name.to_lowercase().contains(&needle))
+            .collect()
+    }
     pub fn input(
         &self,
         field: Field,
@@ -449,12 +422,11 @@ impl Shell {
         div()
             .id(hint)
             .track_focus(&focus)
-            .on_key_down(cx.listener(move |this, event, _, cx| this.on_field_key(field, event, cx)))
+            .on_key_down(cx.listener(move |this, event, _, cx| this.on_key(field, event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, _, window, cx| {
                     window.focus(&focus, cx);
-                    cx.stop_propagation();
                     cx.notify();
                 }),
             )
@@ -466,10 +438,8 @@ impl Shell {
             .overflow_hidden()
             .whitespace_nowrap()
             .cursor_text()
-            .text_size(px(13.))
-            .text_color(theme::text())
             .when(text.is_empty() && !focused, |d| {
-                d.text_color(theme::dim()).child(hint)
+                d.text_color(white(0.55)).child(hint)
             })
             .when(!text.is_empty(), |d| {
                 d.child(SharedString::from(text.clone()))
@@ -478,537 +448,445 @@ impl Shell {
                 d.child(
                     div()
                         .ml(px(1.))
-                        .w(px(1.))
-                        .h(px(15.))
+                        .w(px(2.))
+                        .h(px(21.))
                         .flex_none()
-                        .bg(theme::text()),
+                        .bg(self.accent()),
                 )
             })
     }
 
-    /// Menü aramasına uyan sayfalar.
-    fn links(&self) -> Vec<Link> {
-        let needle = self.text(Field::Menu).to_lowercase();
-        GROUPS
-            .iter()
-            .flat_map(|(_, links)| links.iter().copied())
-            .filter(|(_, _, label)| label.to_lowercase().contains(&needle))
-            .collect()
+    /// Haritanın penceredeki yeri; buzlu camlar da bunu kullanır.
+    pub fn whole(&self) -> Bounds<Pixels> {
+        let view = self.view();
+        let at = view.place((0.0, 0.0), self.area);
+        bounds(
+            point(px(at.0), px(at.1)),
+            size(px(SIZE.0 * view.scale), px(SIZE.1 * view.scale)),
+        )
     }
 
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let searching = !self.text(Field::Menu).is_empty();
-        let found = self.links();
-        let mut nav: Vec<AnyElement> = Vec::new();
-        for (g, (label, links)) in GROUPS.iter().enumerate() {
-            let closed = self.closed_groups.contains(&g) && !searching;
-            nav.push(
+    /// Buzlu cam panel: arkasında haritanın bulanık kopyası, haritayla birlikte kayar.
+    pub fn glass(&self, radius: f32) -> Div {
+        let frost = self.grounds[self.dim].as_ref().map(|g| g.frost.clone());
+        let whole = self.whole();
+        div()
+            .occlude()
+            .rounded(px(radius))
+            .border_1()
+            .border_color(white(0.14))
+            .shadow_lg()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |area, _, window, _| {
+                        let corners = Corners::all(px(radius));
+                        if let Some(frost) = frost {
+                            let _ = window.paint_image(area, whole, corners, frost, 0, false);
+                        }
+                        window.paint_quad(fill(area, rgba(0x12161199)).corner_radii(corners));
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+
+    /// Bir sürgünün yerini kaydeden görünmez katman.
+    pub fn track(&self, index: usize) -> impl IntoElement {
+        let cell = self.tracks[index].clone();
+        canvas(move |area, _, _| cell.set(area), |_, _, _, _| ())
+            .absolute()
+            .inset_0()
+    }
+
+    pub fn drag(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let along = |cell: &Rc<Cell<Bounds<Pixels>>>, up: bool| {
+            let b = cell.get();
+            let part = if up {
+                1.0 - f32::from(at.y - b.origin.y) / f32::from(b.size.height).max(1.0)
+            } else {
+                f32::from(at.x - b.origin.x) / f32::from(b.size.width).max(1.0)
+            };
+            part.clamp(0.0, 1.0)
+        };
+        match &mut self.grab {
+            Some(Grab::Map { last, moved }) => {
+                let (dx, dy) = (f32::from(at.x - last.x), f32::from(at.y - last.y));
+                *last = at;
+                *moved += dx.hypot(dy);
+                self.follow = false;
+                let area = self.area;
+                self.views[self.dim].pan(dx, dy, area);
+            }
+            Some(Grab::Rule(i)) => self.rules[*i] = along(&self.tracks[*i], true).max(0.05),
+            Some(Grab::Split) => self.split = (f32::from(at.x) / self.area.0).clamp(0.08, 0.92),
+            Some(Grab::Time) => {
+                self.time = along(&self.tracks[4], false);
+                self.playing = false;
+            }
+            None => return,
+        }
+        cx.notify();
+    }
+
+    fn header(&self, title: SharedString, about: String) -> impl IntoElement {
+        div()
+            .absolute()
+            .left(px(36.))
+            .top(px(24.))
+            .child(
                 div()
-                    .id(*label)
+                    .text_size(px(34.))
+                    .line_height(px(40.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(title),
+            )
+            .child(soft(15., about))
+    }
+
+    fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = DOCK
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &(page, glyph, color, label))| {
+                let on = page == self.page;
+                let side = if on { 70. } else { 60. };
+                let badge = match page {
+                    Page::Chat if self.unread > 0 && !on => Some(self.unread),
+                    Page::Damage if !self.restored && !on => Some(1),
+                    _ => None,
+                };
+                let dark = page == Page::Chat;
+                let item = div()
+                    .id(label)
+                    .relative()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(px(5.))
-                    .px(px(6.))
-                    .pt(px(if g == 0 { 14. } else { 18. }))
-                    .pb(px(5.))
+                    .justify_center()
+                    .size(px(side))
+                    .rounded(px(side * 0.32))
+                    .bg(c(color))
                     .cursor_pointer()
+                    .when(on, |d| {
+                        d.mt(px(-28.)).shadow_lg().child(
+                            div()
+                                .absolute()
+                                .top(px(-34.))
+                                .left(px(-35.))
+                                .w(px(140.))
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    bold(13., label)
+                                        .px(px(11.))
+                                        .py(px(4.))
+                                        .rounded(px(12.))
+                                        .bg(rgba(0x121611D0)),
+                                ),
+                        )
+                    })
+                    .when(!on, |d| d.hover(|s| s.mt(px(-10.))).tooltip(tip(label)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        match this.closed_groups.iter().position(|c| *c == g) {
-                            Some(at) => {
-                                this.closed_groups.remove(at);
-                            }
-                            None => this.closed_groups.push(g),
+                        this.page = page;
+                        if page == Page::Chat {
+                            this.unread = 0;
+                        }
+                        if page == Page::Damage {
+                            this.dim = 0;
                         }
                         cx.notify();
                     }))
-                    .child(small(*label))
-                    .child(icon("caret-down", 9., theme::dim()))
-                    .into_any_element(),
-            );
-            for &(page, glyph, label) in links.iter().filter(|l| !closed && found.contains(l)) {
-                let on = page == self.page;
-                let color = if on { theme::text() } else { theme::soft() };
-                nav.push(
-                    div()
-                        .id(label)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(10.))
-                        .h(px(29.))
-                        .px(px(8.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .text_size(px(13.5))
-                        .text_color(color)
-                        .when(on, |d| d.bg(theme::active()))
-                        .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.page = page;
-                            this.menu = None;
-                            cx.notify();
-                        }))
-                        .child(icon(glyph, 15., color))
-                        .child(label)
-                        .into_any_element(),
-                );
-            }
-        }
-        let key = |text: &'static str| {
-            div()
-                .px(px(5.))
-                .rounded(px(3.))
-                .bg(theme::active())
-                .text_size(px(11.))
-                .line_height(px(17.))
-                .text_color(theme::soft())
-                .child(text)
-        };
-        let (state, color) = match self.server().state {
-            State::Running => ("Çalışıyor", theme::green()),
-            State::Restarting => ("Açılıyor", theme::orange()),
-            State::Stopped => ("Kapalı", theme::dim()),
-        };
-        let stopped = self.server().state == State::Stopped;
+                    .child(icon(
+                        glyph,
+                        side * 0.5,
+                        if dark { c(0x3A2A00) } else { gpui::white() },
+                    ))
+                    .when_some(badge, |d, count| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(-6.))
+                                .top(px(-6.))
+                                .min_w(px(23.))
+                                .h(px(23.))
+                                .px(px(6.))
+                                .rounded_full()
+                                .bg(c(RED))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(bold(13., count.to_string())),
+                        )
+                    })
+                    .into_any_element();
+                let gap =
+                    (i == 5).then(|| div().w(px(1.)).h(px(46.)).bg(white(0.2)).into_any_element());
+                gap.into_iter().chain([item])
+            });
         div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(24.))
+            .flex()
+            .justify_center()
+            .child(
+                self.glass(32.)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(11.))
+                    .h(px(92.))
+                    .px(px(16.))
+                    .children(items),
+            )
+    }
+
+    fn corner(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let control =
+            |id: &'static str, glyph: &'static str, side: f32, area: WindowControlArea| {
+                div()
+                    .id(id)
+                    .window_control_area(area)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(42.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(white(0.16)))
+                    .child(icon(glyph, side, gpui::white()))
+            };
+        let found = self.found(self.text(Field::Search));
+        let list = self.searching && !self.text(Field::Search).is_empty();
+        div()
+            .absolute()
+            .right(px(28.))
+            .top(px(28.))
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(214.))
-            .h_full()
-            .bg(theme::side())
+            .items_end()
+            .gap(px(8.))
+            .child(
+                self.glass(26.)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .h(px(52.))
+                    .px(px(6.))
+                    .when(self.searching, |d| {
+                        d.child(
+                            div()
+                                .w(px(180.))
+                                .h_full()
+                                .pl(px(16.))
+                                .text_size(px(16.))
+                                .child(self.input(Field::Search, "Oyuncu ara", window, cx)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("search")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(42.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(white(0.16)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.searching ^= true;
+                                if this.searching {
+                                    window.focus(&this.focus[Field::Search as usize], cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon("magnifying-glass", 20., gpui::white())),
+                    )
+                    .child(
+                        control("min", "minus", 20., WindowControlArea::Min)
+                            .on_click(|_, w, _| w.minimize_window()),
+                    )
+                    .child(
+                        control("max", "square", 16., WindowControlArea::Max)
+                            .on_click(|_, w, _| w.zoom_window()),
+                    )
+                    .child(
+                        control("close", "x", 20., WindowControlArea::Close)
+                            .on_click(|_, w, _| w.remove_window()),
+                    ),
+            )
+            .when(list, |d| {
+                d.child(self.glass(22.).relative().w(px(250.)).p(px(8.)).children(
+                    found.into_iter().take(6).map(|i| {
+                        div()
+                            .id(("found", i))
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .gap(px(11.))
+                            .p(px(7.))
+                            .rounded(px(14.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(white(0.14)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show(i);
+                                this.searching = false;
+                                cx.notify();
+                            }))
+                            .child(crate::ui::head(&self.art.faces[i], 34.))
+                            .child(bold(15., self.people[i].name))
+                    }),
+                ))
+            })
+    }
+
+    /// Sürükleme bütün pencerede dinlenir; fare bir panelin üstünden geçince kopmasın.
+    fn drag_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = cx.entity().downgrade();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moving = shell.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    let _ = moving.update(cx, |this, cx| {
+                        if this.grab.is_some() && e.pressed_button.is_none() {
+                            this.grab = None;
+                        }
+                        this.drag(e.position, cx);
+                    });
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.bubble() {
+                        let _ = shell.update(cx, |this, _| {
+                            // Haritadaki tıklamayı harita kendisi sonuçlandırır.
+                            if !matches!(this.grab, Some(Grab::Map { .. })) {
+                                this.grab = None;
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+    }
+
+    /// Harita ve üstündeki koyu geçiş. `dim` sayfalarda harita bulanıktır.
+    fn backdrop(&self, blurred: bool) -> impl IntoElement {
+        let ground = self.grounds[self.dim].clone();
+        let whole = self.whole();
+        canvas(
+            |_, _, _| (),
+            move |area, _, window, _| {
+                if let Some(ground) = ground {
+                    let image = if blurred { ground.frost } else { ground.full };
+                    let _ = window.paint_image(whole, whole, Corners::default(), image, 0, false);
+                }
+                if blurred {
+                    window.paint_quad(fill(area, rgba(0x0A0F0870)));
+                }
+                let mut shade = |top: bool, height: f32, alpha: f32| {
+                    let h = px(height);
+                    let y = if top { px(0.) } else { area.size.height - h };
+                    let (a, b) = (gpui::black().opacity(alpha), gpui::black().opacity(0.0));
+                    let (a, b) = if top { (a, b) } else { (b, a) };
+                    let paint =
+                        linear_gradient(180., linear_color_stop(a, 0.), linear_color_stop(b, 1.));
+                    window.paint_quad(fill(
+                        bounds(point(px(0.), y), size(area.size.width, h)),
+                        paint,
+                    ));
+                };
+                shade(true, 190., 0.52);
+                shade(false, 240., 0.5);
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        self.area = (f32::from(viewport.width), f32::from(viewport.height));
+        let area = self.area;
+        self.views[self.dim].fit(area);
+
+        let count = self.online().count();
+        let away = self.online().filter(|i| self.people[*i].dim == 1).count();
+        let on = self.plugins.iter().filter(|p| p.on).count();
+        let (title, about): (&str, String) = match self.page {
+            Page::Map if self.dim == 0 => ("Köy SMP", format!("{count} kişi oyunda, 214. gün")),
+            Page::Map => (
+                "Köy SMP",
+                format!(
+                    "{}, {} kişi burada",
+                    data::DIMS[self.dim],
+                    self.here().len()
+                ),
+            ),
+            Page::Players => (
+                "Oyuncular",
+                format!("{count} kişi oyunda, {away} kişi Nether'da"),
+            ),
+            Page::Chat => ("Sohbet", "Yazdığını oyundaki herkes görür".into()),
+            Page::Damage => (
+                "Baran'ın evini kim yıktı?",
+                "Dün gece 23.12, 214 blok eksik".into(),
+            ),
+            Page::Console => ("Konsol", "Köy SMP, 25565".into()),
+            Page::Plugins => (
+                "Eklentiler",
+                format!("Paper, {} eklentinin {on} tanesi açık", self.plugins.len()),
+            ),
+            Page::Worlds => ("Dünyalar", "Üç dünya, toplam 6,8 GB".into()),
+            Page::Backups => ("Yedekler", "Bir ana dön, dünya o hâline gelsin".into()),
+            Page::Settings => ("Ayarlar", "Değişenler hemen uygulanır".into()),
+        };
+        let body: AnyElement = match self.page {
+            Page::Map => self.map_page(cx),
+            Page::Players => self.players_page(cx),
+            Page::Chat => self.chat_page(window, cx),
+            Page::Damage => self.damage_page(cx),
+            Page::Console => self.console_page(window, cx),
+            Page::Plugins => self.plugins_page(cx),
+            Page::Worlds => self.worlds_page(cx),
+            Page::Backups => self.backups_page(cx),
+            Page::Settings => self.settings_page(cx),
+        };
+        let blurred = !matches!(self.page, Page::Map | Page::Damage);
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(c(0x1C2B16))
+            .text_color(gpui::white())
+            .font_family("Geist")
+            .text_size(px(15.))
+            .line_height(px(20.))
+            .child(self.drag_listener(cx))
+            .child(self.backdrop(blurred))
+            .child(body)
+            // Pencere üstten tutulup taşınır.
             .child(
                 div()
                     .id("drag")
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(9.))
-                    .h(px(58.))
-                    .pl(px(18.))
-                    .pr(px(14.))
-                    .child(logo())
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("SliceGame"),
-                    )
-                    .child(self.fold(cx)),
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(22.)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(32.))
-                    .mx(px(14.))
-                    .px(px(10.))
-                    .rounded(px(6.))
-                    .bg(theme::field())
-                    .child(icon("magnifying-glass", 13., theme::dim()))
-                    .child(self.input(Field::Menu, "Ara", window, cx))
-                    .child(key("ctrl"))
-                    .child(key("f")),
-            )
-            .child(
-                div()
-                    .id("nav")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(12.))
-                    .gap(px(1.))
-                    .children(nav),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(px(50.))
-                    .mx(px(14.))
-                    .border_t_1()
-                    .border_color(theme::line())
-                    .child(div().size(px(7.)).rounded_full().bg(color))
-                    .child(
-                        div()
-                            .flex_1()
-                            .pl(px(4.))
-                            .text_size(px(12.5))
-                            .text_color(theme::soft())
-                            .child(state),
-                    )
-                    .when(!stopped, |d| {
-                        d.child(
-                            glyph(
-                                "restart",
-                                "arrow-clockwise",
-                                "Yeniden başlat",
-                                theme::soft(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_state(State::Restarting);
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            glyph("stop", "stop", "Sunucuyu durdur", theme::red()).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.set_state(State::Stopped);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
-                    .when(stopped, |d| {
-                        d.child(
-                            glyph("start", "play", "Sunucuyu başlat", theme::green()).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.set_state(State::Restarting);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    }),
-            )
-    }
-
-    /// Menüyü kapatıp açan düğme.
-    pub fn fold(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        glyph("fold", "sidebar-simple", "Menü", theme::dim())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open ^= true;
-                cx.notify();
-            }))
-    }
-
-    /// Sunucu seçici: haritanın ve bütün sayfaların sol üstünde.
-    pub fn server_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("server")
-            .occlude()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(34.))
-            .px(px(12.))
-            .rounded(px(6.))
-            .bg(theme::float())
-            .hover(|s| s.bg(theme::float_hover()))
-            .cursor_pointer()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.picker ^= true;
-                this.menu = None;
-                cx.notify();
-            }))
-            .child(self.server().name)
-            .child(icon("caret-down", 10., theme::soft()))
-    }
-
-    fn picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for game in &GAMES {
-            rows.push(
-                small(game.name)
-                    .px(px(9.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .into_any_element(),
-            );
-            if game.servers.is_empty() {
-                rows.push(
-                    div()
-                        .px(px(9.))
-                        .pb(px(8.))
-                        .text_size(px(13.))
-                        .text_color(theme::dim())
-                        .child("Yakında")
-                        .into_any_element(),
-                );
-            }
-            for i in game.servers.clone() {
-                let server = &self.servers[i];
-                let on = i == self.current;
-                let color = match server.state {
-                    State::Running => theme::green(),
-                    State::Restarting => theme::orange(),
-                    State::Stopped => theme::dim(),
-                };
-                rows.push(
-                    div()
-                        .id(("server-row", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .h(px(32.))
-                        .px(px(9.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .text_size(px(13.))
-                        .when(on, |d| d.bg(theme::float_hover()))
-                        .hover(|s| s.bg(theme::float_hover()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.current = i;
-                            this.picker = false;
-                            cx.notify();
-                        }))
-                        .child(div().size(px(7.)).rounded_full().bg(color))
-                        .child(div().flex_1().child(server.name))
-                        .child(small(server.address.rsplit(':').next().unwrap_or_default()))
-                        .into_any_element(),
-                );
-            }
-        }
-        let left = if self.open { 214. } else { 0. } + 14.;
-        div()
-            .occlude()
-            .absolute()
-            .left(px(left))
-            .top(px(54.))
-            .w(px(236.))
-            .p(px(5.))
-            .rounded(px(8.))
-            .bg(theme::panel())
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.picker = false;
-                cx.notify();
-            }))
-            .children(rows)
-    }
-
-    /// Sağ üstteki oyuncu araması ve pencere düğmeleri.
-    pub fn corner(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let control = |id: &'static str, glyph: &'static str, label, side: f32, area| {
-            div()
-                .id(id)
-                .window_control_area(area)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(34.))
-                .h_full()
-                .cursor_pointer()
-                .tooltip(tip(label))
-                .hover(|s| s.bg(theme::float_hover()))
-                .child(icon(glyph, side, theme::soft()))
-        };
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(8.))
-            .h(px(34.))
-            .child(
-                div()
-                    .occlude()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .w(px(206.))
-                    .h_full()
-                    .px(px(11.))
-                    .rounded(px(6.))
-                    .bg(theme::float())
-                    .child(icon("magnifying-glass", 13., theme::dim()))
-                    .child(self.input(Field::Player, "Oyuncu ya da SteamID", window, cx)),
-            )
-            .when(!cfg!(target_os = "macos"), |d| {
-                d.child(
-                    div()
-                        .occlude()
-                        .flex()
-                        .h_full()
-                        .rounded(px(6.))
-                        .overflow_hidden()
-                        .bg(theme::float())
-                        .child(
-                            control("min", "minus", "Küçült", 12., WindowControlArea::Min)
-                                .on_click(|_, window, _| window.minimize_window()),
-                        )
-                        .child(
-                            control("max", "square", "Büyüt", 11., WindowControlArea::Max)
-                                .on_click(|_, window, _| window.zoom_window()),
-                        )
-                        .child(
-                            control("close", "x", "Kapat", 12., WindowControlArea::Close)
-                                .on_click(|_, window, _| window.remove_window()),
-                        ),
-                )
-            })
-    }
-
-    fn context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (at, target) = self.menu?;
-        type Act = fn(&mut Shell, Target);
-        let items: &[(&'static str, &'static str, Act)] = match target {
-            Target::Player(_) => &[
-                ("crosshair-simple", "Haritada göster", |s, t| {
-                    if let Target::Player(i) = t {
-                        s.show_on_map(i);
-                    }
-                }),
-                ("backpack", "Envanteri konsola yaz", |s, t| {
-                    if let Target::Player(i) = t {
-                        s.say(
-                            format!("{}: AK-47, 214 mermi, 6 şırınga, 1.200 odun", PLAYERS[i]),
-                            LineKind::Info,
-                        );
-                        s.page = Page::Console;
-                    }
-                }),
-                ("speaker-slash", "30 dakika sustur", |s, t| {
-                    if let Target::Player(i) = t {
-                        s.say(
-                            format!("{} 30 dakika susturuldu", PLAYERS[i]),
-                            LineKind::Warn,
-                        );
-                    }
-                }),
-                ("sign-out", "Sunucudan at", |s, t| {
-                    if let Target::Player(i) = t {
-                        s.remove_player(i, "sunucudan atıldı");
-                    }
-                }),
-                ("lock", "Yasakla", |s, t| {
-                    if let Target::Player(i) = t {
-                        s.remove_player(i, "yasaklandı");
-                    }
-                }),
-            ],
-            Target::Ground(_) => &[
-                ("navigation-arrow", "Buraya ışınlan", |s, t| {
-                    if let Target::Ground(p) = t {
-                        s.say(
-                            format!("{} karesine ışınlandın", grid_name(p)),
-                            LineKind::Info,
-                        );
-                    }
-                }),
-                ("package", "Airdrop çağır", |s, t| {
-                    if let Target::Ground(p) = t {
-                        s.drops.push(("package", "Airdrop", p));
-                        s.say(
-                            format!("{} karesine airdrop yola çıktı", grid_name(p)),
-                            LineKind::Info,
-                        );
-                    }
-                }),
-                ("paw-print", "Ayı yerleştir", |s, t| {
-                    if let Target::Ground(p) = t {
-                        s.drops.push(("paw-print", "Ayı", p));
-                        s.say(
-                            format!("{} karesine ayı yerleştirildi", grid_name(p)),
-                            LineKind::Info,
-                        );
-                    }
-                }),
-                ("x", "İşaretleri temizle", |s, _| s.drops.clear()),
-            ],
-        };
-        let title = match target {
-            Target::Player(i) => PLAYERS[i].to_string(),
-            Target::Ground(p) => format!("{} karesi", grid_name(p)),
-        };
-        let rows = items.iter().map(|&(glyph, label, act)| {
-            div()
-                .id(label)
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .h(px(30.))
-                .px(px(9.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .text_size(px(13.))
-                .hover(|s| s.bg(theme::float_hover()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    act(this, target);
-                    this.menu = None;
-                    cx.notify();
-                }))
-                .child(icon(glyph, 14., theme::soft()))
-                .child(label)
-        });
-        let height = px(40. + 30. * items.len() as f32);
-        let area = window.viewport_size();
-        Some(
-            div()
-                .occlude()
-                .absolute()
-                .left(at.x.min(area.width - px(208.)))
-                .top(at.y.min(area.height - height - px(8.)))
-                .w(px(200.))
-                .p(px(5.))
-                .rounded(px(8.))
-                .bg(theme::panel())
-                .shadow_lg()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    cx.notify();
-                }))
-                .child(small(title).px(px(9.)).py(px(5.)))
-                .children(rows)
-                .into_any_element(),
-        )
-    }
-}
-
-fn logo() -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .justify_center()
-        .items_center()
-        .gap(px(2.))
-        .size(px(20.))
-        .rounded(px(5.))
-        .bg(theme::orange())
-        .children(
-            [9., 11., 7.].map(|w| div().w(px(w)).h(px(2.)).rounded(px(1.)).bg(theme::field())),
-        )
-}
-
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.page {
-            Page::Map => self.map_page(window, cx),
-            _ => self.list_page(window, cx),
-        };
-        div()
-            .track_focus(&self.root)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let key = &event.keystroke;
-                if key.key == "f" && (key.modifiers.control || key.modifiers.platform) {
-                    this.open = true;
-                    window.focus(&this.focus[Field::Menu as usize], cx);
-                    cx.notify();
-                }
-            }))
-            .relative()
-            .flex()
-            .size_full()
-            .bg(theme::page())
-            .text_color(theme::text())
-            .font_family("Inter")
-            .line_height(px(20.))
-            .when(self.open, |d| d.child(self.sidebar(window, cx)))
-            .child(div().flex().flex_1().min_w_0().h_full().child(body))
-            .when(self.picker, |d| d.child(self.picker(cx)))
-            .children(self.context_menu(window, cx))
+            .child(self.header(title.into(), about))
+            .child(self.dock(cx))
+            .child(self.corner(window, cx))
     }
 }

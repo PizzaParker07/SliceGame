@@ -1,0 +1,365 @@
+//! Kodla çizilen küçük resimler: oyuncu yüzleri, eşyalar, buzlu cam ve yıkık ev.
+//! Oyunun hiçbir dosyası kullanılmaz.
+
+use std::sync::Arc;
+
+use gpui::RenderImage;
+use image::{RgbaImage, imageops};
+
+pub type Picture = Arc<RenderImage>;
+
+pub fn picture(mut pixels: RgbaImage) -> Picture {
+    // GPUI mavi önce bekliyor.
+    for p in pixels.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+}
+
+/// Piksel resmi bulanıklaşmadan büyütür.
+fn crisp(small: &RgbaImage, times: u32) -> Picture {
+    let (w, h) = small.dimensions();
+    picture(imageops::resize(
+        small,
+        w * times,
+        h * times,
+        imageops::FilterType::Nearest,
+    ))
+}
+
+fn rgba(hex: u32) -> image::Rgba<u8> {
+    image::Rgba([(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255])
+}
+
+pub fn hash(a: i32, b: i32, seed: i32) -> f32 {
+    let mut h = (a as u32)
+        .wrapping_mul(0x8DA6_B343)
+        .wrapping_add((b as u32).wrapping_mul(0xD816_3841))
+        .wrapping_add((seed as u32).wrapping_mul(0x9E37_79B9));
+    h = (h ^ (h >> 13)).wrapping_mul(0x5BD1_E995);
+    ((h ^ (h >> 15)) & 0xFFFF) as f32 / 65535.0
+}
+
+/// 8×8 oyuncu yüzü.
+pub fn face(i: usize) -> Picture {
+    const SKIN: [u32; 5] = [0xF0C39A, 0xD9A077, 0xB9784F, 0x8A5636, 0xF7D5B5];
+    const HAIR: [u32; 8] = [
+        0x3B2414, 0x1D1A1A, 0xA8642A, 0xD8B04A, 0xB8341F, 0x5F3F8F, 0x2A5F8F, 0xE6E0D6,
+    ];
+    const EYES: [u32; 4] = [0x2F6FD0, 0x3F8F3A, 0x5B3A1E, 0x7A3FC0];
+    let skin = SKIN[(i * 3 + 1) % 5];
+    let hair = HAIR[if i == 3 { 4 } else { (i * 5 + 2) % 8 }];
+    let (long, beard, band) = (i.is_multiple_of(3) || i == 5, i % 4 == 1, i % 5 == 4);
+    let face = RgbaImage::from_fn(8, 8, |x, y| {
+        let edge = x == 0 || x == 7;
+        let mut c = skin;
+        if y < 2 || (y == 2 && (edge || hash(x as i32, i as i32, 3) > 0.55)) || (long && edge) {
+            c = hair;
+        }
+        match (x, y) {
+            (1 | 6, 4) => c = 0xFFFFFF,
+            (2 | 5, 4) => c = EYES[i % 4],
+            (3 | 4, 6) => c = if beard { hair } else { 0xA8493C },
+            (2..=5, 6) | (_, 7) if beard => c = hair,
+            (_, 2) if band => c = 0xE23B3B,
+            _ => {}
+        }
+        let shade = 0.93 + hash(x as i32, y as i32, i as i32) * 0.09;
+        image::Rgba(rgba(c).0.map(|v| (v as f32 * shade) as u8))
+    });
+    let mut face = face;
+    face.pixels_mut().for_each(|p| p.0[3] = 255);
+    crisp(&face, 14)
+}
+
+fn sprite(rows: &[&str], colors: &[(char, u32)]) -> Picture {
+    let width = rows.iter().map(|r| r.len()).max().unwrap_or(1) as u32;
+    let mut out = RgbaImage::new(width, rows.len() as u32);
+    for (y, row) in rows.iter().enumerate() {
+        for (x, key) in row.chars().enumerate() {
+            if let Some((_, hex)) = colors.iter().find(|(c, _)| *c == key) {
+                out.put_pixel(x as u32, y as u32, rgba(*hex));
+            }
+        }
+    }
+    crisp(&out, 9)
+}
+
+/// Üç yüzü görünen küp.
+fn block(top: u32, left: u32, right: u32) -> Picture {
+    let side = 88.0f32;
+    picture(RgbaImage::from_fn(88, 88, |x, y| {
+        let (u, v) = (x as f32 / side * 2.0 - 1.0, y as f32 / side * 2.0 - 1.0);
+        let a = u.abs();
+        if a > 0.92 {
+            return image::Rgba([0; 4]);
+        }
+        let speck = 0.93 + hash(x as i32 / 8, y as i32 / 8, 5) * 0.12;
+        let slope = a / 0.92 * 0.46;
+        let face = if v > -0.92 + slope && v < -slope {
+            top
+        } else if v >= -slope && v < 0.92 - slope {
+            if u < 0.0 { left } else { right }
+        } else {
+            return image::Rgba([0; 4]);
+        };
+        let mut c = rgba(face);
+        c.0[..3]
+            .iter_mut()
+            .for_each(|p| *p = (*p as f32 * speck).min(255.0) as u8);
+        c
+    }))
+}
+
+/// Çantada görünen eşyalar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(usize)]
+pub enum Thing {
+    Sword,
+    Pickaxe,
+    Bow,
+    Bread,
+    Apple,
+    Diamond,
+    Torch,
+    Pearl,
+    Stone,
+    Planks,
+    Log,
+    Grass,
+    Sand,
+    Glass,
+    Obsidian,
+    Tnt,
+}
+
+pub struct Art {
+    pub faces: Vec<Picture>,
+    pub things: Vec<Picture>,
+    pub heart: [Picture; 2],
+    pub food: [Picture; 2],
+    pub ruin: Picture,
+}
+
+impl Art {
+    pub fn new(faces: usize) -> Self {
+        const HEART: [&str; 7] = [
+            ".11.11.", "1221221", "1322221", "1222221", ".12221.", "..121..", "...1...",
+        ];
+        const LEG: [&str; 7] = [
+            "...111.", "..12221", ".122321", ".122221", ".12221.", "4.111..", "44.....",
+        ];
+        let teal = [
+            ('1', 0x25A89F),
+            ('2', 0xA4F7F0),
+            ('3', 0x17615D),
+            ('4', 0x6B4A26),
+        ];
+        let faint = [
+            ('1', 0x1A1F18),
+            ('2', 0x4A5147),
+            ('3', 0x4A5147),
+            ('4', 0x1A1F18),
+        ];
+        let things = vec![
+            sprite(
+                &[
+                    "........11",
+                    ".......121",
+                    "......121.",
+                    ".....121..",
+                    "3...121...",
+                    "33.121....",
+                    ".3321.....",
+                    "..33......",
+                    ".4.33.....",
+                    "4...3.....",
+                ],
+                &teal,
+            ),
+            sprite(
+                &[
+                    "..11111...",
+                    ".1222221..",
+                    "1.....421.",
+                    ".....4.121",
+                    "....4...21",
+                    "...4....21",
+                    "..4.....21",
+                    ".4......1.",
+                    "4.........",
+                ],
+                &teal,
+            ),
+            sprite(
+                &[
+                    "...4444...",
+                    "..4...14..",
+                    ".4.....14.",
+                    ".......1.4",
+                    "......1..4",
+                    ".....1...4",
+                    "....1....4",
+                    ".1.1...4..",
+                    "..1..44...",
+                    "4444......",
+                ],
+                &[('1', 0xE8E8E8), ('4', 0x8A6234)],
+            ),
+            sprite(
+                &[
+                    "......111.",
+                    "....112221",
+                    "..11222321",
+                    ".122232221",
+                    "122322221.",
+                    "12222221..",
+                    ".111111...",
+                ],
+                &[('1', 0x7A4A18), ('2', 0xD1953F), ('3', 0xEDC27A)],
+            ),
+            sprite(
+                &[
+                    "....44....",
+                    "...45.....",
+                    ".111.111..",
+                    "1232122211",
+                    "1322222221",
+                    "1222222221",
+                    "1222222221",
+                    ".12222221.",
+                    "..111111..",
+                ],
+                &[
+                    ('1', 0x8F1717),
+                    ('2', 0xE02C2C),
+                    ('3', 0xFF9A8A),
+                    ('4', 0x6B4A26),
+                    ('5', 0x4F9C34),
+                ],
+            ),
+            sprite(
+                &[
+                    "..111111..",
+                    ".12233221.",
+                    "1223322221",
+                    "1233222221",
+                    ".12222221.",
+                    "..122221..",
+                    "...1221...",
+                    "....11....",
+                ],
+                &[('1', 0x1E9FA6), ('2', 0x54E0DC), ('3', 0xD8FFFB)],
+            ),
+            sprite(
+                &[
+                    "..33..", ".3223.", ".3223.", "..33..", "..44..", "..45..", "..44..", "..45..",
+                ],
+                &[
+                    ('2', 0xFFF3A8),
+                    ('3', 0xFFB12E),
+                    ('4', 0x8A6234),
+                    ('5', 0x6B4A26),
+                ],
+            ),
+            sprite(
+                &[
+                    "..1111..", ".123321.", "12332221", "13322221", "12222221", "12222121",
+                    ".122221.", "..1111..",
+                ],
+                &[('1', 0x0C4A44), ('2', 0x1F8F80), ('3', 0x8FE8D4)],
+            ),
+            block(0xA3A3A3, 0x7D7D7D, 0x5F5F5F),
+            block(0xC99B5A, 0xA57A42, 0x805B2E),
+            block(0xB08A55, 0x5D4527, 0x463318),
+            block(0x7CBA45, 0x7A5534, 0x5F4027),
+            block(0xEADFAA, 0xCDBF86, 0xAA9C68),
+            block(0xD8F0F5, 0xA9D3DE, 0x8BBCCB),
+            block(0x3A2C55, 0x1F1633, 0x140D24),
+            block(0xF0DDC8, 0xD8392B, 0xA82318),
+        ];
+        Self {
+            faces: (0..faces).map(face).collect(),
+            things,
+            heart: [
+                sprite(&HEART, &[('1', 0x5A0F0F), ('2', 0xF0302A), ('3', 0xFFB0A4)]),
+                sprite(&HEART, &faint),
+            ],
+            food: [
+                sprite(
+                    &LEG,
+                    &[
+                        ('1', 0x5C3312),
+                        ('2', 0xB9692A),
+                        ('3', 0xE8A35E),
+                        ('4', 0xEFE3CC),
+                    ],
+                ),
+                sprite(&LEG, &faint),
+            ],
+            ruin: ruin(),
+        }
+    }
+
+    pub fn thing(&self, thing: Thing) -> &Picture {
+        &self.things[thing as usize]
+    }
+}
+
+/// Yıkılan evin yerinde kalan çukur; blok başına 6 piksel, kenarları saydam.
+fn ruin() -> Picture {
+    let small = RgbaImage::from_fn(RUIN.0 * 6, RUIN.1 * 6, |px, py| {
+        let (i, j) = (
+            px as i32 / 6 - RUIN.0 as i32 / 2,
+            py as i32 / 6 - RUIN.1 as i32 / 2,
+        );
+        let d = (i as f32 / 10.0).hypot(j as f32 / 7.0) + hash(i, j, 1) * 0.42;
+        if d > 1.05 {
+            return image::Rgba([0; 4]);
+        }
+        let (lx, ly) = (px % 6, py % 6);
+        if hash(i, j, 5) > 0.93 && d < 0.9 && (1..5).contains(&lx) && (1..5).contains(&ly) {
+            let core = (2..4).contains(&lx) && (2..4).contains(&ly);
+            return rgba(if core { 0xFFE07A } else { 0xFF8A2A });
+        }
+        let mix = match d {
+            d if d < 0.42 => [0x3D3A38, 0x4A4643, 0x2F2C2A],
+            d if d < 0.8 => [0x6B4A2C, 0x7D5836, 0x59401F],
+            _ => [0x8B8B8B, 0x6F4D2D, 0x5F8F36],
+        };
+        let c = rgba(mix[(hash(px as i32, py as i32, 3) * 2.99) as usize]);
+        let dark = if hash(i, j, 7) > 0.5 && ly < 2 {
+            0.7
+        } else {
+            1.0
+        };
+        image::Rgba([
+            (c.0[0] as f32 * dark) as u8,
+            (c.0[1] as f32 * dark) as u8,
+            (c.0[2] as f32 * dark) as u8,
+            255,
+        ])
+    });
+    crisp(&small, 5)
+}
+/// Çukurun kapladığı alan, blok.
+pub const RUIN: (u32, u32) = (26, 20);
+
+/// Haritanın bulanık kopyası. Küçük tutulur, ekrana gerilince kendiliğinden yumuşar.
+pub fn frosted(map: &RgbaImage) -> Picture {
+    let small = imageops::resize(map, 150, 95, imageops::FilterType::Triangle);
+    picture(imageops::blur(&small, 1.6))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_thing_has_a_picture() {
+        let art = Art::new(3);
+        assert_eq!(art.things.len(), Thing::Tnt as usize + 1);
+        assert_eq!(art.faces.len(), 3);
+        assert!(art.thing(Thing::Tnt).size(0).width.0 > 0);
+    }
+}
