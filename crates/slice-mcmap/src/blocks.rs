@@ -574,7 +574,7 @@ fn shaped(space: &str, name: &str, props: Props) -> Option<Style> {
 
 /// Adındaki kelimelerden rengi çıkan malzemeler. Önce yazılan kazanır: "exposed_copper" bakır değil
 /// kararmış bakırdır, "copper_ore" ise önce cevher olarak ele alınır.
-const MATERIALS: [(&str, u32); 124] = [
+const MATERIALS: [(&str, u32); 128] = [
     ("exposed", 0xa17e68),
     ("weathered", 0x6c9a6e),
     ("oxidized", 0x52a284),
@@ -675,6 +675,10 @@ const MATERIALS: [(&str, u32); 124] = [
     ("porcelain", 0xeeeae4),
     ("thatch", 0xb99a4e),
     ("straw", 0xcfae4a),
+    ("compost", 0x5a4029),
+    ("manure", 0x5a4029),
+    ("canvas", 0xd8cba8),
+    ("rope", 0xb39a66),
     ("hay", 0xc6a22c),
     ("wicker", 0xb08a52),
     ("leather", 0x8a5632),
@@ -728,6 +732,85 @@ const MOD_WOODS: [(&str, u32, u32); 20] = [
     ("jacaranda", 0xcab09a, 0x7a6a62),
 ];
 
+/// Yiyecek ve ekinler: sandık, çuval ya da balyada malzemeden önce gelir.
+const FOODS: [(&str, u32); 58] = [
+    ("sweet_potato", 0xb8623a),
+    ("sweet_berry", 0xb0242c),
+    ("glow_berry", 0xf0a83a),
+    ("golden_apple", 0xf4d03c),
+    ("rice", 0xe2d6a8),
+    ("carrot", 0xe8862a),
+    ("tomato", 0xcf3a26),
+    ("potato", 0xc9a35a),
+    ("beetroot", 0x8c2a3c),
+    ("beet", 0x8c2a3c),
+    ("cabbage", 0x8fb84e),
+    ("lettuce", 0x86b83e),
+    ("spinach", 0x3f7a30),
+    ("kale", 0x4a7a3c),
+    ("broccoli", 0x4f8a3a),
+    ("cauliflower", 0xe6e0c8),
+    ("onion", 0xc98a4a),
+    ("garlic", 0xe8e0d0),
+    ("leek", 0x9ab86a),
+    ("radish", 0xc83c5a),
+    ("turnip", 0xd2b0c0),
+    ("cucumber", 0x4f8a3a),
+    ("zucchini", 0x4a7a34),
+    ("eggplant", 0x4a2a52),
+    ("aubergine", 0x4a2a52),
+    ("chili", 0xc42a1e),
+    ("pepper", 0xc8402a),
+    ("corn", 0xecc23c),
+    ("maize", 0xecc23c),
+    ("wheat", 0xd2b03c),
+    ("oat", 0xd6bc7a),
+    ("rye", 0xb89a5c),
+    ("flax", 0xb0a468),
+    ("soybean", 0xc6b46a),
+    ("bean", 0x8a5a38),
+    ("pea", 0x74a83a),
+    ("peanut", 0xc49a5c),
+    ("cotton", 0xeeece4),
+    ("hop", 0x86a84a),
+    ("pumpkin", 0xcb7a1c),
+    ("melon", 0x6f9222),
+    ("apple", 0xc4302a),
+    ("pear", 0xb8bc48),
+    ("lemon", 0xf2d83c),
+    ("banana", 0xf0d048),
+    ("peach", 0xf0a678),
+    ("plum", 0x6a2e58),
+    ("grape", 0x6a3a7c),
+    ("mango", 0xf0a030),
+    ("pineapple", 0xdca832),
+    ("coconut", 0x6e4c34),
+    ("strawberry", 0xcf2c36),
+    ("blueberry", 0x46589c),
+    ("raspberry", 0xb82a4c),
+    ("cranberry", 0xa02030),
+    ("coffee", 0x4c3020),
+    ("cocoa", 0x7a4a28),
+    ("tea", 0x5c8a3c),
+];
+
+/// İçindekinin rengini gösteren ahşap kaplar.
+const WOODEN: [&str; 12] = [
+    "crate",
+    "barrel",
+    "cabinet",
+    "basket",
+    "drawer",
+    "shelf",
+    "bookshelf",
+    "cupboard",
+    "chest",
+    "table",
+    "bench",
+    "workbench",
+];
+const PILES: [&str; 6] = ["bale", "bag", "sack", "box", "block", "pile"];
+
 const PLANTS: [&str; 22] = [
     "sapling",
     "vine",
@@ -766,10 +849,18 @@ const THIN: [&str; 24] = [
 struct Words<'a>(Vec<&'a str>);
 
 impl Words<'_> {
-    /// `word` "rose_gold" gibi birden çok kelime olabilir. Çoğul `s` yok sayılır.
+    /// `word` "rose_gold" gibi birden çok kelime olabilir. İngilizce çoğul ekleri yok sayılır.
     fn has(&self, word: &str) -> bool {
         let count = word.split('_').count();
-        let same = |a: &str, b: &str| a == b || a.strip_suffix('s') == Some(b);
+        // "carrots", "tomatoes", "berries"
+        let same = |a: &str, b: &str| {
+            a == b
+                || a.strip_suffix('s') == Some(b)
+                || a.strip_suffix("es") == Some(b)
+                || (a
+                    .strip_suffix("ies")
+                    .is_some_and(|a| b.strip_suffix('y') == Some(a)))
+        };
         let mut groups = self.0.windows(count);
         groups.any(|group| group.iter().zip(word.split('_')).all(|(a, b)| same(a, b)))
     }
@@ -886,6 +977,25 @@ fn guess(space: &str, name: &str) -> Style {
         );
     }
 
+    let food = words.find(&FOODS, |f| f.0).map(|f| hex(f.1));
+    let boxed = words.ends(&WOODEN);
+    if let Some(food) = food {
+        if words.ends(&["bale"]) {
+            return paint(food, solid(0, Crop));
+        }
+        if boxed {
+            return paint(blend(food, hex(0x9c7140), 25), solid(0, Planks));
+        }
+        if words.ends(&PILES) {
+            return paint(food, solid(0, Rough));
+        }
+        // Tek başına ekin ya da tabaktaki yemek: altındaki blok da görünür.
+        let last = FOODS
+            .iter()
+            .any(|(food, _)| words.ends(&food.rsplit('_').take(1).collect::<Vec<_>>()));
+        return paint(food, over(0, if last { Crop } else { Cover }));
+    }
+
     // Kaynağa göre renk: önce bilinen ağaç, sonra malzeme, sonra boya.
     let own = tone(space, name);
     let wood = words.find(&MOD_WOODS, |w| w.0).map(|w| (w.1, w.2));
@@ -900,7 +1010,8 @@ fn guess(space: &str, name: &str) -> Style {
         // Tanınmayan ağaç: tahtaya benzesin ama öbürlerinden ayrılsın.
         Some(blend(hex(if bark { 0x6b5230 } else { 0xa9804c }), own, 22))
     } else {
-        known
+        // Boş kap: malzemesi yazmıyorsa ahşap.
+        known.or(boxed.then_some(hex(0x9c7140)))
     };
     let rgb = match (rgb, dye) {
         // "red_marble": boyanmış malzeme.
@@ -935,7 +1046,10 @@ fn guess(space: &str, name: &str) -> Style {
         Bricks
     } else if words.ends(&["log", "stem", "trunk"]) {
         LogTop
-    } else if wood.is_some() || any(&["planks", "plank", "wood", "wooden", "crate", "barrel"]) {
+    } else if wood.is_some()
+        || (boxed && known.is_none())
+        || any(&["planks", "plank", "wood", "wooden"])
+    {
         Planks
     } else if words.ends(&["wool", "concrete", "block", "casing", "metal"])
         || any(&["polished", "smooth", "cut"])
@@ -1033,6 +1147,31 @@ mod tests {
         assert_eq!(of("mod:alpine_grass_block").tint, Tint::Grass);
         assert_eq!(of("mod:copper_pipe").layer, Layer::Over);
         assert_ne!(of("mod:purple_heart_planks").rgb, of("mod:zorp_planks").rgb);
+        // Farmer's Delight: gerçek dünyada gri kalmışlardı.
+        near("farmersdelight:rice_bale", 0xe2d6a8, 0);
+        near("farmersdelight:carrot_crate", 0xe8862a, 24);
+        near("farmersdelight:tomato_crate", 0xcf3a26, 24);
+        near("farmersdelight:organic_compost", 0x5a4029, 0);
+        near("farmersdelight:straw_bale", 0xcfae4a, 0);
+        near("farmersdelight:oak_cabinet", 0xa9804c, 0);
+        near("farmersdelight:basket", 0x9c7140, 0);
+        near("mod:blueberries_crate", 0x46589c, 30);
+        near("mod:sweet_potato_sack", 0xb8623a, 0);
+        near("mod:steel_barrel", 0x8e979e, 0);
+        assert_eq!(of("farmersdelight:tomatoes").texture, Texture::Crop);
+        assert_eq!(of("farmersdelight:tomatoes").layer, Layer::Over);
+        assert_eq!(of("farmersdelight:apple_pie").texture, Texture::Cover);
+        assert_eq!(of("mod:wild_carrots").layer, Layer::Over);
+        for metal in
+            "tin silver lead steel brass bronze zinc aluminum uranium ruby sapphire".split(' ')
+        {
+            let name = format!("mod:{metal}_block");
+            assert_ne!(
+                of(&name).rgb,
+                tone("mod", &format!("{metal}_block")),
+                "{metal}"
+            );
+        }
         // Kelime içinde geçen parça sayılmaz.
         assert_eq!(of("mod:device").rgb, tone("mod", "device"));
         assert_eq!(of("mod:sandwich_maker").rgb, tone("mod", "sandwich_maker"));
