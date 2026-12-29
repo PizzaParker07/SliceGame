@@ -122,6 +122,7 @@ fn wants_near_pieces_first_and_forgets_far_ones() {
     if wait(&viewer, |f| f.settled).is_none() {
         return;
     }
+    assert_eq!(viewer.loaded_near(), 0.0);
     let wanted = viewer.wanted();
     assert_eq!(wanted[0], (0, 0));
     assert!(wanted.len() > 150);
@@ -151,10 +152,16 @@ fn landing_glides_and_every_quality_draws() {
     if wait(&viewer, |f| f.settled).is_none() {
         return;
     }
+    assert!(viewer.loaded_near() > 0.4, "{}", viewer.loaded_near());
     viewer.land([6.0, 58.0, 6.0], 0.5);
     let first = wait(&viewer, |f| f.gliding).expect("çizdi");
     let last = wait(&viewer, |f| f.settled).expect("çizdi");
     assert!(!last.gliding && first.image != last.image);
+    let pose = viewer.pose().expect("çizdi");
+    assert!(
+        pose.pitch < 1.2 && (pose.pivot.x - 6.0).abs() < 1.0,
+        "{pose:?}"
+    );
     let mut have = average(&last);
     for quality in [Quality::Medium, Quality::High, Quality::Ultra] {
         viewer.set_quality(quality);

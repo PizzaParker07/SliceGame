@@ -262,6 +262,20 @@ impl Loaded {
         (top != i16::MIN).then_some(i32::from(top))
     }
 
+    /// Zemin: çevredeki 5×5 sütunun en alçağı. Tek ağaç ve direk zemini yükseltmez.
+    pub fn floor(&self, x: f64, z: f64) -> Option<i32> {
+        (0..25)
+            .filter_map(|i| self.top(x + f64::from(i % 5 - 2), z + f64::from(i / 5 - 2)))
+            .min()
+    }
+
+    /// Blok yüzeyde ve dolu mu.
+    pub fn solid(&self, at: DVec3) -> bool {
+        let cells = self.0.get(&place_of(at.x, at.z)).and_then(|c| c.as_ref());
+        let [x, y, z] = at.floor().as_ivec3().into();
+        cells.is_some_and(|c| c.has(x.rem_euclid(SIDE), y, z.rem_euclid(SIDE), false))
+    }
+
     /// `clear`: su ve cam da durdursun mu. `ceiling`: üstü çizilmeyen yükseklik.
     pub fn cast(
         &self,

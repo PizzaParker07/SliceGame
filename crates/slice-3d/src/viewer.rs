@@ -17,6 +17,7 @@ use slice_proto::solid::{Piece, SIDE};
 use crate::{
     camera::{Mover, Pose, Steer, View},
     detail::{Quality, Tuner},
+    guard::Guard,
     render::{Pending, Renderer, Shot},
     scene::{Hit, Loaded, Place, Prepared, place_of},
     sky::{Sky, World},
@@ -103,6 +104,8 @@ struct Shared {
     /// Parça istenecek merkez, bakış yönü ve yarıçap.
     focus: DVec3,
     ahead: DVec3,
+    /// Son çizilen bakış ve duruş.
+    live: Option<(View, Pose)>,
     radius: i32,
 }
 
@@ -242,6 +245,41 @@ impl Viewer {
         out.into_iter().map(|(_, place)| place).collect()
     }
 
+    /// Ekranda görünen alanın (görüş yarıçapı içinde) yüklü oranı, 0..=1. İnişte 2B haritayı
+    /// altta tutmak için; ucuzdur, her karede sorulabilir.
+    pub fn loaded_near(&self) -> f32 {
+        let shared = lock(&self.shared);
+        let Some((view, pose)) = shared.live else {
+            return 0.0;
+        };
+        let reach = f64::from(shared.radius * SIDE) * 0.9;
+        let (mut seen, mut have) = (0, 0);
+        for i in 0..96 {
+            let at = DVec2::new(
+                (f64::from(i % 12) + 0.5) / 12.0,
+                (f64::from(i / 12) + 0.5) / 8.0,
+            );
+            let way = view.ray(at);
+            let far = (pose.pivot.y - view.eye.y) / way.y;
+            if way.y >= 0.0 || far <= 0.0 {
+                continue;
+            }
+            let ground = view.eye + way * far;
+            if (ground - shared.focus).length() > reach {
+                continue;
+            }
+            seen += 1;
+            let place = place_of(ground.x, ground.z);
+            have += i32::from(matches!(shared.loaded.0.get(&place), Some(Some(_))));
+        }
+        if seen == 0 {
+            // Yatay ya da yukarı bakış: bulunulan yer yeter.
+            let place = place_of(shared.focus.x, shared.focus.z);
+            return f32::from(matches!(shared.loaded.0.get(&place), Some(Some(_))));
+        }
+        have as f32 / seen as f32
+    }
+
     // --- Hava ---
 
     pub fn set_world(&self, world: World) {
@@ -276,7 +314,15 @@ impl Viewer {
 
     /// Kamerayı geçişsiz yerleştirir.
     pub fn jump(&self, pose: Pose) {
-        self.order(move |s| s.mover.jump(pose));
+        self.order(move |s| {
+            s.guard.reset();
+            s.mover.jump(pose);
+        });
+    }
+
+    /// Son çizilen karedeki duruş; ilk kareden önce `None`.
+    pub fn pose(&self) -> Option<Pose> {
+        lock(&self.shared).live.map(|(_, pose)| pose)
     }
 
     /// Kamerayı verilen sürede yumuşakça götürür.
@@ -289,6 +335,7 @@ impl Viewer {
     pub fn land(&self, center: [f64; 3], per_pixel: f64) {
         self.order(move |s| {
             let height = f64::from(s.size.height);
+            s.guard.reset();
             s.mover.land(center.into(), per_pixel, height);
         });
     }
@@ -338,7 +385,8 @@ impl Viewer {
         });
     }
 
-    /// Artı yaklaştırır (tekerleğin bir çentiği için ~0,15). `at`: imlecin yeri.
+    /// Artı yaklaştırır (tekerleğin bir çentiği için ~0,15). `at`: imlecin yeri; oraya gidilir ve
+    /// 4 blok kala durulur. Uzaklaşınca bakış haritaya doğru kalkar.
     pub fn zoom(&self, amount: f32, at: Option<[f32; 2]>) {
         let hit = at.and_then(|at| {
             let (eye, way) = self.ray(at)?;
@@ -406,8 +454,8 @@ struct Studio {
     notify: Option<Notify>,
     size: Size,
     mover: Mover,
-    /// Yerin içine girmesin diye kameranın yükseltilmesi, yumuşatılmış.
-    lift: f64,
+    guard: Guard,
+    clearance: f64,
     world: World,
     hour: f32,
     hour_goal: f32,
@@ -454,7 +502,8 @@ fn run(inbox: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, size: Size) {
         notify: None,
         size,
         mover: Mover::default(),
-        lift: 0.0,
+        guard: Guard::default(),
+        clearance: 60.0,
         world: World::Overworld,
         hour: 0.42,
         hour_goal: 0.42,
@@ -543,30 +592,6 @@ impl Studio {
         for place in gone {
             self.renderer.drop(place);
         }
-    }
-
-    /// Kameranın altındaki zeminden yüksekliği ve gerekiyorsa yükseltilmesi.
-    fn ground(&mut self, dt: f64) -> (f64, bool) {
-        let eye = self.mover.now.eye();
-        let shared = lock(&self.shared);
-        let top = shared.loaded.top(eye.x, eye.z).map(f64::from);
-        let pivot = self.mover.now.pivot;
-        let cave = shared.loaded.top(pivot.x, pivot.z);
-        drop(shared);
-        let clearance = top.map_or(60.0, |top| (eye.y - top).abs());
-        let above = cave.is_none_or(|top| pivot.y > f64::from(top) - 3.0);
-        let free = self.mover.flying() || self.mover.gliding() || self.ceiling.is_some() || !above;
-        let want = match top {
-            Some(top) if !free => (top + 1.8 - eye.y).max(0.0),
-            _ => 0.0,
-        };
-        let gap = want - self.lift;
-        if gap.abs() < 0.01 {
-            self.lift = want;
-            return (clearance, false);
-        }
-        self.lift += gap * (1.0 - (-10.0 * dt).exp());
-        (clearance, true)
     }
 
     fn turn_clock(&mut self, dt: f64) -> bool {
@@ -670,15 +695,20 @@ impl Studio {
     fn advance(&mut self, dt: f64) -> (Flying, bool) {
         let since = Instant::now();
         self.time = (self.time + if self.animate { dt } else { 0.0 }) % 7200.0;
-        let (clearance, lifting) = self.ground(dt);
-        let mut moving = self.mover.step(dt, clearance);
-        moving |= lifting | self.turn_clock(dt);
-        moving |= self.upload();
+        let mut moving = self.mover.step(dt, self.clearance);
+        moving |= self.turn_clock(dt) | self.upload();
         moving |= self.renderer.grow(dt as f32);
         moving |= !self.queue.is_empty();
 
-        let pose = self.mover.now;
-        let view = View::new(&pose, self.lift, self.size.aspect());
+        let safe = {
+            let shared = lock(&self.shared);
+            let open = self.ceiling.is_some();
+            self.guard.step(&mut self.mover, &shared.loaded, open, dt)
+        };
+        self.clearance = safe.clearance;
+        moving |= safe.busy;
+        let pose = safe.pose;
+        let view = View::new(&pose, safe.lift, self.size.aspect());
         let focus = if self.mover.flying() {
             view.eye
         } else {
@@ -688,6 +718,7 @@ impl Studio {
             let mut shared = lock(&self.shared);
             shared.focus = focus;
             shared.ahead = view.forward;
+            shared.live = Some((view, pose));
         }
         self.tidy();
         let sky = Sky::new(self.world, self.hour);

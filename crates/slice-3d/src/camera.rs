@@ -11,7 +11,8 @@ use glam::{DVec2, DVec3, Mat4, Vec3, Vec4};
 pub const FOV: f64 = 0.96;
 /// Haritadan ayrılırken: neredeyse düz (perspektifsiz) görünsün.
 const FLAT_FOV: f64 = 0.16;
-const NEAREST: f64 = 3.0;
+/// Yaklaşırken zemine bu kadar kala durulur, blok.
+const NEAREST: f64 = 4.0;
 const FARTHEST: f64 = 520.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +90,11 @@ impl Pose {
 /// `from` açısından `to` açısına kısa yol.
 fn turn(from: f64, to: f64) -> f64 {
     (to - from + PI).rem_euclid(TAU) - PI
+}
+
+/// Uzaklaştıkça bakış haritaya doğru kalkar: bu uzaklıkta izin verilen en yatık bakış.
+fn flattest(distance: f64) -> f64 {
+    0.05 + 0.85 * ease(((distance - 25.0) / 420.0).max(0.0).sqrt())
 }
 
 fn ease(t: f64) -> f64 {
@@ -258,6 +264,11 @@ impl Mover {
             (0.0055, 0.05)
         };
         self.goal.yaw -= delta.x * rate;
+        let low = if flying {
+            low
+        } else {
+            flattest(self.goal.distance)
+        };
         self.goal.pitch = (self.goal.pitch + delta.y * rate * 0.85).clamp(low, 1.54);
     }
 
@@ -271,22 +282,55 @@ impl Mover {
         self.goal.pivot += ahead * delta.y * step / self.goal.pitch.sin().abs().max(0.35);
     }
 
-    /// Artı yaklaştırır. `toward`: imlecin altındaki yer.
+    /// Artı yaklaştırır. `toward`: imlecin altındaki yer; ona `NEAREST` kala durulur.
     pub fn zoom(&mut self, amount: f64, toward: Option<DVec3>, reach: f64) {
         self.grab();
         if self.flying() {
             let way = toward.map_or(self.goal.forward(), |p| {
                 (p - self.goal.pivot).normalize_or(self.goal.forward())
             });
-            self.goal.pivot += way * reach.clamp(4.0, 300.0) * (1.0 - (-amount).exp());
+            let away = toward.map_or(reach, |p| (p - self.goal.pivot).length());
+            let step = away.clamp(NEAREST, 300.0) * (1.0 - (-amount).exp());
+            self.goal.pivot += way * step.min((away - NEAREST).max(0.0));
             return;
         }
         let before = self.goal.distance;
-        self.goal.distance = (before * (-amount).exp()).clamp(NEAREST, FARTHEST);
-        if let (Some(point), None) = (toward, self.follow) {
-            let part = (1.0 - self.goal.distance / before).clamp(-0.5, 1.0);
-            self.goal.pivot += (point - self.goal.pivot) * part;
+        let mut ratio = (-amount).exp();
+        // Uzaklaşırken yalnızca geri çekilir; yatık bakışta nokta tepelerin içine kaymasın.
+        if let (Some(point), None, true) = (toward, self.follow, amount > 0.0) {
+            let away = (point - self.goal.eye()).length().max(0.01);
+            ratio = ratio
+                .max((NEAREST / away).min(1.0))
+                .max((NEAREST / before).min(1.0));
+            self.goal.pivot += (point - self.goal.pivot) * (1.0 - ratio);
         }
+        self.goal.distance = (before * ratio).clamp(NEAREST, FARTHEST);
+        self.goal.pitch = self.goal.pitch.max(flattest(self.goal.distance));
+    }
+
+    /// Dönülen nokta yerin altında kalmasın: bir adımda `rise` kadar yükseltir.
+    pub fn raise(&mut self, rise: f64) {
+        self.now.pivot.y += rise;
+        self.goal.pivot.y += rise;
+        if let Some(glide) = &mut self.glide {
+            glide.to.pivot.y += rise;
+        }
+    }
+
+    /// Uçarken bir engele değince kamerayı orada tutar.
+    pub fn hold(&mut self, eye: DVec3) {
+        for axis in 0..3 {
+            if (self.now.pivot[axis] - eye[axis]).abs() > 1e-9 {
+                self.speed[axis] = 0.0;
+                self.goal.pivot[axis] = eye[axis];
+                self.springs.pivot[axis] = Spring::default();
+            }
+        }
+        self.now.pivot = eye;
+    }
+
+    pub fn following(&self) -> bool {
+        self.follow.is_some()
     }
 
     /// Bir adım ilerler. `clearance`: kameranın altındaki zeminden yüksekliği.
@@ -384,7 +428,7 @@ pub struct View {
 }
 
 impl View {
-    /// `lift`: kamera yerin içine girmesin diye eklenen yükseklik.
+    /// `pose` engelleri aşmış son duruştur; `lift` kalan yükseltme.
     pub fn new(pose: &Pose, lift: f64, aspect: f64) -> Self {
         let forward = pose.forward();
         Self {

@@ -88,10 +88,10 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let flame = torch(v.light.y);
     let warm = mix(vec3(1.0, 0.36, 0.10), vec3(1.0, 0.66, 0.36), flame);
     let lamp = warm * flame * 2.1 * g.light_color.w * mix(1.0, ao, 0.75);
-    var color = albedo * (sun + ambient + lamp);
-    // Işığın kaynağı (lav, parlayan taş, meşale) kendisi de parlar.
-    let source = select(smoothstep(0.955, 1.0, v.light.y), 1.0, v.kind == 2u) * smoothstep(0.10, 0.55, luma(albedo));
-    color += albedo * albedo * vec3(1.0, 0.82, 0.62) * source * 3.2 * g.light_color.w;
+    // Işığın kaynağı (lav, parlayan taş, meşale) kendisi parlar; deseni kaybolmasın diye ölçülü.
+    let source = select(smoothstep(0.955, 1.0, v.light.y), 1.0, v.kind == 2u);
+    var color = albedo * (sun + ambient + lamp * (1.0 - 0.58 * source));
+    color += albedo * albedo * vec3(1.0, 0.82, 0.62) * source * smoothstep(0.06, 0.45, luma(albedo)) * 2.4 * g.light_color.w;
 
     if !front && v.face != 6u && cut_open() {
         // Arka yüz görünüyorsa bakış bir bloğun içinden geçmiştir: orada kesit düzlemi vardır.

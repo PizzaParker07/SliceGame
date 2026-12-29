@@ -1,0 +1,50 @@
+# slice-3d'yi gerçek Windows (DX12, WARP) ve macOS (Metal) makinesinde çizdirir.
+name: 3B görüntü
+
+on:
+  push:
+    branches: [claude/slice-3d]
+    paths: ["crates/slice-3d/**", ".github/workflows/goruntu-3d.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goruntu-3d-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  ciz:
+    name: Çiz (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Derle
+        run: cargo build --locked -p slice-3d --examples
+      - name: Çiz
+        shell: bash
+        env:
+          SIZE: 960x600
+        run: |
+          mkdir -p goruntu
+          cargo run --locked -q -p slice-3d --example snapshot -- goruntu gunduz gece su yansima nether-kesit end
+      - name: Testler
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p slice-3d
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: goruntu-3d-${{ matrix.runner }}
+          path: goruntu
+          retention-days: 7
+          if-no-files-found: error
