@@ -185,6 +185,19 @@ impl Web {
         })
     }
 
+    /// Oyunun kendisi; yalnızca blok dokuları için.
+    pub async fn client_jar(&self, version: &str) -> Result<Download> {
+        let downloads = self.details(version).await?.downloads;
+        let client = downloads.and_then(|d| d.client);
+        let client = client.ok_or_else(|| format!("Minecraft {version} için oyun dosyası yok."))?;
+        Ok(Download {
+            name: format!("Minecraft {version} oyun dosyası"),
+            url: client.url,
+            hash: Hash::Sha1(client.sha1),
+            size: Some(client.size),
+        })
+    }
+
     /// Mojang'daki (kimlik, doğru yazılmış ad). Yalnızca ad gönderilir.
     pub async fn profile(&self, name: &str) -> Result<Option<(String, String)>> {
         #[derive(Deserialize)]
@@ -390,6 +403,7 @@ struct VersionDetails {
 #[derive(Deserialize)]
 struct GameDownloads {
     server: Option<GameJar>,
+    client: Option<GameJar>,
 }
 
 #[derive(Deserialize)]

@@ -649,6 +649,7 @@ impl Service {
         })
         .await;
         self.publish_plugins(instance).await;
+        self.dress(instance);
         self.maps().reopen(&instance.id);
         let (maps, id) = (self.maps(), instance.id.clone());
         let _ = tokio::task::spawn_blocking(move || maps.refresh(&id, &folder)).await;

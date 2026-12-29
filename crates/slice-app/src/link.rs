@@ -16,7 +16,7 @@ use std::{
 
 use gpui::SharedString;
 use image::{RgbaImage, imageops};
-use slice_proto::{Ask, PROTOCOL, ServerId, Tile, ToClient, ToService, World};
+use slice_proto::{Ask, PROTOCOL, ServerId, Tile, ToClient, ToService, World, solid::Piece};
 use tungstenite::{Message, WebSocket};
 
 use crate::{
@@ -45,6 +45,8 @@ enum Want {
     Icon(String),
     Item(SharedString),
     Harm(ServerId, Shot),
+    Solid(ServerId, World, (i32, i32)),
+    Atlas(ServerId),
 }
 
 pub enum News {
@@ -61,6 +63,9 @@ pub enum News {
     Item(SharedString, Option<Picture>),
     /// Zararın resmi.
     Harm(ServerId, Shot, Option<Picture>),
+    /// 3B parça. `Ok(None)`: orada dünya yok.
+    Solid(ServerId, World, (i32, i32), Result<Option<Piece>, ()>),
+    Atlas(ServerId, Option<RgbaImage>),
 }
 
 pub struct Link {
@@ -106,6 +111,23 @@ impl Link {
                                 format!("/v1/servers/{}/harms/{}/{step}.png", server.0, shot.0);
                             let got = door.and_then(|door| fetch(&door, &path));
                             News::Harm(server, shot, got.ok().flatten().map(picture))
+                        }
+                        Want::Solid(server, world, at) => {
+                            let got = door.and_then(|door| {
+                                let (name, (x, z)) = (world_name(world), at);
+                                let path = format!(
+                                    "/v1/servers/{}/worlds/{name}/solid/{x}/{z}.bin",
+                                    server.0
+                                );
+                                let bytes = download(&door, &path)?;
+                                bytes.map(|b| Piece::read(&b).ok_or(())).transpose()
+                            });
+                            News::Solid(server, world, at, got)
+                        }
+                        Want::Atlas(server) => {
+                            let path = format!("/v1/servers/{}/atlas.png", server.0);
+                            let got = door.and_then(|door| fetch(&door, &path));
+                            News::Atlas(server, got.ok().flatten())
                         }
                         Want::Icon(project) => {
                             let path = format!("/v1/plugins/{project}.png");
@@ -164,6 +186,14 @@ impl Link {
 
     pub fn icon(&self, project: String) {
         let _ = self.wants.send(Want::Icon(project));
+    }
+
+    pub fn solid(&self, server: ServerId, world: World, at: (i32, i32)) {
+        let _ = self.wants.send(Want::Solid(server, world, at));
+    }
+
+    pub fn atlas(&self, server: ServerId) {
+        let _ = self.wants.send(Want::Atlas(server));
     }
 
     pub fn shot(&self, server: ServerId, backup: String) {
@@ -360,6 +390,14 @@ fn tile(door: &Door, ask: &TileAsk) -> Result<Option<Drawn>, ()> {
 }
 
 fn fetch(door: &Door, path: &str) -> Result<Option<RgbaImage>, ()> {
+    let Some(png) = download(door, path)? else {
+        return Ok(None);
+    };
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png);
+    Ok(Some(image.map_err(drop)?.into_rgba8()))
+}
+
+fn download(door: &Door, path: &str) -> Result<Option<Vec<u8>>, ()> {
     let mut stream = dial(door).map_err(drop)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     write!(
@@ -370,14 +408,10 @@ fn fetch(door: &Door, path: &str) -> Result<Option<RgbaImage>, ()> {
     .map_err(drop)?;
     let mut answer = Vec::new();
     stream
-        .take(16 << 20)
+        .take(80 << 20)
         .read_to_end(&mut answer)
         .map_err(drop)?;
-    let Some(png) = body(&answer)? else {
-        return Ok(None);
-    };
-    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png);
-    Ok(Some(image.map_err(drop)?.into_rgba8()))
+    Ok(body(&answer)?.map(<[u8]>::to_vec))
 }
 
 pub fn drawn(full: RgbaImage, zoom: u8) -> Drawn {

@@ -55,7 +55,7 @@ Windows (Visual Studio Build Tools ve Windows SDK):
 cargo build --release -p slice-app -p slice-service
 ```
 
-`.cargo/config.toml`, Linux'tan derlenebilsin diye depodaki hazır çizim kodlarını seçer. Actions bu dosyayı silip kodları kendi `fxc`'siyle derler, sonra `tools/paket/denetle.py` ile her birinin `.exe` içinde olduğuna bakar.
+`.cargo/config.toml`, Linux'tan derlenebilsin diye depodaki hazır çizim kodlarını seçer. Actions bu ayarı kaldırıp kodları kendi `fxc`'siyle derler, sonra `tools/paket/denetle.py` ile her birinin `.exe` içinde olduğuna ve temiz bir Windows'ta bulunmayan DLL istenmediğine bakar. Visual C++ kitaplığı programın içindedir; 3B görünüm Windows'la gelen `d3dcompiler_47.dll`'i kullanır.
 
 ## Duman denemesi
 

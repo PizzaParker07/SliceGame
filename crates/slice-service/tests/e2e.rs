@@ -98,10 +98,50 @@ async fn serve(router: Router) -> SocketAddr {
 /// Adında bu geçen indirme hiç bitmez.
 const STUCK: &str = "takilan-indirme";
 
+/// Kendi uydurduğumuz oyun dosyası; içinde Mojang'dan hiçbir şey yok.
+fn client_jar() -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for name in [
+        "assets/minecraft/textures/block/stone.png",
+        "assets/minecraft/textures/block/lava.png.mcmeta",
+        "assets/minecraft/textures/colormap/grass.png",
+        "assets/minecraft/models/block/stone.json",
+        "assets/minecraft/blockstates/stone.json",
+        "assets/minecraft/textures/item/apple.png",
+        "assets/minecraft/textures/block/../../../../../kacak.png",
+        "net/minecraft/Main.class",
+    ] {
+        zip.start_file(name, options).unwrap();
+        // Mor taş: kendi renklerimizle karışmaz.
+        let mut png = std::io::Cursor::new(Vec::new());
+        let purple = image::Rgba([200, 0, 200, 255]);
+        (image::RgbaImage::from_pixel(16, 16, purple))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let body = match name.rsplit_once('/').unwrap().1 {
+            "stone.png" | "grass.png" | "apple.png" => png.into_inner(),
+            "stone.json" if name.contains("blockstates") => {
+                br#"{"variants": {"": {"model": "minecraft:block/stone"}}}"#.to_vec()
+            }
+            "stone.json" => br##"{"textures": {"a": "minecraft:block/stone"}, "elements": [
+                {"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
+                    "up": {"texture": "#a"}, "down": {"texture": "#a"},
+                    "north": {"texture": "#a"}, "south": {"texture": "#a"},
+                    "east": {"texture": "#a"}, "west": {"texture": "#a"}}}]}"##
+                .to_vec(),
+            _ => name.as_bytes().to_vec(),
+        };
+        zip.write_all(&body).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 /// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz, `newer` açıkken 10. yapı da vardır.
 async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
     let (java_name, java) = java_archive();
     let java = Bytes::from(java);
+    let client = Bytes::from(client_jar());
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     let base = root.clone();
@@ -187,7 +227,9 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                 "id": "069a79f444e94726a5befca90e38aaf5", "name": "Notch"}),
             "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25},
                 "downloads": {"server": {"url": format!("{base}/jar"), "size": JAR.len(),
-                    "sha1": files::hex(&sha1::Sha1::digest(JAR))}}}),
+                    "sha1": files::hex(&sha1::Sha1::digest(JAR))},
+                    "client": {"url": format!("{base}/client.jar"), "size": client.len(),
+                    "sha1": files::hex(&sha1::Sha1::digest(&client))}}}),
             "/assets/latest/25/hotspot" => serde_json::json!([{"binary": {"package": {
                 "name": java_name, "link": format!("{base}/java"),
                 "checksum": sha(&java), "size": java.len()}}}]),
@@ -205,6 +247,8 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                 let response = jar.into_response();
                 return std::future::ready(response);
             }
+            "/client.jar" if broken => return std::future::ready("bozuk".into_response()),
+            "/client.jar" => return std::future::ready(client.clone().into_response()),
             "/java" => return std::future::ready(java.clone().into_response()),
             path if path.contains(STUCK) => {
                 // Başı gelir, gerisi gelmez.
@@ -1012,6 +1056,8 @@ async fn the_map_opens_when_the_world_appears() {
     start(c, &id).await;
     let region = folder.join("world/dimensions/minecraft/overworld/region");
     let mut land = synth::Synth::new();
+    land.starts
+        .push(((1, 1), "minecraft:village_plains", [100, 200, 110, 210]));
     for (x, z) in (-32..32).flat_map(|x| (-32..32).map(move |z| (x, z))) {
         land.column(x, z, -64, 63, "minecraft:stone");
         land.set(x, 64, z, "minecraft:grass_block");
@@ -1053,9 +1099,44 @@ async fn the_map_opens_when_the_world_appears() {
     assert_eq!(piece().await, before);
     assert_eq!(get("overworld/solid/99/0.bin", TOKEN).await.status(), 404);
     assert_eq!(get("overworld/solid/0/0.png", TOKEN).await.status(), 404);
-    land.set(-10, 64, 10, "minecraft:stone");
+    let told = async |c: &mut Client| {
+        c.event(|e| match e {
+            Event::Tiles { tiles, .. } => {
+                let ours = |t: &&Tile| (t.zoom, t.x, t.z) == (0, -1, 0);
+                tiles.iter().find(ours).map(|_| tiles.len())
+            }
+            _ => None,
+        })
+        .await
+    };
+    c.events.clear();
+    for (x, z) in (-12..-7).flat_map(|x| (8..13).map(move |z| (x, z))) {
+        land.set(x, 70, z, "stone");
+    }
+    land.save(-1, 0);
     land.write(&region, synth::Format::New);
-    assert_ne!(piece().await, before);
+    told(c).await;
+    let roofed = piece().await;
+    assert_ne!(roofed, before);
+    // Çatının altındaki değişiklik kuşbakışı görünmez, yine de duyurulur.
+    c.events.clear();
+    land.set(-10, 65, 10, "gold_block");
+    land.save(-1, 0);
+    land.write(&region, synth::Format::New);
+    assert_eq!(told(c).await, 1, "yalnızca o karo");
+    assert_ne!(piece().await, roofed);
+
+    let ask = Ask::Places {
+        server: id.clone(),
+        world: World::Overworld,
+    };
+    let village = Place {
+        kind: "minecraft:village_plains".into(),
+        x: 105,
+        z: 205,
+    };
+    let places = vec![village];
+    assert_eq!(c.ask(ask).await, Ok(Reply::Places { places }));
 
     // Hazırlık sürerken silmek klasörü geride bırakmamalı.
     let stop = Ask::Stop { server: id.clone() };
@@ -3160,4 +3241,191 @@ async fn the_seed_is_asked_for_and_learned() {
     let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
     let again = Service::open(config(&w.home.0, sources)).unwrap();
     assert_eq!(again.servers()[0].seed.as_deref(), Some(seed));
+}
+
+#[tokio::test]
+async fn textures_come_only_when_asked_for() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let shelf = w.home.0.join("dokular");
+    let get = Ask::GetTextures { server: id.clone() };
+    let now = async |c: &mut Client| {
+        let ask = Ask::Textures { server: id.clone() };
+        match c.ask(ask).await {
+            Ok(Reply::Textures { textures }) => textures,
+            other => panic!("{other:?}"),
+        }
+    };
+    let end = async |c: &mut Client| {
+        c.event(|e| match e {
+            Event::Textures {
+                textures: Textures::Loading { .. },
+                ..
+            } => None,
+            Event::Textures { textures, .. } => Some(textures.clone()),
+            _ => None,
+        })
+        .await
+    };
+    assert_eq!(now(c).await, Textures::Missing);
+    assert!(!shelf.exists(), "istenmeden inmez");
+
+    w.corrupt.store(true, Ordering::SeqCst);
+    c.done(get.clone()).await;
+    let Textures::Failed { reason } = end(c).await else {
+        panic!()
+    };
+    assert!(reason.contains("bozuk"), "{reason}");
+    assert_eq!(now(c).await, Textures::Failed { reason });
+    assert_eq!(fs::read_dir(&shelf).unwrap().count(), 0, "iz kalmaz");
+
+    w.corrupt.store(false, Ordering::SeqCst);
+    c.done(get.clone()).await;
+    assert_eq!(end(c).await, Textures::Ready);
+    assert_eq!(now(c).await, Textures::Ready);
+    let mut found = Vec::new();
+    let mut left = vec![shelf.clone()];
+    while let Some(dir) = left.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            if entry.path().is_dir() {
+                left.push(entry.path());
+            } else {
+                let path = entry.path();
+                let path = path.strip_prefix(&shelf).unwrap().to_str().unwrap();
+                found.push(path.replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    let wanted = [
+        "26.3/assets/minecraft/blockstates/stone.json",
+        "26.3/assets/minecraft/models/block/stone.json",
+        "26.3/assets/minecraft/textures/block/lava.png.mcmeta",
+        "26.3/assets/minecraft/textures/block/stone.png",
+        "26.3/assets/minecraft/textures/colormap/grass.png",
+    ];
+    assert_eq!(found, wanted);
+    assert!(!w.home.0.join("kacak.png").exists());
+
+    // İnmişse yeniden inmez.
+    w.corrupt.store(true, Ordering::SeqCst);
+    c.done(get).await;
+    assert_eq!(end(c).await, Textures::Ready);
+
+    // Yarım kalan iş sonraki açılışta silinir, hazır olan bilinir.
+    fs::create_dir(shelf.join(".yarim")).unwrap();
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    assert!(!shelf.join(".yarim").exists());
+    let ask = Ask::Textures { server: id };
+    let ready = Reply::Textures {
+        textures: Textures::Ready,
+    };
+    assert_eq!(again.answer(ask).await, Ok(ready));
+}
+
+#[tokio::test]
+async fn exploring_is_gentle_while_someone_plays() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    c.event(|e| match e {
+        Event::Players { players, .. } => (!players.is_empty()).then_some(()),
+        _ => None,
+    })
+    .await;
+    c.done(Ask::Explore {
+        server: id.clone(),
+        world: World::Overworld,
+        center: [0, 0],
+        radius: 64,
+    })
+    .await;
+    let seen = c.explored().await;
+    assert!(seen.windows(2).all(|w| w[0].done <= w[1].done));
+    assert_eq!(seen.last().unwrap().done, 1.0);
+    assert_eq!(forced(&folder), [""; 0]);
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    let mut parts = 0;
+    for line in log.lines().filter(|l| l.contains("forceload add")) {
+        let at: Vec<i32> = line.split(' ').filter_map(|w| w.parse().ok()).collect();
+        assert!(
+            at[2] - at[0] < 64 && at[3] - at[1] < 64,
+            "en çok 4×4 chunk: {line}"
+        );
+        parts += 1;
+    }
+    assert!(parts > 4);
+}
+
+#[tokio::test]
+async fn the_map_wears_the_textures() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let mut land = synth::Synth::new();
+    for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+        land.column(x, z, -64, 63, "stone");
+    }
+    let region = folder.join("world/dimensions/minecraft/overworld/region");
+    land.write(&region, synth::Format::New);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/servers/{}", w.address, id.0);
+    let get = async |path: &str| {
+        let request = client.get(format!("{base}/{path}"));
+        let request = request.header("authorization", format!("Bearer {TOKEN}"));
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        response.bytes().await.unwrap()
+    };
+    let paths = [
+        "worlds/overworld/tiles/0/0/0.png",
+        "worlds/overworld/solid/0/0.bin",
+        "atlas.png",
+    ];
+    let near = client.get(format!("{base}/worlds/overworld/close/0/0.png"));
+    let near = near.header("authorization", format!("Bearer {TOKEN}"));
+    let status = async || near.try_clone().unwrap().send().await.unwrap().status();
+    assert_eq!(status().await, 404, "dokusuz yakın karo yok");
+    let mut plain = Vec::new();
+    for path in paths {
+        plain.push(get(path).await);
+    }
+    c.events.clear();
+    c.done(Ask::GetTextures { server: id.clone() }).await;
+    let mut tiles = false;
+    c.event(|e| match e {
+        Event::Tiles { tiles: some, .. } => {
+            tiles |= some.iter().any(|t| (t.zoom, t.x, t.z) == (0, 0, 0));
+            None
+        }
+        Event::Textures {
+            textures: Textures::Ready,
+            ..
+        } => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(tiles, "karolar haber verildi");
+    for (path, plain) in paths.iter().zip(&plain) {
+        assert_ne!(get(path).await, *plain, "{path}");
+    }
+    let atlas = image::load_from_memory(&get("atlas.png").await).unwrap();
+    let purple = image::Rgba([200, 0, 200, 255]);
+    assert!(atlas.to_rgba8().pixels().any(|p| *p == purple));
+
+    assert_eq!(status().await, 200);
+    let bare = format!("{base}/worlds/overworld/close/0/0.png");
+    assert_eq!(client.get(bare).send().await.unwrap().status(), 401);
+
+    // Servis yeniden açılınca da dokulu.
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    let png = slice_service::TileSource::atlas(&*again.maps(), &id, &folder).unwrap();
+    assert_eq!(png, get("atlas.png").await);
 }

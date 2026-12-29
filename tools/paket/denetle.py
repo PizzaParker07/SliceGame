@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Windows programının içinde bütün çizim kodları (shader) ve simge var mı, bayt bayt bakar.
+"""Windows programının içinde bütün çizim kodları (shader) ve simge var mı, bayt bayt bakar;
+temiz bir Windows'ta bulunmayan DLL istemediğini denetler.
 
 Kullanım: python denetle.py <target/.../release>
 """
@@ -30,4 +31,42 @@ start = int.from_bytes(icon[18:22], "little")
 good = icon[start : start + int.from_bytes(icon[14:18], "little")] in program
 bad += not good
 print("var " if good else "YOK ", "simge")
+
+
+def imports(program: bytes) -> list[str]:
+    """Programın açılırken istediği DLL'ler (PE içe aktarma tablosu)."""
+
+    def number(at: int, size: int = 4) -> int:
+        return int.from_bytes(program[at : at + size], "little")
+
+    head = number(0x3C) + 4
+    count, optional = number(head + 2, 2), head + 20
+    first = optional + number(head + 16, 2)
+    sections = [first + 40 * i for i in range(count)]
+
+    def place(address: int) -> int:
+        for section in sections:
+            start = number(section + 12)
+            if start <= address < start + max(number(section + 8), number(section + 16)):
+                return address - start + number(section + 20)
+        raise ValueError(hex(address))
+
+    names = []
+    # 64 bit programda veri klasörleri 112. bayttan başlar; ikincisi içe aktarmadır.
+    at = place(number(optional + 112 + 8))
+    while number(at + 12):
+        name = place(number(at + 12))
+        names.append(program[name : program.index(b"\0", name)].decode().lower())
+        at += 20
+    return names
+
+
+# Temiz bir Windows'ta bulunmayanlar.
+MISSING = ("vcruntime", "msvcp", "concrt", "dxcompiler", "dxil")
+for exe in ("slicegame.exe", "slice-service.exe"):
+    needs = imports((folder / exe).read_bytes())
+    assert "kernel32.dll" in needs, needs
+    extra = [name for name in needs if name.startswith(MISSING)]
+    bad += len(extra)
+    print(exe, "ek dosya ister:" if extra else "yalnız Windows'un kendi dosyalarını ister:", *(extra or needs))
 sys.exit(bad and "HATA: programın içinde eksik var")

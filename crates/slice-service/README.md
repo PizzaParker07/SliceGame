@@ -19,6 +19,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
   backups/<id>/
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
+  dokular/<sürüm>/               kullanıcı isterse inen blok dokuları, silinebilir
   esyalar/                       eşya simgeleri, silinebilir
   modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
   servers/<id>/
@@ -57,15 +58,18 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 - `/v1/servers/{server}/worlds/{world}/solid/{x}/{z}.bin`: 32×32 blok, biçimi `slice_proto::solid`. `/v1/servers/{server}/atlas.png`: parçaların dokusu. İkisi de `Bearer` ister. Orada bitmiş chunk yoksa 404.
 - Parçayı `slice-mcmap` örer (sentetik dünyada ortalama 23 ms, 240 KB). Aynı anda en çok üç parça örülür; karolarla sırası ayrıdır.
-- Örülenler bellekte tutulur: en çok 128 MB, arayüz kapanınca boşalır. Dünyanın herhangi bir bölge dosyası yeniden yazılınca hepsi eskimiş sayılır, yani oyuncu varken önbellek az işe yarar.
-- Yalnızca kuşbakışı görünüşü değiştiren kayıtlar `Event::Tiles` ile duyurulur. Yer altındaki ya da çatı altındaki değişiklik, parça yeniden istenince görünür.
+- Örülenler bellekte tutulur: en çok 128 MB, arayüz kapanınca boşalır. `Map::stamp` değişince parça eskimiş sayılır.
+- Yer altındaki ya da çatı altındaki değişiklik kuşbakışı karoyu değiştirmez. Bu yüzden her yenilemede, istenmiş parçalardan eskiyenler yeniden örülüp eskisiyle karşılaştırılır; farklıysa zoom 0 karosu `Event::Tiles` ile duyurulur. Bir seferde en çok 16 parça, son istenenler önce.
+- `/v1/servers/{server}/worlds/{world}/close/{x}/{z}.png`: 32×32 blokluk yakın karo, 512×512 PNG. Özgün dokular inmemişse 404. Zoom 0 karosu değişince içindeki 4×4 yakın karo da eskir.
+- `Ask::Places` ilk soruda bütün dünyayı okur, bağlantıdaki öteki istekleri bekletmez.
 
 ### Arazi üretimi
 
 `src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, hepsi bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
 
 - Ortadan dışa, 8×8 chunk'lık hücrelerle ilerler; aynı anda en çok 256 chunk yüklüdür. Bittiği, her chunk için `execute if block` ile oyuna sorularak anlaşılır.
-- Oyuncu varsa, TPS 18,5'in altındaysa ya da oyun geç yanıt veriyorsa tek hücreye iner ve dinlenir.
+- Kimse yokken hiç beklemez, TPS'e bakmaz.
+- Oyuncu varken hücreler 4×4 chunk'a bölünür. Her turda oyunun adım süresi art arda on soruyla ölçülür (sağlıklısı 50 ms): rahatsa aynı anda 16'dan 64 chunk'a kadar çıkar, 58 ms'yi geçince 16'ya iner ve 1 sn, 100 ms'yi geçince 5 sn dinlenir. Oyunun söylediği TPS dakikalık ortalama olduğu için kullanılmaz.
 - Kullanıcının kendi `forceload`'ları baştan sorulur ve kaldırılmaz. Üretim sürerken eklenenler bilinmez; aynı yere denk gelirse kaldırılabilir.
 - Bizimkiler `slice-uretim.json`'da durur. Sunucu kapanırken `stop`'tan önce bırakılır, çökmüşse sonraki açılışta temizlenir.
 - Yeni dünyada doğuş çevresinin 128 bloku kendiliğinden üretilir; doğuş noktası `level.dat`'tan okunur. Yedek yüzünden yarıda kalırsa sonraki açılışta sürer.
@@ -158,6 +162,15 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 ## Eşya simgeleri
 
 `src/items.rs`. [Minecraft Item Gallery](https://mcitemgallery.com/docs)'den ilk istekte iner. Bulunamayan ad bir gün, yanıt vermeyen site bir dakika yeniden sorulmaz. Yalnızca eşya adı gönderilir.
+
+## Özgün dokular
+
+`src/textures.rs`. Yalnızca `Ask::GetTextures` gelince iner; dokular Mojang'ındır, hiçbir yere yüklenmez.
+
+- Sunucunun sürümüne ait `client.jar` Mojang'dan iner (26.3'te 41 MB), boyutu ve SHA-1'i doğrulanır, gerekenler çıkarılınca silinir.
+- Çıkarılanlar: `assets/minecraft/` altında `textures/block`, `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
+- Yeri: `<veri klasörü>/dokular/<sürüm>/`. Aynı sürümdeki sunucular paylaşır, haber hepsine gider. Yarıda kesilen indirme servis açılırken silinir.
+- Dokular inince 2B karolar, 3B parçalar ve `atlas.png` onlarla çizilir. Önce bütün karolar `Event::Tiles` ile duyurulur, sonra `Textures::Ready` gelir. Eldeki 3B parçalar eski atlasa göredir; atlas ve parçalar birlikte yeniden istenmelidir. Sürüm değişince yeni sürümün dokuları yoksa düz renklere dönülür.
 
 ## Testler
 

@@ -4,13 +4,15 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
-use slice_mcmap::{Map, World};
+use slice_mcmap::{Atlas, Map, World};
 
 const USAGE: &str = "Kullanım: harita <dünya klasörü> <çıktı.png> [--dunya overworld|nether|end]
-              [--zoom N] [--alan X Z GENİŞLİK YÜKSEKLİK] [--onbellek KLASÖR]
---alan blok cinsindendir; verilmezse dünyanın tamamı çizilir.";
+              [--zoom N] [--alan X Z GENİŞLİK YÜKSEKLİK] [--onbellek KLASÖR] [--dokular KLASÖR] [--yakin]
+--alan blok cinsindendir; verilmezse dünyanın tamamı çizilir.
+--dokular: oyunun çıkarılmış assets klasörü. --yakin: onunla blok başına 16 piksel.";
 /// Görüntünün kenarı için üst sınır, piksel.
 const LIMIT: i64 = 16_384;
 
@@ -30,6 +32,7 @@ fn run() -> Result<(), Failure> {
     };
     let (mut kind, mut zoom, mut area) = (World::Overworld, 0u8, None);
     let mut cache: Option<PathBuf> = None;
+    let (mut textures, mut close) = (None, false);
     while let Some(option) = args.next() {
         let mut value = || args.next().ok_or(USAGE);
         match &*option {
@@ -46,6 +49,8 @@ fn run() -> Result<(), Failure> {
                 let mut number = || Ok::<i64, Failure>(value()?.parse::<i32>()? as i64);
                 area = Some([number()?, number()?, number()?, number()?]);
             }
+            "--dokular" => textures = Some(value()?),
+            "--yakin" => close = true,
             "--onbellek" => cache = Some(value()?.into()),
             _ => return Err(USAGE.into()),
         }
@@ -56,9 +61,16 @@ fn run() -> Result<(), Failure> {
 
     let own = std::env::temp_dir().join(format!("slice-mcmap-{}", std::process::id()));
     let map = Map::open(world, cache.as_ref().unwrap_or(&own))?;
-    // Bir piksel kaç blok: zoom 0'da 1/4.
-    let blocks = 128i64 << zoom;
-    let tiles = map.tiles(kind, zoom);
+    if let Some(folder) = textures {
+        map.set_atlas(Arc::new(Atlas::from_folder(folder)));
+    }
+    // Bir karonun kenarı, blok.
+    let blocks = if close { 32 } else { 128i64 << zoom };
+    let mut tiles = map.tiles(kind, if close { 0 } else { zoom });
+    if close {
+        let inside = |t: (i32, i32)| (0..16).map(move |i| (t.0 * 4 + i % 4, t.1 * 4 + i / 4));
+        tiles = tiles.into_iter().flat_map(inside).collect();
+    }
     let [x, z, width, height] = match area {
         Some(area) => area,
         None => {
@@ -87,7 +99,11 @@ fn run() -> Result<(), Failure> {
         if ox >= w || oz >= h || ox <= -512 || oz <= -512 {
             continue;
         }
-        let Some(png) = map.tile(kind, zoom, tx, tz) else {
+        let png = match close {
+            true => map.close(kind, tx, tz),
+            false => map.tile(kind, zoom, tx, tz),
+        };
+        let Some(png) = png else {
             continue;
         };
         count += 1;

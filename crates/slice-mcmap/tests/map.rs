@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, World};
+use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, Place, World};
 use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
 
@@ -431,6 +431,7 @@ fn damage(format: Format) {
         let map = folder.open();
         map.tile(World::Overworld, 0, 0, 0);
         map.solid(World::Overworld, 0, 0);
+        map.places(World::Overworld);
     }
 }
 
@@ -649,30 +650,40 @@ fn many_threads_at_once() {
     let mut w = flat(-8..8, -8..8);
     w.write(&region, Format::New);
     let map = folder.open();
-    let pngs = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..8)
-            .map(|i| {
-                let map = &map;
-                scope.spawn(move || {
-                    if i % 4 == 3 {
-                        map.refresh();
-                    }
-                    map.tile(World::Overworld, (i % 3) as u8, -1, -1).unwrap()
+    let ask = |busy: &mut dyn FnMut()| {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|i| {
+                    let map = &map;
+                    scope.spawn(move || {
+                        if i % 4 == 3 {
+                            map.refresh();
+                        }
+                        map.tile(World::Overworld, (i % 3) as u8, -1, -1).unwrap()
+                    })
                 })
-            })
-            .collect();
-        for round in 0..3 {
+                .collect();
+            busy();
+            let pngs = threads.into_iter().map(|t| t.join().unwrap());
+            pngs.collect::<HashSet<_>>()
+        })
+    };
+    // Dünya yazılırken: eski ya da yeni hâl gelebilir ama her sonuç bütün bir resimdir.
+    let mut round = 0;
+    let pngs = ask(&mut || {
+        while round < 3 {
             w.set(-5, 63, round, "red_wool");
             w.save(-1, 0);
             w.write(&region, Format::New);
             map.refresh();
+            round += 1;
         }
-        threads
-            .into_iter()
-            .map(|t| t.join().unwrap())
-            .collect::<HashSet<_>>()
     });
-    assert_eq!(pngs.len(), 3, "her zoom için tek sonuç");
+    pngs.iter().for_each(|png| drop(Image::open(png)));
+    // Dünya durunca herkes aynı resmi alır.
+    map.refresh();
+    let _ = std::fs::remove_dir_all(folder.cache());
+    assert_eq!(ask(&mut || {}).len(), 3, "her zoom için tek sonuç");
     map.refresh();
     assert!(is_red(tile(&map, 0, -1, 0).block(123, 2)));
 }
@@ -1097,6 +1108,9 @@ fn shapes_water_and_plants() {
     let water: Vec<_> = quads(&piece.clear).collect();
     assert_eq!(water.len(), 4);
     assert!(water.iter().all(|q| q[0].at[1] == 64 * 16 - 2));
+    // Yalnızca su işaretlidir.
+    assert!(piece.clear.iter().all(|v| v.spare == 1));
+    assert!(piece.solid.iter().all(|v| v.spare == 0));
     // Göl dibi de yukarı bakar; basamak altındaki çimi örter, kendi üstünü ekler.
     assert_eq!(faces(&piece.solid)[3], 1024.0);
     let tall = piece.solid.iter().filter(|v| v.at[1] > 64 * 16);
@@ -1365,4 +1379,341 @@ fn grass_takes_the_colour_of_its_biome() {
         [pixels[at], pixels[at + 1], pixels[at + 2]]
     };
     assert_eq!((texel(2), texel(12)), ([0, 156, 200], [100, 70, 50]));
+}
+
+#[test]
+fn tiles_use_original_textures_when_present() {
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    look.cube_models();
+    // Sol yarısı kırmızı, sağ yarısı mavi: yön ve ayrıntı belli olsun.
+    look.texture("block/stone", (16, 16), |u, _| {
+        if u < 8 {
+            [200, 0, 0, 255]
+        } else {
+            [0, 0, 200, 255]
+        }
+    });
+    look.block("stone");
+    let mut w = Synth::new();
+    for (x, z) in (-16..48).flat_map(|x| (-16..48).map(move |z| (x, z))) {
+        w.column(x, z, 60, 64, "stone");
+    }
+    w.set(40, 63, 40, "sand");
+    w.write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let plain = map.tile(World::Overworld, 0, 0, 0).unwrap();
+    let far = map.tile(World::Overworld, 1, 0, 0).unwrap();
+    assert!(
+        map.close(World::Overworld, 0, 0).is_none(),
+        "dokusuz yakın karo yok"
+    );
+
+    let own = map.atlas();
+    map.set_atlas(look.atlas());
+    let zoom0 = tile(&map, 0, 0, 0);
+    let (left, right) = (zoom0.at(41, 41), zoom0.at(43, 41));
+    assert!(left[0] > 150 && left[2] == 0, "{left:?}");
+    assert!(right[2] > 150 && right[0] == 0, "{right:?}");
+    // Dokusu olmayan blok kendi rengimizde.
+    let sand = Image::open(&plain).block(40, 40);
+    assert_eq!(zoom0.block(40, 40), sand);
+    assert!(map.tile(World::Overworld, 1, 0, 0).unwrap() != far);
+
+    let close = Image::open(&map.close(World::Overworld, 0, 0).unwrap());
+    let (left, right) = (close.at(16 * 5 + 7, 90), close.at(16 * 5 + 8, 90));
+    assert!(left[0] > 150 && left[2] == 0 && right[2] > 150 && right[0] == 0);
+    // Yarısı üretilmiş karonun gerisi saydam, ötesi yok.
+    let edge = Image::open(&map.close(World::Overworld, 1, 0).unwrap());
+    assert_eq!((edge.at(255, 0)[3], edge.at(256, 0)[3]), (255, 0));
+    assert!(map.close(World::Overworld, 2, 0).is_none());
+    assert!(map.close(World::Overworld, -1, -1).is_some());
+    assert!(map.close(World::Overworld, i32::MIN, 0).is_none());
+
+    // Sahne de aynı dokuyu, 16 pikselde bütün ayrıntısıyla kullanır.
+    let changes = [change(1, 64, 0, Some("stone"))];
+    let png = map
+        .scene(World::Overworld, [0, 0, 4, 1], 16, &changes)
+        .unwrap();
+    let (width, _, pixels) = sized(&png);
+    let at = |x: usize| &pixels[(8 * width as usize + x) * 4..][..3];
+    assert!(at(16 + 7)[0] > 150 && at(16 + 8)[2] > 150);
+
+    // Dokular geri alınınca eski görüntü aynen gelir.
+    map.set_atlas(own);
+    assert!(map.tile(World::Overworld, 0, 0, 0).unwrap() == plain);
+    assert!(map.tile(World::Overworld, 1, 0, 0).unwrap() == far);
+}
+
+#[test]
+fn structures_are_found_once() {
+    let place = |kind: &str, x, z| Place {
+        kind: kind.into(),
+        x,
+        z,
+    };
+    for format in [Format::New, Format::Old, Format::Level] {
+        let folder = Folder::new();
+        let region = folder.region("overworld");
+        let mut w = flat(-2..3, -1..2);
+        w.starts = vec![
+            ((0, 0), "minecraft:village_plains", [4, 2, 14, 12]),
+            // Yarım chunk'ta ve eski, ad alanı yazılmamış ad.
+            ((-2, -1), "Stronghold", [-30, -14, -26, -10]),
+            ((1, 1), "aether:gold_dungeon", [20, 20, 30, 30]),
+            // Aynı yapı komşu chunk'ta da kayıtlı.
+            ((2, 1), "aether:gold_dungeon", [20, 20, 30, 30]),
+            // Uydurma kutu: chunk'ın ortası sayılır.
+            (
+                (2, 0),
+                "minecraft:igloo",
+                [i32::MAX - 100, 0, i32::MAX - 100, 0],
+            ),
+        ];
+        w.proto = vec![(-2, -1)];
+        w.write(&region, format);
+        let map = folder.open();
+        let expected = [
+            place("aether:gold_dungeon", 25, 25),
+            place("minecraft:igloo", 40, 8),
+            place("minecraft:stronghold", -28, -12),
+            place("minecraft:village_plains", 9, 7),
+        ];
+        assert_eq!(map.places(World::Overworld), expected);
+        assert_eq!(map.places(World::Overworld), expected);
+        assert!(map.places(World::Nether).is_empty());
+
+        // Yeni chunk eklenir, silinen bölgedekiler gider.
+        w.starts
+            .push(((40, 0), "minecraft:monument", [640, 0, 650, 10]));
+        w.save(40, 0);
+        w.write(&region, format);
+        assert_eq!(map.places(World::Overworld).len(), 5);
+        std::fs::remove_file(region.join("r.1.0.mca")).unwrap();
+        assert_eq!(map.places(World::Overworld), expected);
+    }
+}
+
+#[test]
+fn glowing_blocks_light_their_own_faces() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(4, 64, 4, "glowstone");
+    w.set(8, 64, 8, "torch");
+    w.set(12, 63, 12, "lava[level=0]");
+    w.set(20, 64, 20, "furnace[facing=north,lit=true]");
+    w.set(24, 64, 24, "furnace[facing=north,lit=false]");
+    let piece = solid(&w, World::Overworld, 0, 0).unwrap();
+    let near = |x: i16| {
+        let inside = move |v: &&Vertex| {
+            let at = |k: usize| (x * 16..=x * 16 + 16).contains(&v.at[k]);
+            at(0) && at(2) && v.at[1] > 64 * 16
+        };
+        piece
+            .solid
+            .iter()
+            .filter(inside)
+            .map(|v| v.light & 15)
+            .collect::<HashSet<_>>()
+    };
+    assert_eq!(near(4), HashSet::from([15]));
+    assert_eq!(near(8), HashSet::from([15]));
+    assert_eq!(near(20), HashSet::from([15]));
+    assert_eq!(near(24), HashSet::from([0]));
+    // Işıyan yüz işaretli; fırında yalnızca ağzı (kuzey).
+    let marked = |x: i16| {
+        let all = piece.solid.iter().filter(|v| v.spare == 2);
+        let here = all.filter(|v| {
+            v.at[1] > 64 * 16
+                && [0, 2]
+                    .iter()
+                    .all(|k| (x * 16..=x * 16 + 16).contains(&v.at[*k]))
+        });
+        here.map(|v| v.face & 7).collect::<HashSet<_>>()
+    };
+    assert_eq!(marked(4), HashSet::from([0, 1, 3, 4, 5]));
+    assert_eq!(marked(20), HashSet::from([4]));
+    assert!(marked(24).is_empty());
+    // Lavın yüzeyi bloğun üstünden iki pay alçaktır; su değildir.
+    let lava: Vec<_> = piece
+        .solid
+        .iter()
+        .filter(|v| v.at[1] == 64 * 16 - 2)
+        .collect();
+    assert_eq!(lava.len(), 4);
+    assert!(lava.iter().all(|v| v.light & 15 == 15 && v.spare == 2));
+}
+
+#[test]
+fn stamps_follow_every_save() {
+    let folder = Folder::new();
+    let region = folder.region("overworld");
+    let mut w = flat(-4..8, -4..8);
+    w.write(&region, Format::New);
+    let map = folder.open();
+    let stamp = |x, z| map.stamp(World::Overworld, x, z);
+    let all = || [stamp(0, 0), stamp(1, 0), stamp(-1, -1), stamp(3, 3)];
+    let before = all();
+    assert!(before.iter().all(Option::is_some));
+    assert_eq!(stamp(9, 9), None);
+    assert_eq!(stamp(i32::MIN, i32::MAX), None);
+    map.tile(World::Overworld, 0, 0, 0);
+    assert_eq!(map.refresh(), []);
+    assert_eq!(all(), before);
+
+    // Yerin altındaki değişiklik 2B karoyu değiştirmez ama parçayı eskitir. (2, 0) numaralı
+    // chunk (1, 0) parçasının içinde, (0, 0) parçasının kenarındadır.
+    w.set(35, 61, 5, "air");
+    w.save(2, 0);
+    w.write(&region, Format::New);
+    assert_eq!(map.refresh(), []);
+    let after = all();
+    assert_ne!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+    assert_eq!(after[2..], before[2..]);
+    // Yeniden açılınca da aynı sayı çıkar; başka atlasla başka.
+    assert_eq!(folder.open().stamp(World::Overworld, 0, 0), after[0]);
+    let look = Look::new(&folder);
+    look.flat("stone", [1, 2, 3]);
+    map.set_atlas(look.atlas());
+    assert_ne!(map.stamp(World::Overworld, 0, 0), after[0]);
+}
+
+#[test]
+fn far_pieces_cover_the_tile_with_few_quads() {
+    let folder = Folder::new();
+    let region = folder.region("overworld");
+    let mut w = flat(-1..9, -1..9);
+    // Göl ve bir tepe.
+    for (x, z) in (64..96).flat_map(|x| (0..32).map(move |z| (x, z))) {
+        w.column(x, z, 58, 64, "water[level=0]");
+        w.column(x, z + 64, 64, 74, "stone");
+    }
+    w.write(&region, Format::New);
+    let map = folder.open();
+    let piece = map.far(World::Overworld, 0, 0).unwrap();
+    // Üst yüzler alanı tam kaplar; suyun yüzeyi ayrı ve işaretlidir.
+    assert_eq!(faces(&piece.solid)[3], 128.0 * 128.0);
+    assert_eq!(quads(&piece.clear).count(), 1);
+    assert_eq!(faces(&piece.clear)[3], 32.0 * 32.0);
+    assert!(
+        piece
+            .clear
+            .iter()
+            .all(|v| v.spare == 1 && v.at[1] == 64 * 16 - 2)
+    );
+    let hill = quads(&piece.solid).filter(|q| q.iter().all(|v| v.at[1] == 74 * 16));
+    assert_eq!(hill.map(area).sum::<f32>(), 1024.0);
+    let count = quads(&piece.solid).count();
+    assert!(count < 200, "{count}");
+    // Hiçbir dörtgen 32 blokluk kareyi aşmaz.
+    for quad in quads(&piece.solid).chain(quads(&piece.clear)) {
+        for k in [0, 2] {
+            let all = quad.iter().map(|v| v.at[k]);
+            let (low, high) = (all.clone().min().unwrap(), all.max().unwrap());
+            assert!(low / 512 == (high - 1).max(low) / 512, "{quad:?}");
+        }
+    }
+    assert_eq!(Piece::read(&piece.write()), Some(piece));
+
+    // Kenarda komşu yoksa yan yüz iner; hiç chunk yoksa parça yok.
+    let edge = map.far(World::Overworld, 1, 0).unwrap();
+    assert_eq!(faces(&edge.solid)[3], 16.0 * 128.0);
+    assert!(faces(&edge.solid)[1] >= 16.0 * 128.0);
+    assert!(map.far(World::Overworld, 5, 5).is_none());
+    assert!(map.far(World::Overworld, i32::MAX, i32::MIN).is_none());
+
+    // Kimliği yalnızca görünen değişiklik değiştirir.
+    let stamp = map.far_stamp(World::Overworld, 0, 0);
+    assert!(stamp.is_some() && map.far_stamp(World::Overworld, 5, 5).is_none());
+    w.set(40, 61, 40, "diamond_ore");
+    w.save(2, 2);
+    w.write(&region, Format::New);
+    map.refresh();
+    assert_eq!(map.far_stamp(World::Overworld, 0, 0), stamp);
+    w.set(40, 63, 40, "red_wool");
+    w.save(2, 2);
+    w.write(&region, Format::New);
+    map.refresh();
+    assert_ne!(map.far_stamp(World::Overworld, 0, 0), stamp);
+}
+
+#[test]
+fn far_pieces_in_the_other_worlds() {
+    let folder = Folder::new();
+    let (mut nether, mut end) = (Synth::new(), Synth::new());
+    for (x, z) in (0..64).flat_map(|x| (0..64).map(move |z| (x, z))) {
+        nether.column(x, z, 0, 31, "netherrack");
+        nether.set(x, 31, z, "lava[level=0]");
+        nether.column(x, z, 90, 128, "netherrack");
+        if x < 32 {
+            end.column(x, z, 40, 50, "end_stone");
+        }
+    }
+    end.set(63, 0, 63, "air");
+    nether.write(&folder.region("the_nether"), Format::New);
+    end.write(&folder.region("the_end"), Format::New);
+    let map = folder.open();
+    let lava = map.far(World::Nether, 0, 0).unwrap();
+    let top = lava.solid.iter().filter(|v| v.face & 7 == 3);
+    assert!(top.clone().count() > 0);
+    assert!(
+        top.clone()
+            .all(|v| v.spare == 2 && v.light == 0xff && v.at[1] == 32 * 16)
+    );
+    let island = map.far(World::End, 0, 0).unwrap();
+    assert_eq!(faces(&island.solid)[3], 32.0 * 64.0, "boşluk örülmez");
+}
+
+#[test]
+fn mod_folders_come_after_the_game() {
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    look.cube_models();
+    look.flat("stone", [10, 20, 30]);
+    look.block("stone");
+    // Mod: kendi bloğu oyunun modelini ebeveyn alır; oyunun taşını değiştirmeye çalışır.
+    let addon = Look(folder.0.join("mod/assets/minecraft"));
+    addon.flat("stone", [200, 0, 0]);
+    let own = Look(folder.0.join("mod/assets/gems"));
+    own.flat("ruby_block", [150, 10, 40]);
+    own.file(
+        "blockstates/ruby_block.json",
+        br#"{"variants": {"": {"model": "gems:block/ruby_block"}}}"#,
+    );
+    own.file(
+        "models/block/ruby_block.json",
+        br#"{"parent": "block/cube_all", "textures": {"all": "gems:block/ruby_block"}}"#,
+    );
+    let mut w = flat(-3..5, -3..5);
+    w.set(4, 64, 4, "stone");
+    w.set(20, 64, 20, "ruby_block");
+    w.write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let dirs = [
+        folder.0.join("dokular"),
+        folder.0.join("yok"),
+        folder.0.join("mod"),
+    ];
+    let atlas = Arc::new(Atlas::from_folders(&dirs));
+    map.set_atlas(atlas.clone());
+    let changes = [change(4, 65, 4, None)];
+    let gem = BlockChange {
+        block: Some("gems:ruby_block".into()),
+        ..change(20, 64, 20, None)
+    };
+    let changes = [&changes[..], &[gem]].concat();
+    let png = map
+        .scene(World::Overworld, [0, 0, 32, 32], 16, &changes)
+        .unwrap();
+    let (width, _, pixels) = sized(&png);
+    let at = |x: usize, z: usize| {
+        let at = ((z * 16 + 8) * width as usize + x * 16 + 8) * 4;
+        [pixels[at], pixels[at + 1], pixels[at + 2]]
+    };
+    let ([r, g, b], [r2, g2, b2]) = (at(4, 4), at(20, 20));
+    assert!(r < g && g < b, "oyunun taşı: {r} {g} {b}");
+    assert!(
+        r2 > 120 && g2 < 30 && b2 < 70,
+        "modun bloğu: {r2} {g2} {b2}"
+    );
 }

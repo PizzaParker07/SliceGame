@@ -35,6 +35,7 @@ use crate::{
     process::{self, Input, Running},
     rules::Rules,
     software::{self, Release},
+    textures,
     work::{self, Busy, not_busy},
 };
 
@@ -379,6 +380,7 @@ struct Inner {
     maps: Arc<Maps>,
     modrinth: Modrinth,
     items: Items,
+    textures: textures::Shelf,
 }
 
 #[derive(Clone)]
@@ -418,9 +420,10 @@ impl Service {
                 Err(e) => eprintln!("{} kaydı okunamadı, atlandı: {e}", id.0),
             }
         }
-        Ok(Self(Arc::new(Inner {
+        let service = Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
             items: Items::new(&config.sources.items, &config.home)?,
+            textures: textures::Shelf::new(&config.home),
             modrinth: Modrinth::new(
                 &config.sources.modrinth,
                 &config.sources.modrinth_files,
@@ -432,7 +435,11 @@ impl Service {
             java: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
             maps,
-        })))
+        }));
+        for instance in service.all() {
+            service.dress(&instance);
+        }
+        Ok(service)
     }
 
     pub fn home(&self) -> &Path {
@@ -475,6 +482,13 @@ impl Service {
                         server: instance.id.clone(),
                         players: data.players.clone(),
                     },
+                    Event::Textures {
+                        server: instance.id.clone(),
+                        textures: (data.record.installed.as_ref())
+                            .map_or(slice_proto::Textures::Missing, |i| {
+                                self.0.textures.state(&i.version)
+                            }),
+                    },
                     backups,
                 ]
                 .into_iter()
@@ -499,6 +513,10 @@ impl Service {
 
     pub(crate) fn config(&self) -> &Config {
         &self.0.config
+    }
+
+    pub(crate) fn texture_shelf(&self) -> &textures::Shelf {
+        &self.0.textures
     }
 
     pub(crate) fn web(&self) -> &Web {
@@ -572,8 +590,12 @@ impl Service {
                 };
                 if was_open {
                     let maps = self.maps();
+                    let id = instance.id.clone();
                     let look = move || maps.refresh(&instance.id, &instance.folder);
-                    let _ = tokio::task::spawn_blocking(look).await;
+                    let more = tokio::task::spawn_blocking(look).await;
+                    if more.unwrap_or(false) {
+                        were_open.insert(id);
+                    }
                 }
             }
         }
@@ -665,8 +687,20 @@ impl Service {
                 radius,
             } => self.explore(&server, world, center, radius).await,
             Ask::StopExplore { server } => self.stop_explore(&server).await,
-            Ask::Places { .. } | Ask::Textures { .. } | Ask::GetTextures { .. } => {
-                Err("Bu özellik henüz hazır değil.".into())
+            Ask::Places { server, world } => {
+                let folder = self.map_folder(&server).ok_or("Böyle bir sunucu yok.")?;
+                let maps = self.maps();
+                let read = move || maps.places(&server, &folder, world);
+                let places = tokio::task::spawn_blocking(read).await;
+                let places = places.map_err(|_| "Yapılar okunamadı.")?;
+                Ok(Reply::Places { places })
+            }
+            Ask::Textures { server } => Ok(Reply::Textures {
+                textures: self.textures(&server)?,
+            }),
+            Ask::GetTextures { server } => {
+                self.get_textures(&server)?;
+                Ok(Reply::Done)
             }
             Ask::Start { server } => self.start(&self.instance(&server)?),
             Ask::Stop { server } => self.stop(&self.instance(&server)?, false),
@@ -978,6 +1012,7 @@ impl Service {
             instance.read_invite_only(&mut data);
             instance.save(&data.record)?;
         }
+        self.dress(instance);
         if moved {
             let (service, instance) = (self.clone(), instance.clone());
             tokio::spawn(async move { service.report_misfits(&instance).await });
@@ -1044,7 +1079,8 @@ impl Service {
             }
             return Err("Önce Minecraft EULA'sını onaylamanız gerekiyor.".into());
         }
-        let (send, receive) = mpsc::channel(64);
+        // Arazi üretimi bir seferde 128 soru sorar; kullanıcıya da yer kalsın.
+        let (send, receive) = mpsc::channel(256);
         data.input = Some(send);
         data.restart = false;
         instance.set(&mut data, State::Starting);

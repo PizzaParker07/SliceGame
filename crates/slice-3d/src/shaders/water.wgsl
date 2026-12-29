@@ -1,0 +1,185 @@
+// Su ve saydam bloklar. Arkadaki görüntüyü ve derinliği okuyup kırar, yansıtır.
+
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlas_sampler: sampler;
+@group(3) @binding(0) var behind: texture_2d<f32>;
+@group(3) @binding(1) var depth_map: DepthMap;
+@group(3) @binding(2) var smooth_sampler: sampler;
+
+struct ClearOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) at: vec3<f32>,
+    @location(1) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(2) tint: vec3<f32>,
+    @location(3) @interpolate(perspective, centroid) light: vec3<f32>,
+    @location(4) @interpolate(flat, either) face: u32,
+    @location(5) @interpolate(flat, either) water: u32,
+    @location(6) fade: f32,
+};
+
+@vertex
+fn vs_clear(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>) -> ClearOut {
+    let c = unpack(word);
+    var out: ClearOut;
+    out.at = c.at + piece.xyz;
+    // Pikselin onda biri kadar: ekler kapanır, gözle görülmez.
+    out.at += c.outward * length(out.at - g.eye.xyz) * g.base.w * 0.00012;
+    out.clip = g.view_proj * vec4(out.at, 1.0);
+    out.uv = c.uv;
+    out.tint = pow(c.tint, vec3(2.2));
+    out.light = vec3(c.sky, c.lamp, c.ao);
+    out.face = c.face;
+    // Örücü türü yazmadıysa biyom renginden anlaşılır: buz ve cam boyanmaz.
+    out.water = select(0u, 1u, c.kind == 1u || (c.kind == 0u && any(c.tint < vec3(0.99))));
+    out.fade = piece.w;
+    return out;
+}
+
+// Bakış yönündeki uzaklık. Derinlik terstir: yakın / uzaklık.
+fn deep_at(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(depth_map));
+    let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - 1);
+    return g.forward.w / max(textureLoad(depth_map, p, 0), 1.0e-6);
+}
+
+fn screen_uv(clip: vec4<f32>) -> vec2<f32> {
+    return vec2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+}
+
+// 256 blokta bir yinelenen dalgalar: çapa değişince sıçramaz.
+fn ripple(p: vec2<f32>, k: vec2<f32>, speed: f32, height: f32) -> vec2<f32> {
+    let w = k * 0.0245436926;
+    return w * cos(dot(p, w) + g.eye.w * speed) * height;
+}
+
+fn slope(p: vec2<f32>, away: f32) -> vec2<f32> {
+    var s = ripple(p, vec2(19.0, 8.0), 0.9, 0.050);
+    s += ripple(p, vec2(-13.0, 27.0), 1.2, 0.036);
+    let near = clamp(1.0 - away / 220.0, 0.0, 1.0);
+    s += ripple(p, vec2(47.0, -31.0), 1.7, 0.017) * near;
+    s += ripple(p, vec2(-39.0, -66.0), 2.1, 0.0125) * near;
+    let close = clamp(1.0 - away / 90.0, 0.0, 1.0);
+    s += ripple(p, vec2(108.0, 61.0), 2.9, 0.0060) * close;
+    s += ripple(p, vec2(-91.0, 117.0), 3.3, 0.0050) * close;
+    return s;
+}
+
+fn mirror(at: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec3<f32> {
+    let open = air(vec3(dir.x, max(dir.y, 0.02), dir.z));
+    if STEPS == 0 {
+        return open;
+    }
+    let ahead = dot(at - g.eye.xyz, g.forward.xyz);
+    let reach = clamp(ahead * 1.3, 12.0, 220.0);
+    var low = 0.0;
+    var high = -1.0;
+    for (var i = 1; i <= STEPS; i++) {
+        let t = (f32(i) - jitter * 0.5) / f32(STEPS);
+        let far = reach * t * t;
+        let p = at + dir * far;
+        let clip = g.view_proj * vec4(p, 1.0);
+        let uv = screen_uv(clip);
+        if clip.w <= g.forward.w || any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
+            break;
+        }
+        let gap = clip.w - deep_at(uv);
+        if gap > 0.0 {
+            if gap < 2.5 + (far - low) * 1.5 {
+                high = far;
+            }
+            break;
+        }
+        low = far;
+    }
+    if high < 0.0 {
+        return open;
+    }
+    for (var i = 0; i < 5; i++) {
+        let mid = 0.5 * (low + high);
+        let clip = g.view_proj * vec4(at + dir * mid, 1.0);
+        if clip.w > deep_at(screen_uv(clip)) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    let uv = screen_uv(g.view_proj * vec4(at + dir * high, 1.0));
+    let rim = min(min(uv.x, 1.0 - uv.x) * 8.0, min(uv.y, 1.0 - uv.y) * 8.0);
+    let color = textureSampleLevel(behind, smooth_sampler, uv, 0.0).rgb;
+    return mix(open, color, clamp(rim, 0.0, 1.0) * smoothstep(1.0, 0.75, high / reach));
+}
+
+@fragment
+fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
+    var v = in;
+    v.light = clamp(v.light, vec3(0.0), vec3(1.0));
+    let texel = textureSampleBias(atlas, atlas_sampler, v.uv / vec2<f32>(textureDimensions(atlas)), -0.6);
+    if v.at.y > g.offset.w {
+        discard;
+    }
+    let to_eye = g.eye.xyz - v.at;
+    let away = length(to_eye);
+    let view = to_eye / away;
+    let flat_n = normal_of(v.face);
+    let sky = v.light.x * v.light.x;
+    let flame = v.light.y * v.light.y * v.light.y;
+    let lamp = vec3(1.0, 0.60, 0.30) * flame * 1.8 * g.light_color.w;
+    let lit = shadow(v.at, flat_n) * smoothstep(0.35, 0.8, v.light.x);
+    let uv = v.clip.xy * g.screen.zw;
+    let half_dir = normalize(view + g.light.xyz);
+
+    if v.water == 0u {
+        // Cam ve buz: dokusu kadar örter, eğik bakışta parlar.
+        let albedo = texel.rgb * v.tint;
+        let facing = max(dot(flat_n, g.light.xyz), 0.0);
+        let light = g.light_color.rgb * facing * lit + g.ambient.rgb * sky + g.base.rgb + lamp;
+        let edge = pow(1.0 - abs(dot(view, flat_n)), 4.0);
+        let back = textureSampleLevel(behind, smooth_sampler, uv, 0.0).rgb;
+        let shine = air(reflect(-view, flat_n)) * sky * edge * 0.55;
+        let color = albedo * light * texel.a + shine;
+        let through = (1.0 - texel.a) * (1.0 - edge * 0.5);
+        let hazy = hazed(color + back * through * mix(vec3(1.0), albedo, texel.a * 0.6), v.at, 1.0 - v.fade);
+        return vec4(hazy, 1.0);
+    }
+
+    var n = flat_n;
+    if v.face == 3u || v.face == 2u {
+        let s = slope(v.at.xz + g.offset.xz, away * g.base.w);
+        n = normalize(vec3(-s.x, flat_n.y, -s.y));
+    }
+    // Kırılma: dalga ne kadar eğikse arkası o kadar kayar; öndeki nesneler suya bulaşmaz.
+    let here = v.clip.w;
+    let plain = max(deep_at(uv) - here, 0.0);
+    let bend = n.xz * vec2(1.0, 1.0) * clamp(plain * 0.25, 0.0, 1.0) * 0.9 / (1.0 + here * 0.03);
+    var through_uv = clamp(uv + vec2(bend.x, bend.y) * 0.22, vec2(0.001), vec2(0.999));
+    var depth = deep_at(through_uv) - here;
+    if depth < 0.0 {
+        through_uv = uv;
+        depth = plain;
+    }
+    // Işın boyunca suyun kalınlığı; tepeden bakışta dibin derinliğidir.
+    let slant = away / max(here, 0.001);
+    let thick = min(depth * slant, 60.0);
+    let bed = textureSampleLevel(behind, smooth_sampler, through_uv, 0.0).rgb;
+
+    let hue = v.tint / max(max(v.tint.r, v.tint.g), max(v.tint.b, 0.01));
+    let absorb = (vec3(1.06, 1.02, 1.03) - hue * vec3(0.80, 0.90, 0.95)) * 0.21 + 0.010;
+    let clear = exp(-absorb * thick);
+    let day = g.light_color.rgb * max(g.light.y, 0.0) * mix(0.45, 1.0, lit) + g.ambient.rgb;
+    let body = (hue * vec3(0.16, 0.30, 0.22) + vec3(0.004, 0.066, 0.050)) * (day * sky * 0.42 + g.base.rgb + lamp * 0.35);
+    var color = bed * clear + body * (1.0 - clear);
+
+    let grazing = 1.0 - max(dot(n, view), 0.0);
+    let fresnel = 0.02 + 0.98 * pow(grazing, 5.0);
+    var bounce = reflect(-view, n);
+    bounce.y = abs(bounce.y);
+    let jitter = fract(52.9829189 * fract(dot(v.clip.xy, vec2(0.06711056, 0.00583715))));
+    let image = mirror(v.at, bounce, jitter) * mix(0.12, 1.0, sky);
+    color = mix(color, image, fresnel);
+    let glint = pow(max(dot(n, half_dir), 0.0), 420.0) * 5.0 + pow(max(dot(n, half_dir), 0.0), 60.0) * 0.10;
+    color += g.light_color.rgb * glint * lit * g.light.w;
+    // Kıyıda ince, açık bir çizgi.
+    let shore = (1.0 - smoothstep(0.0, 0.55, plain * slant * abs(view.y))) * smoothstep(0.0, 1.0, flat_n.y);
+    color += day * sky * 0.075 * shore;
+    return vec4(hazed(color, v.at, 1.0 - v.fade), 1.0);
+}

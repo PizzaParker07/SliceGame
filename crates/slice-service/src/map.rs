@@ -5,18 +5,18 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use axum::body::Bytes;
 use slice_mcmap::{Atlas, BlockChange, MAX_CHANGES, MAX_ZOOM, Map};
-use slice_proto::{Event, MapInfo, Position, ServerId, Tile, World};
+use slice_proto::{Event, MapInfo, Place, Position, ServerId, Tile, World};
 use tokio::sync::broadcast;
 
-use crate::{PieceRequest, Result, TileRequest, TileSource, harm};
+use crate::{PieceRequest, Result, TileRequest, TileSource, harm, level};
 
 const CACHE: &str = "slice-harita";
 const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
@@ -28,9 +28,18 @@ const SIDE: i32 = 512;
 /// Bellekte tutulan 3B parçaların toplamı; yaklaşık 500 parça.
 const PIECES: usize = 128 << 20;
 
+struct Open {
+    world: PathBuf,
+    map: Arc<Map>,
+    /// Çizerken kullanılan özgün dokuların klasörü.
+    textures: Option<PathBuf>,
+}
+
 #[derive(Default)]
 struct Slot {
-    map: Mutex<Option<(PathBuf, Arc<Map>)>>,
+    map: Mutex<Option<Open>>,
+    /// Kullanılması gereken doku klasörü; harita sonraki işte buna geçer.
+    textures: Mutex<Option<PathBuf>>,
     /// Dünya yokken harita soruldu; oluşunca haber verilmeli.
     missed: AtomicBool,
     /// Kapatılmadan önceki karolar: yeniden açılınca kaybolanlar da duyurulsun.
@@ -42,28 +51,29 @@ struct Slot {
     preparing: [AtomicBool; 3],
 }
 
-/// Dünyanın son yazılışı: zaman ve toplam boyut.
-type Stamp = Option<(SystemTime, u64)>;
+/// Bir yenilemede en çok bu kadar eskimiş parça yeniden örülür, yaklaşık yarım saniye.
+/// Gerisi sonraki yenilemelere kalır; oyun kaydedince haber seli olmaz.
+const AT_ONCE: usize = 16;
+
 type Spot = (ServerId, World, i32, i32);
 
-/// Örülmüş 3B parçalar. Dünya diske yeniden yazıldıysa parça eskimiştir: yer altındaki
-/// değişiklik 2B karoyu değiştirmediği için `Map::refresh`'e bakmak yetmez.
+/// Örülmüş 3B parçalar; `Map::stamp` değiştiyse eskimiştir.
 #[derive(Default)]
 struct Pieces {
-    kept: HashMap<Spot, (Stamp, Bytes, u64)>,
+    kept: HashMap<Spot, (u64, Bytes, u64)>,
     size: usize,
     clock: u64,
 }
 
 impl Pieces {
-    fn get(&mut self, spot: &Spot, stamp: Stamp) -> Option<Bytes> {
+    fn get(&mut self, spot: &Spot, stamp: u64) -> Option<Bytes> {
         self.clock += 1;
         let (written, bytes, used) = self.kept.get_mut(spot)?;
         *used = self.clock;
         (*written == stamp).then(|| bytes.clone())
     }
 
-    fn put(&mut self, spot: Spot, stamp: Stamp, bytes: Bytes) {
+    fn put(&mut self, spot: Spot, stamp: u64, bytes: Bytes) {
         self.clock += 1;
         self.size += bytes.len();
         if let Some((_, old, _)) = self.kept.insert(spot, (stamp, bytes, self.clock)) {
@@ -74,9 +84,13 @@ impl Pieces {
             let Some(spot) = oldest.map(|(spot, _)| spot.clone()) else {
                 break;
             };
-            if let Some((_, old, _)) = self.kept.remove(&spot) {
-                self.size -= old.len();
-            }
+            self.remove(&spot);
+        }
+    }
+
+    fn remove(&mut self, spot: &Spot) {
+        if let Some((_, old, _)) = self.kept.remove(spot) {
+            self.size -= old.len();
         }
     }
 
@@ -90,6 +104,8 @@ impl Pieces {
 pub struct Maps {
     slots: Mutex<HashMap<ServerId, Arc<Slot>>>,
     pieces: Mutex<Pieces>,
+    /// Aynı sürümdeki sunucular atlası paylaşır.
+    atlases: Mutex<HashMap<PathBuf, Weak<Atlas>>>,
     events: broadcast::Sender<Event>,
 }
 
@@ -102,6 +118,7 @@ impl Maps {
         Self {
             slots: Mutex::default(),
             pieces: Mutex::default(),
+            atlases: Mutex::default(),
             events,
         }
     }
@@ -114,15 +131,32 @@ impl Maps {
     fn open(&self, server: &ServerId, slot: &Slot, folder: &Path) -> Option<Arc<Map>> {
         let world = world_folder(folder)?;
         let mut open = lock(&slot.map);
-        if let Some((path, map)) = &*open
-            && *path == world
+        let textures = lock(&slot.textures).clone();
+        if let Some(open) = &mut *open
+            && open.world == world
         {
-            return Some(map.clone());
+            if open.textures != textures {
+                open.map.set_atlas(self.load_atlas(textures.as_deref()));
+                open.textures = textures;
+                lock(&self.pieces).drop_server(server);
+                // Karolar da artık bu dokularla çizilir.
+                for world in WORLDS {
+                    self.announce(server, world, every_tile(&open.map, world));
+                }
+            }
+            return Some(open.map.clone());
         }
         match Map::open(&world, folder.join(CACHE)) {
             Ok(map) => {
                 let map = Arc::new(map);
-                *open = Some((world, map.clone()));
+                if textures.is_some() {
+                    map.set_atlas(self.load_atlas(textures.as_deref()));
+                }
+                *open = Some(Open {
+                    world,
+                    map: map.clone(),
+                    textures,
+                });
                 if slot.missed.swap(false, Ordering::SeqCst) {
                     let before = std::mem::take(&mut *lock(&slot.before));
                     for (world, before) in WORLDS.into_iter().zip(before) {
@@ -142,6 +176,26 @@ impl Maps {
                 None
             }
         }
+    }
+
+    fn load_atlas(&self, textures: Option<&Path>) -> Arc<Atlas> {
+        let Some(folder) = textures else {
+            return Arc::new(Atlas::plain());
+        };
+        // Kilit yükleme boyunca durur: ikinci isteyen baştan yüklemesin.
+        let mut atlases = lock(&self.atlases);
+        if let Some(atlas) = atlases.get(folder).and_then(Weak::upgrade) {
+            return atlas;
+        }
+        atlases.retain(|_, atlas| atlas.strong_count() > 0);
+        let atlas = Arc::new(Atlas::from_folder(folder));
+        atlases.insert(folder.to_owned(), Arc::downgrade(&atlas));
+        atlas
+    }
+
+    /// Sunucunun dokuları indi ya da sürümü değişti. Açık harita sonraki işte geçer.
+    pub fn use_textures(&self, server: &ServerId, folder: Option<PathBuf>) {
+        *lock(&self.slot(server).textures) = folder;
     }
 
     fn announce(&self, server: &ServerId, world: World, tiles: Vec<Tile>) {
@@ -170,18 +224,22 @@ impl Maps {
         MapInfo {
             max_zoom: MAX_ZOOM,
             area: area.flatten(),
+            spawn: (world == World::Overworld)
+                .then(|| level::spawn(&world_folder(folder)?))
+                .flatten(),
         }
     }
 
     /// Dünya dosyalarına yeniden bakar, değişen karoları dünya başına tek haberle
     /// duyurur. Haritası hiç sorulmamış sunucuya dokunmaz.
-    pub fn refresh(&self, server: &ServerId, folder: &Path) {
+    /// `true`: eskimiş 3B parça kaldı, yeniden çağrılmalı.
+    pub fn refresh(&self, server: &ServerId, folder: &Path) -> bool {
         let Some(slot) = lock(&self.slots).get(server).cloned() else {
-            return;
+            return false;
         };
-        slot.work(|| {
+        let more = slot.work(|| {
             let Some(map) = self.open(server, &slot, folder) else {
-                return;
+                return false;
             };
             let changed = map.refresh();
             for world in WORLDS {
@@ -193,7 +251,62 @@ impl Maps {
                 });
                 self.announce(server, world, tiles.collect());
             }
+            let near = changed.iter().filter(|t| t.zoom == 0);
+            self.renew_pieces(server, &map, near.map(|t| (t.world, t.x, t.z)).collect())
         });
+        more.unwrap_or(false)
+    }
+
+    /// Kuşbakışı aynı kalan ama yer altı ya da çatı altı değişen parçaları bulur, karosunu
+    /// duyurur. Yalnızca istenmiş parçalara bakılır, son istenen önce. `told`: zaten duyurulan
+    /// karolar; arayüz oradaki parçaları kendisi yeniden isteyecek.
+    fn renew_pieces(&self, server: &ServerId, map: &Map, told: HashSet<(World, i32, i32)>) -> bool {
+        let mut kept: Vec<_> = (lock(&self.pieces).kept.iter())
+            .filter(|(spot, _)| spot.0 == *server)
+            .map(|(spot, (stamp, bytes, used))| (*used, spot.clone(), *stamp, bytes.clone()))
+            .collect();
+        kept.sort_by_key(|(used, ..)| std::cmp::Reverse(*used));
+        let mut changed = HashSet::new();
+        let (mut drawn, mut more) = (0, false);
+        for (_, spot, stamp, old) in kept {
+            let (_, world, x, z) = spot;
+            let now = map.stamp(world, x, z);
+            if now == Some(stamp) {
+                continue;
+            }
+            let tile = (world, x.div_euclid(4), z.div_euclid(4));
+            if told.contains(&tile) {
+                lock(&self.pieces).remove(&spot);
+                continue;
+            }
+            if drawn == AT_ONCE {
+                more = true;
+                break;
+            }
+            drawn += 1;
+            let new = now.and_then(|now| Some((now, map.solid(world, x, z)?.write())));
+            if new.as_ref().is_none_or(|(_, bytes)| *bytes != old) {
+                changed.insert(tile);
+            }
+            let mut pieces = lock(&self.pieces);
+            match new {
+                Some((now, bytes)) => pieces.put(spot, now, bytes.into()),
+                None => pieces.remove(&spot),
+            }
+        }
+        for world in WORLDS {
+            let tiles = changed.iter().filter(|(of, ..)| *of == world);
+            let tiles = tiles.map(|&(_, x, z)| Tile { zoom: 0, x, z });
+            self.announce(server, world, tiles.collect());
+        }
+        more
+    }
+
+    /// Dünya yoksa boş. İlk çağrı büyük dünyada uzun sürebilir.
+    pub fn places(&self, server: &ServerId, folder: &Path, world: World) -> Vec<Place> {
+        let slot = self.slot(server);
+        let found = slot.work(|| Some(self.open(server, &slot, folder)?.places(world)));
+        found.flatten().unwrap_or_default()
     }
 
     /// Yakından uzağa bütün karoları önbelleğe çizer; uzak zoom istendiğinde altı hazır
@@ -227,8 +340,8 @@ impl Maps {
         for _ in 0..100 {
             let free = !matches!(slot.busy.try_write(), Err(TryLockError::WouldBlock));
             if free {
-                if let Some((_, map)) = lock(&slot.map).take() {
-                    *lock(&slot.before) = WORLDS.map(|world| every_tile(&map, world));
+                if let Some(open) = lock(&slot.map).take() {
+                    *lock(&slot.before) = WORLDS.map(|world| every_tile(&open.map, world));
                     slot.missed.store(true, Ordering::SeqCst);
                 }
                 lock(&self.pieces).drop_server(server);
@@ -364,19 +477,31 @@ impl TileSource for Maps {
         })?
     }
 
+    fn close(&self, request: &PieceRequest) -> Option<Vec<u8>> {
+        let slot = self.slot(&request.server);
+        slot.work(|| {
+            let map = self.open(&request.server, &slot, &request.folder)?;
+            map.close(request.world, request.x, request.z)
+        })?
+    }
+
     fn piece(&self, request: &PieceRequest) -> Option<Bytes> {
         let slot = self.slot(&request.server);
         slot.work(|| {
             let map = self.open(&request.server, &slot, &request.folder)?;
             let spot = (request.server.clone(), request.world, request.x, request.z);
-            // Örmeden önce bakılır: bu sırada yazılırsa sonraki istek yeniden örer.
-            let stamp = slice_mcmap::last_write(&world_folder(&request.folder)?);
-            if let Some(piece) = lock(&self.pieces).get(&spot, stamp) {
+            // Örmeden önce bakılır: bu sırada yazılırsa sonraki yenileme parçayı eskitir.
+            let stamp = map.stamp(request.world, request.x, request.z);
+            if let Some(stamp) = stamp
+                && let Some(piece) = lock(&self.pieces).get(&spot, stamp)
+            {
                 return Some(piece);
             }
             let piece = map.solid(request.world, request.x, request.z)?;
             let bytes = Bytes::from(piece.write());
-            lock(&self.pieces).put(spot, stamp, bytes.clone());
+            if let Some(stamp) = stamp {
+                lock(&self.pieces).put(spot, stamp, bytes.clone());
+            }
             Some(bytes)
         })?
     }
@@ -385,7 +510,10 @@ impl TileSource for Maps {
         let slot = self.slot(server);
         slot.work(|| match self.open(server, &slot, folder) {
             Some(map) => map.atlas().png(),
-            None => Atlas::plain().png(),
+            None => {
+                let textures = lock(&slot.textures).clone();
+                self.load_atlas(textures.as_deref()).png()
+            }
         })
     }
 }
@@ -466,7 +594,7 @@ mod tests {
     fn old_pieces_make_room() {
         let spot = |x| (ServerId("a".into()), World::Overworld, x, 0);
         let quarter = Bytes::from(vec![0; PIECES / 4]);
-        let stamp = Some((SystemTime::UNIX_EPOCH, 1));
+        let stamp = 1;
         let mut pieces = Pieces::default();
         for x in 0..4 {
             pieces.put(spot(x), stamp, quarter.clone());
@@ -477,7 +605,7 @@ mod tests {
         pieces.put(spot(4), stamp, quarter);
         assert!(pieces.get(&spot(1), stamp).is_none(), "en eski kullanılan");
         assert!(pieces.get(&spot(0), stamp).is_some());
-        assert!(pieces.get(&spot(0), None).is_none(), "dünya yazıldı");
+        assert!(pieces.get(&spot(0), 2).is_none(), "dünya yazıldı");
         assert_eq!(pieces.size, PIECES);
         pieces.drop_server(&ServerId("a".into()));
         assert_eq!((pieces.size, pieces.kept.len()), (0, 0));

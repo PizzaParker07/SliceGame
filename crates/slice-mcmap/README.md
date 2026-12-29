@@ -11,6 +11,7 @@ let map = Map::open("servers/koy-smp/world", "cache/koy-smp")?;
 let png = map.tile(World::Overworld, 0, -1, 0); // Option<Vec<u8>>, orada chunk yoksa None
 let degisen = map.refresh();                    // Vec<Tile>, bütün zoom'larıyla
 let dolu = map.tiles(World::Overworld, 0);      // haritanın sınırlarını bulmak için
+let yapilar = map.places(World::Overworld);     // köy, tapınak... yarım chunk'lardakiler dahil
 ```
 
 - `Map` birden çok iş parçacığından aynı anda çağrılabilir. Çağrılar beklemelidir; servis onları
@@ -20,6 +21,8 @@ let dolu = map.tiles(World::Overworld, 0);      // haritanın sınırlarını bu
   bellekteyse karoyu değişmiş saydırmaz.
 - Silinen karo da `refresh()` listesinde gelir; `tile()` artık `None` döndürür.
 - Zoom 0..=8. Zoom 0'da 128×128 blok = 512×512 PNG.
+- `places()` ilk çağrıda bütün chunk'ları okur, sonra yalnızca yenileri; arka planda çağrılmalı.
+  Yer, yapının ilk parçasının ortasıdır. Sonuç diske saklanmaz.
 - Önbellek silinebilir. Servis kapalıyken değişen dünya kendiliğinden anlaşılır.
 
 ## Sahne: değişiklik uygulanmış parça
@@ -39,7 +42,7 @@ let kareler = map.scenes(World::Overworld, alan, 16, &degisiklik_listeleri); // 
 - Değişiklikler diskteki dünyanın üstüne konur. Kareler birbirinden bağımsızdır: her liste, o karede
   diskten farklı olan bütün blokları içermelidir. Aynı bloğa son yazılan geçerlidir.
 - Disk her çağrıda yeniden okunur; karo önbelleği kullanılmaz ve değişmez.
-- `scale` 4 ve katları, en çok 32. Ayrıntı blok başına 4 pikseldir, üstü keskin büyütmedir.
+- `scale` 4 ve katları, en çok 32. Dokular yokken ayrıntı blok başına 4 pikseldir, üstü keskin büyütmedir.
 - Sınırlar `MAX_AREA`, `MAX_PIXELS`, `MAX_FRAMES`, `MAX_CHANGES`. Aşılırsa ya da alanda hiç chunk
   yoksa `None`. Üretilmemiş chunk'taki değişiklik yok sayılır, orası saydam kalır.
 - Su akmaz, kum düşmez; yalnızca verilen bloklar değişir.
@@ -60,7 +63,21 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 - Işık chunk'tan okunur. Gök ışığı kaydı yoksa (Nether, End) açık yer 15, içerisi uzaklığa göre
   azalır; Nether'ın karanlığını çizen taraf ayarlar.
 - Nether'da tavan kaldırılır: her sütunda en az 8 blokluk ilk salonun üstü, salon yoksa y 96'dan yukarısı.
-- Zoom 0 karosu değişince içindeki 4×4 parça eskir.
+- `map.stamp(world, x, z)` parçanın kimliğidir; saklanan parça onunla geçerli sayılır. 2B karoyu
+  değiştirmeyen yer altı değişikliklerini de yakalar. Son `refresh()`'teki hâli söyler.
+- `spare` su yüzeyinde 1, ışık yayan yüzde 2, başka her yerde 0'dır. Işık yayan blokların kendi
+  yüzlerinde blok ışığı 15'tir; fırın ve balkabağı fenerinin yalnızca ağzı 2 olur.
+
+### Uzak parça
+
+`map.far(world, x, z)` ufku doldurmak içindir: 128×128 blok, 4×4 blokluk hücreler, yalnızca yüzey.
+`x` ve `z` zoom 0 karosununkidir; o karo `refresh()` listesinde gelince bu da eskir. `far_stamp` kimliğidir.
+
+- Biçim ve birim yakın parçayla aynıdır (bloğun 1/16'sı). Doku yoktur, renk `tint`'tedir.
+- Dörtgenler 32 blokluk kareleri aşmaz. Yakın parçası çizilen karenin kaba dörtgenleri atlanmalı;
+  nasıl yapılacağı `examples/parca.rs` içindedir. Kare kenarındaki yanlar aradaki farkı kapatmak
+  için aşağı uzanır.
+- Su, `clear` içinde tek yüzey ve altında koyu bir tabandır; deniz dibi örülmez.
 
 ### Özgün dokular
 
@@ -69,6 +86,9 @@ let doku = map.atlas().png();                   // parçalardaki uv bu resmin pi
 map.set_atlas(Arc::new(Atlas::from_folder(klasor)));
 ```
 
+- `Atlas::from_folders(&[oyun, mod1, mod2])` modların `assets/<ad alanı>` klasörlerini de okur. Önce
+  gelen klasör kazanır. En çok 4000 doku; fazlası alınmaz, o bloklar düz renge düşer. Jar açmak
+  servisin işidir. Kendi yükleyicisiyle (OBJ gibi) çizilen mod modelleri kaba biçimde kalır.
 - Dokular Mojang'ındır: repoda, testte ya da pakette yoktur. Servis kullanıcı isteyince indirir.
 - `models/block` ve `blockstates` JSON'ları olduğu gibi, dokular `.png` olarak gerekir. Modeller
   gerektikçe okunur; klasör atlas kullanıldığı sürece durmalıdır.
@@ -80,6 +100,16 @@ map.set_atlas(Arc::new(Atlas::from_folder(klasor)));
   `assets.rs` içindeki `usual` işlevindedir.
 - Denenen dosyalar: 1.16.5, 1.21.1 ve 26.4.1.
 
+Atlas özgünse 2B harita da dokuludur:
+
+- Zoom 0 (blok başına 4 piksel) dokunun 4×4'e küçültülmüşüyle, uzak zoom'lar ondan küçültülerek çizilir.
+- `map.close(world, x, z)` yakın karodur: 32×32 blok, blok başına 16 piksel, 512×512 PNG. Bir zoom 0
+  karosunda 4×4 tanesi vardır. Dokular yoksa `None`. Diske saklanmaz.
+- `scene`/`scenes`, `scale` 16'nın katıysa dokunun bütün ayrıntısını gösterir.
+- Dikey duran bitki ve ekinlerin resmi yere yatırılır. Çiçekler zoom 0'da bizim noktalarımızla kalır.
+- Önbellek hangi dokuyla çizildiğini bilir; `set_atlas` sonrası karolar kendiliğinden yenilenir ama
+  `refresh` bunu bildirmez.
+
 ## Komut satırı örnekleri
 
 ```sh
@@ -88,7 +118,7 @@ cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # b
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
-cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR]  # 3B parçaların basit görüntüsü
+cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3]  # 3B parçaların basit görüntüsü
 ```
 
 ## Okunan biçimler

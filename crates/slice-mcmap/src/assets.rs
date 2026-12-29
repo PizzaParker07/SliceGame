@@ -3,7 +3,7 @@
 //! Dosyalar kullanıcının bilgisayarına oyunun adresinden iner; burada yalnızca okunur. Eksik ya da
 //! bozuk dosya hata değildir: o blok kendi desenlerimizle çizilir.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -42,8 +42,8 @@ struct Raw {
 }
 
 pub struct Assets {
-    /// `assets` klasörü.
-    root: PathBuf,
+    /// `assets` klasörleri; önce gelen kazanır.
+    roots: Vec<PathBuf>,
     textures: HashMap<String, Picture>,
     models: RwLock<HashMap<String, Arc<Raw>>>,
     /// Çimen bloğunun yanı: her biyom için boyanmış dokuların ilki.
@@ -69,25 +69,31 @@ fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
 }
 
 impl Assets {
-    /// `dir` içinde `assets` klasörü ya da onun kendisi. Hiç blok dokusu yoksa `None`.
-    pub fn open(dir: &Path, sheet: &mut Sheet) -> Option<Self> {
-        let inner = dir.join("assets");
-        let root = if inner.is_dir() {
-            inner
-        } else {
-            dir.to_owned()
-        };
-        let mut found = Vec::new();
-        for space in folders(&root) {
-            list(
-                &root.join(&space).join("textures/block"),
-                &format!("{space}:block/"),
-                0,
-                &mut found,
-            );
+    /// Her klasörün içinde `assets` klasörü ya da onun kendisi. Hiç blok dokusu yoksa `None`.
+    pub fn open(dirs: &[&Path], sheet: &mut Sheet) -> Option<Self> {
+        let inner = dirs.iter().map(|dir| (dir.join("assets"), dir));
+        let roots: Vec<PathBuf> = inner
+            .map(|(inner, dir)| {
+                if inner.is_dir() {
+                    inner
+                } else {
+                    dir.to_path_buf()
+                }
+            })
+            .collect();
+        let mut found: Vec<(String, PathBuf)> = Vec::new();
+        for root in &roots {
+            let mut more = Vec::new();
+            for space in folders(root) {
+                let dir = root.join(&space).join("textures/block");
+                list(&dir, &format!("{space}:block/"), 0, &mut more);
+            }
+            // Dizin sırası makineye göre değişir; atlas hep aynı çıksın.
+            more.sort();
+            found.extend(more);
         }
-        // Dizin sırası makineye göre değişir; atlas hep aynı çıksın.
-        found.sort();
+        let mut names = HashSet::new();
+        found.retain(|(name, _)| names.insert(name.clone()));
         found.truncate(MAX_TEXTURES);
         let mut textures = HashMap::new();
         for (name, path) in found {
@@ -110,7 +116,7 @@ impl Assets {
             return None;
         }
         Some(Self {
-            root,
+            roots,
             textures,
             models: RwLock::default(),
             grass_side: None,
@@ -119,12 +125,15 @@ impl Assets {
 
     fn file(&self, id: &str, kind: &str, end: &str) -> Option<PathBuf> {
         let (space, path) = split(id)?;
-        Some(
-            self.root
-                .join(space)
-                .join(kind)
-                .join(format!("{path}.{end}")),
-        )
+        let place = |root: &PathBuf| {
+            let dir = root.join(space).join(kind);
+            dir.join(format!("{path}.{end}"))
+        };
+        // Tek klasörde bakmaya gerek yok; olmayan dosya okunurken anlaşılır.
+        match &self.roots[..] {
+            [root] => Some(place(root)),
+            roots => roots.iter().map(place).find(|path| path.is_file()),
+        }
     }
 
     fn json(&self, id: &str, kind: &str) -> Option<Fields<String, Value>> {
@@ -142,11 +151,11 @@ impl Assets {
     /// Biyom başına çim, yaprak ve su rengi: oyunun renk haritasından.
     pub fn palette(&self) -> Option<Vec<[[u8; 3]; 3]>> {
         let map = |name: &str| {
-            let path = self.root.join("minecraft/textures/colormap").join(name);
+            let path = self.file(&format!("colormap/{name}"), "textures", "png")?;
             let (width, height, pixels) = picture(&read(&path, MAX_PNG)?)?;
             ((width, height) == (256, 256)).then_some(pixels)
         };
-        Some(biomes::original(&map("grass.png")?, &map("foliage.png")?))
+        Some(biomes::original(&map("grass")?, &map("foliage")?))
     }
 
     /// Çimen bloğunun yanı iki katmandır: toprak ve biyom renginde bir örtü. Üst üste iki yüz
@@ -796,10 +805,10 @@ impl<'a> Builder<'a> {
 
 /// Oyunun koda gömülü renkleri: `tintindex` hangi renge denk gelir?
 fn tint(state: &State, index: i64) -> Paint {
-    let name = state
+    let (space, name) = state
         .name
-        .rsplit_once(':')
-        .map_or(state.name, |(_, name)| name);
+        .split_once(':')
+        .unwrap_or(("minecraft", state.name));
     let ends = |end: &str| name.ends_with(end);
     match name {
         "spruce_leaves" => Paint::Fixed([0x61, 0x99, 0x61]),
@@ -824,6 +833,14 @@ fn tint(state: &State, index: i64) -> Paint {
         "pink_petals" | "wildflowers" if index == 0 => Paint::Fixed([255; 3]),
         "vine" => Paint::Foliage,
         _ if ends("_leaves") => Paint::Foliage,
+        // Modların boyadığı makineler yeşile dönmesin.
+        _ if space != "minecraft"
+            && !["grass", "fern", "plant", "bush", "reed"]
+                .iter()
+                .any(|word| name.contains(word)) =>
+        {
+            Paint::Fixed([255; 3])
+        }
         _ => Paint::Grass,
     }
 }

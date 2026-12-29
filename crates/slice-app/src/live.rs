@@ -8,8 +8,8 @@ use std::{
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Cause, Change, Event, Explore, Game, GameMode, GameSettings, GameVersion, Harm, Item,
-    Line, LineKind as Kind, MapInfo, NewServer, Player, Recorder, Reply, Server, ServerId,
-    Software, State, Stats, Tile, ToClient, World,
+    Line, LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Server, ServerId,
+    Software, State, Stats, Textures, Tile, ToClient, World,
 };
 
 use crate::{
@@ -22,6 +22,7 @@ use crate::{
     map::{Room, Spot, View, Walker},
     plugins::Plugins,
     shell::{Field, LineKind, Page, Shell},
+    solid::Deep,
     sound::{self, Sound},
     tiles::Tiles,
 };
@@ -50,13 +51,15 @@ enum Wait {
     Allowed,
     Versions(Software),
     Game,
+    Textures,
+    Places(usize),
     Find(String, u32),
     Offer,
     Other,
 }
 
 pub struct Live {
-    link: Link,
+    pub link: Link,
     pub status: Status,
     /// Sunucu listesi en az bir kez geldi.
     pub known: bool,
@@ -92,6 +95,12 @@ pub struct Live {
     /// Sürüklenen sürgü ve yeri.
     pub game_drag: Option<(usize, f32)>,
     pub explore: Option<Explore>,
+    pub deep: Option<Deep>,
+    pub places: [Vec<Place>; 3],
+    pub show_places: bool,
+    pub textures: Option<Textures>,
+    /// Kullanıcı düz renklerle kalmak istedi.
+    pub no_textures: bool,
     /// Dünyası ilk kez açılan sunucu: bu ana kadar ilk çevrenin üretilmesi beklenir.
     pub newborn: Option<Instant>,
     /// Geçilmek istenen sürüm.
@@ -167,6 +176,11 @@ impl Live {
             game_restart: false,
             game_drag: None,
             explore: None,
+            deep: None,
+            places: Default::default(),
+            show_places: true,
+            textures: None,
+            no_textures: false,
             newborn: None,
             upgrade: None,
             waits: HashMap::new(),
@@ -221,7 +235,8 @@ impl Live {
     /// Boyutun bakılacak yeri: ilk oyuncu, yoksa dünyanın başlangıcı.
     pub fn focus(&self, dim: usize) -> Option<Spot> {
         let [x0, z0, x1, z1] = self.area(dim)?;
-        let start = || (0f32.clamp(x0, x1), 0f32.clamp(z0, z1));
+        let [x, z] = self.maps[dim]?.spawn.unwrap_or_default().map(|v| v as f32);
+        let start = || (x.clamp(x0, x1), z.clamp(z0, z1));
         Some(self.focus[dim].unwrap_or_else(start))
     }
 
@@ -234,6 +249,19 @@ impl Live {
             x: part(at.0),
             z: part(at.1),
         })
+    }
+
+    /// Dünya büyüdükçe yeni yapılar da kayda geçer.
+    fn ask_places(&mut self, dim: usize) {
+        let asked = |w: &Wait| matches!(w, Wait::Places(d) if *d == dim);
+        if let Some(server) = self
+            .current
+            .clone()
+            .filter(|_| !self.waits.values().any(asked))
+        {
+            let world = WORLDS[dim];
+            self.ask(Ask::Places { server, world }, Wait::Places(dim));
+        }
     }
 
     fn ask_tiles(&mut self, dim: usize, tiles: Vec<Tile>) {
@@ -379,12 +407,28 @@ impl Shell {
                 live.waits.clear();
                 live.creating = false;
                 live.tiles.forget_asks();
+                if let Some(deep) = &mut live.deep {
+                    deep.forget_asks();
+                }
                 live.ask(Ask::Servers, Wait::Other);
             }
             News::Offline(why) => live.status = Status::Trouble(why.into()),
             News::Tile(ask, got) => {
                 if Some(&ask.server) == live.current.as_ref() {
                     live.tiles.arrive(dim_of(ask.world), ask.tile, got);
+                }
+            }
+            News::Solid(server, world, at, got) => {
+                if let Some(deep) = &mut live.deep {
+                    deep.arrive(&server, world, at, got, self.turn);
+                }
+            }
+            News::Atlas(server, atlas) => {
+                if let Some(deep) = &mut live.deep {
+                    match atlas {
+                        Some(atlas) => deep.atlas(&server, atlas),
+                        None => deep.retry = self.turn + 60,
+                    }
                 }
             }
             News::Item(name, picture) => {
@@ -414,7 +458,6 @@ impl Shell {
                 self.answered(wait, reply);
             }
             News::Message(ToClient::Failed { id, message }) => {
-                sound::play(Sound::Fail);
                 let wait = live.waits.remove(&id);
                 live.creating &= !matches!(wait, Some(Wait::Create));
                 if matches!(wait, Some(Wait::Find(..))) {
@@ -437,6 +480,7 @@ impl Shell {
                     wait,
                     Some(Wait::Create | Wait::Find(..) | Wait::Offer | Wait::Other)
                 ) {
+                    sound::play(Sound::Fail);
                     self.tell(message);
                 }
             }
@@ -486,6 +530,8 @@ impl Shell {
                 live.game = Some(settings);
                 live.game_restart = restart;
             }
+            (Reply::Places { places }, Some(Wait::Places(dim))) => live.places[dim] = places,
+            (Reply::Textures { textures }, Some(Wait::Textures)) => live.textures = Some(textures),
             (Reply::Allowed { names }, Some(Wait::Allowed)) => live.allowed = names,
             (Reply::Harms { recorder, harms }, Some(Wait::Harms)) => {
                 self.take_harms(recorder, harms)
@@ -505,6 +551,7 @@ impl Shell {
                     return;
                 };
                 self.views[dim].room = room;
+                live.ask_places(dim);
                 if first {
                     self.views[dim] = opening(room, at);
                 }
@@ -554,6 +601,17 @@ impl Shell {
                 live.explore = work;
                 if work.is_none() {
                     live.newborn = None;
+                }
+            }
+            Event::Textures { server, textures } if mine(&server) => {
+                let ready = textures == Textures::Ready;
+                live.textures = Some(textures);
+                if ready {
+                    if let Some(deep) = &mut live.deep {
+                        deep.new_textures();
+                        live.link.atlas(server);
+                    }
+                    (0..3).for_each(|dim| live.ask_map(dim));
                 }
             }
             Event::Allowed { server, names } if mine(&server) => live.allowed = names,
@@ -619,6 +677,9 @@ impl Shell {
                 tiles,
             } if mine(&server) => {
                 let dim = dim_of(world);
+                if let Some(deep) = &mut live.deep {
+                    deep.stale(world, &tiles);
+                }
                 tiles
                     .into_iter()
                     .for_each(|tile| live.tiles.stale(dim, tile));
@@ -674,6 +735,11 @@ impl Shell {
             live.game_drag = None;
             live.upgrade = None;
             live.explore = None;
+            live.textures = None;
+            live.places = Default::default();
+            if let Some(deep) = live.deep.take() {
+                live.tiles.discard(deep.picture);
+            }
             live.newborn = None;
             live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
@@ -730,13 +796,20 @@ impl Shell {
                 },
                 Wait::Harms,
             );
-            live.ask(Ask::GameSettings { server }, Wait::Game);
+            live.ask(
+                Ask::GameSettings {
+                    server: server.clone(),
+                },
+                Wait::Game,
+            );
+            live.ask(Ask::Textures { server }, Wait::Textures);
         }
         (0..3).for_each(|dim| live.ask_map(dim));
     }
 
     pub fn create_server(&mut self) {
         let name = self.take_text(Field::Name);
+        let seed = self.take_text(Field::Seed).trim().to_owned();
         let Some(live) = &mut self.live else { return };
         if live.creating {
             return;
@@ -756,7 +829,7 @@ impl Shell {
             slots: live.draft.0,
             memory_mb: live.draft.1,
             invite_only: live.draft_door,
-            seed: None,
+            seed: Some(seed).filter(|s| !s.is_empty()),
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }

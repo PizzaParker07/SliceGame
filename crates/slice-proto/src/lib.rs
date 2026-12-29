@@ -466,6 +466,9 @@ pub struct MapInfo {
     pub max_zoom: u8,
     /// Üretilmiş alanın blok sınırları: `[x0, z0, x1, z1)`. Dünya henüz yoksa `None`.
     pub area: Option<[i32; 4]>,
+    /// Oyuncuların doğduğu yer, `[x, z]`. Yalnızca ana dünyada bilinir.
+    #[serde(default)]
+    pub spawn: Option<[i32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

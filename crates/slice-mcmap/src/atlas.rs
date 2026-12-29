@@ -10,7 +10,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use crate::assets::{Assets, Tile};
 use crate::biomes;
 use crate::blocks::{self, Layer, Props, Style, Texture, Tint};
-use crate::model::{self, Fluid, Model, Paint, Shape, Side, Spot, State};
+use crate::model::{self, Fluid, Model, Paint, Quad, Shape, Side, Spot, State};
 use crate::png_file;
 
 /// Dokunun kenarı, piksel.
@@ -44,11 +44,12 @@ enum Pattern {
     Glass,
     Stained,
     Water,
+    White,
 }
 use Pattern::*;
-const PATTERNS: [Pattern; 19] = [
+const PATTERNS: [Pattern; 20] = [
     Rough, Smooth, Grass, Leaves, Planks, Bricks, LogTop, Bark, Crop, Lava, Ice, Flower, Tuft,
-    Glow, Rail, Pad, Glass, Stained, Water,
+    Glow, Rail, Pad, Glass, Stained, Water, White,
 ];
 /// Dokuların konduğu büyük resim. Yuvalar soldan sağa, yukarıdan aşağı dolar.
 pub struct Sheet {
@@ -93,7 +94,74 @@ impl Sheet {
     }
 }
 
+/// Dokunun bir pikseli: boyanmayan ve biyom rengiyle çarpılacak payı, 0..=255.
+#[derive(Clone, Copy, Default)]
+pub struct Texel {
+    pub plain: [f32; 3],
+    pub tinted: [f32; 3],
+    /// 0..=1
+    pub alpha: f32,
+}
+
+/// Bloğun yukarıdan görünüşü; 2B haritada kullanılır.
+pub struct Top {
+    fine: Vec<Texel>,
+    /// 4×4'e küçültülmüşü.
+    coarse: Vec<Texel>,
+    /// Bütün bloğun ortalaması.
+    pub mean: Texel,
+    /// Hangi biyom rengi: 0 çim, 1 yaprak, 2 su.
+    pub tint: usize,
+}
+
+impl Top {
+    /// `pixels`: blok başına piksel, 4 ya da 16.
+    pub fn at(&self, u: usize, v: usize, pixels: usize) -> &Texel {
+        if pixels == PIXELS {
+            &self.fine[v * PIXELS + u]
+        } else {
+            &self.coarse[v * 4 + u]
+        }
+    }
+
+    fn new(fine: Vec<Texel>, tint: usize) -> Self {
+        let average = |texels: &mut dyn Iterator<Item = Texel>| {
+            let mut sum = Texel::default();
+            let mut count = 0.0;
+            for texel in texels {
+                count += 1.0;
+                for c in 0..3 {
+                    sum.plain[c] += texel.plain[c] * texel.alpha;
+                    sum.tinted[c] += texel.tinted[c] * texel.alpha;
+                }
+                sum.alpha += texel.alpha;
+            }
+            let all = sum.alpha.max(1e-6);
+            Texel {
+                plain: sum.plain.map(|v| v / all),
+                tinted: sum.tinted.map(|v| v / all),
+                alpha: sum.alpha / count,
+            }
+        };
+        let coarse: Vec<Texel> = (0..16)
+            .map(|i| {
+                let place = |k: usize| (i / 4 * 4 + k / 4) * PIXELS + i % 4 * 4 + k % 4;
+                average(&mut (0..16).map(|k| fine[place(k)]))
+            })
+            .collect();
+        Self {
+            mean: average(&mut coarse.iter().copied()),
+            coarse,
+            fine,
+            tint,
+        }
+    }
+}
+
 pub struct Atlas {
+    /// Karo önbelleği hangi dokularla çizildiğini bununla anlar; 0 kendi desenlerimiz.
+    pub(crate) id: u64,
+    tops: RwLock<HashMap<String, Option<Arc<Top>>>>,
     sheet: Sheet,
     /// Kendi desenlerimizin ilk yuvası.
     patterns: usize,
@@ -109,6 +177,8 @@ impl Atlas {
         let mut sheet = Sheet::new(8);
         let patterns = add_patterns(&mut sheet);
         Self {
+            id: 0,
+            tops: RwLock::default(),
             sheet,
             patterns,
             palette: biomes::own(),
@@ -121,14 +191,30 @@ impl Atlas {
     /// Hiç doku yoksa [`Atlas::plain`] ile aynıdır; eksik ya da bozuk bloklar düz renge düşer.
     /// Modeller gerektikçe okunur, klasör atlas kullanıldığı sürece kalmalıdır.
     pub fn from_folder(dir: impl AsRef<Path>) -> Self {
+        Self::from_folders(&[dir.as_ref()])
+    }
+
+    /// Birden çok klasör: önce oyununki, sonra modlarınki. Her birinde `assets/<ad alanı>/...`
+    /// vardır; aynı dosya birden çok yerdeyse önce gelen klasördeki kullanılır. Atlas dolarsa
+    /// sondakilerin dokuları alınmaz, o bloklar düz renge düşer.
+    pub fn from_folders(dirs: &[impl AsRef<Path>]) -> Self {
         let mut sheet = Sheet::new(32);
-        let Some(mut assets) = Assets::open(dir.as_ref(), &mut sheet) else {
+        let dirs: Vec<&Path> = dirs.iter().map(AsRef::as_ref).collect();
+        let Some(mut assets) = Assets::open(&dirs, &mut sheet) else {
             return Self::plain();
         };
         let patterns = add_patterns(&mut sheet);
         let palette = assets.palette().unwrap_or_else(biomes::own);
         assets.bake_grass(&mut sheet, &palette);
+        // Aynı dosyalar aynı kimliği verir.
+        let words = sheet.rgba.as_chunks::<8>().0.iter();
+        let id = words.fold(1u64, |hash, word| {
+            let hash = (hash ^ u64::from_le_bytes(*word)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            hash ^ hash >> 31
+        });
         Self {
+            id: id.max(1),
+            tops: RwLock::default(),
             sheet,
             patterns,
             palette,
@@ -153,6 +239,10 @@ impl Atlas {
         (width as u32, (self.sheet.rgba.len() / 4 / width) as u32)
     }
 
+    pub(crate) fn palette(&self) -> &[[[u8; 3]; 3]] {
+        &self.palette
+    }
+
     pub(crate) fn biome(&self, index: u8) -> &[[u8; 3]; 3] {
         let last = self.palette.len() - 1;
         &self.palette[(index as usize).min(last)]
@@ -162,6 +252,16 @@ impl Atlas {
     pub(crate) fn baked(&self, first: u16, biome: u8) -> Spot {
         let last = self.palette.len() - 1;
         self.sheet.spot(first as usize + (biome as usize).min(last))
+    }
+
+    /// Bütünüyle beyaz doku: renk yalnızca `tint`'ten gelir.
+    pub(crate) fn white(&self) -> Spot {
+        self.spot(White)
+    }
+
+    /// Kendi yarı saydam su desenimiz.
+    pub(crate) fn plain_water(&self) -> Spot {
+        self.spot(Water)
     }
 
     fn spot(&self, pattern: Pattern) -> Spot {
@@ -187,6 +287,22 @@ impl Atlas {
     }
 
     fn build(&self, state: &State) -> Model {
+        let mut props = Props::default();
+        for (name, value) in &state.props {
+            props.set(name, value);
+        }
+        let fronts = ["furnace", "smoker", "jack_o_lantern"];
+        let fronted = fronts.iter().any(|end| state.name.ends_with(end));
+        Model {
+            glows: blocks::glows(state.name, props),
+            mouth: model::facing(state.get("facing"))
+                .filter(|_| fronted)
+                .map(|dir| dir as u8),
+            ..self.shape(state)
+        }
+    }
+
+    fn shape(&self, state: &State) -> Model {
         let own = self.plain_model(state);
         let Some(assets) = &self.assets else {
             return own;
@@ -213,6 +329,154 @@ impl Atlas {
             model.covers = [false; 6];
         }
         model
+    }
+
+    /// `look`: "minecraft:oak_stairs[facing=east]". Özgün modeli yoksa `None`.
+    pub(crate) fn top(&self, look: &str) -> Option<Arc<Top>> {
+        let assets = self.assets.as_ref()?;
+        let tops = self.tops.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(top) = tops.get(look) {
+            return top.clone();
+        }
+        drop(tops);
+        let (name, props) = look.split_once('[').unwrap_or((look, ""));
+        let props = props.trim_end_matches(']').split(',');
+        let state = State {
+            name,
+            props: props.filter_map(|p| p.split_once('=')).collect(),
+        };
+        let model = assets.model(&state, &self.sheet);
+        let crop = blocks::parse(look).texture == Texture::Crop;
+        let top = model.map(|model| Arc::new(self.above(&model, crop)));
+        let mut tops = self.tops.write().unwrap_or_else(PoisonError::into_inner);
+        if tops.len() >= MAX_MODELS {
+            tops.clear();
+        }
+        tops.entry(look.to_owned()).or_insert(top).clone()
+    }
+
+    /// Suyun ya da lavın yüzeyi; dokusu yoksa `None`.
+    pub(crate) fn fluid_top(&self, fluid: Fluid) -> Option<Arc<Top>> {
+        self.assets.as_ref()?;
+        let side = self.fluid(fluid);
+        let mut model = Model::empty();
+        model.cube = Some([side; 6]);
+        Some(Arc::new(self.above(&model, false)))
+    }
+
+    fn above(&self, model: &Model, crop: bool) -> Top {
+        let mut fine = vec![Texel::default(); PIXELS * PIXELS];
+        let mut tint = 0;
+        let mut quads: Vec<Quad> = Vec::new();
+        if let Some(sides) = &model.cube {
+            let Side {
+                spot: [u, v],
+                paint,
+            } = sides[model::UP];
+            quads.push(Quad {
+                at: model::corners(model::FULL, model::UP),
+                uv: [[u, v], [u, v + 16], [u + 16, v + 16], [u + 16, v]],
+                dir: model::UP as u8,
+                cull: None,
+                paint,
+            });
+        }
+        quads.extend(model.quads.iter().filter(|q| q.dir as usize == model::UP));
+        // Alçaktan yükseğe: üstteki alttakini örter.
+        quads.sort_by_key(|q| q.at.iter().map(|p| p[1] as i32).sum::<i32>());
+        let highest = quads.last().map_or(0, |q| q.at[0][1]);
+        // Bitki yukarıdan ince bir çarpı, ekin birkaç çizgi olurdu; onun yerine resmi yere yatırılır.
+        let standing = |q: &&Quad| {
+            q.dir == model::CROSS || (crop && q.dir as usize != model::UP && q.cull.is_none())
+        };
+        if let Some(plant) = model.quads.iter().find(standing) {
+            let edge = if crop { 0 } else { 2 };
+            let bounds = [edge, highest, edge, 16 - edge, highest, 16 - edge];
+            let mut lying = Quad {
+                at: model::corners(bounds, model::UP),
+                ..*plant
+            };
+            if !crop {
+                lying.uv = self.trimmed(plant.uv);
+            }
+            quads.push(lying);
+        }
+        for quad in quads {
+            let paint = match quad.paint {
+                Paint::Fixed(rgb) => Err(rgb),
+                Paint::Grass => Ok(0),
+                Paint::Foliage => Ok(1),
+                Paint::Water => Ok(2),
+                Paint::Baked(_) => Err([255; 3]),
+            };
+            tint = paint.unwrap_or(tint);
+            // Basamağın alçak yanı biraz koyu.
+            let light = 1.0 - (highest - quad.at[0][1]).max(0) as f32 * 0.018;
+            for (i, texel) in fine.iter_mut().enumerate() {
+                let Some([u, v]) = pixel_under(&quad, i % PIXELS, i / PIXELS) else {
+                    continue;
+                };
+                let at = (v * self.sheet.width() + u) * 4;
+                let Some([r, g, b, a]) = self
+                    .sheet
+                    .rgba
+                    .get(at..at + 4)
+                    .and_then(|p| p.first_chunk())
+                else {
+                    continue;
+                };
+                let alpha = *a as f32 / 255.0;
+                let rgb = [*r, *g, *b].map(|v| v as f32 * light);
+                let (plain, tinted) = match paint {
+                    Ok(_) => ([0.0; 3], rgb),
+                    Err(own) => (
+                        std::array::from_fn(|c| rgb[c] * own[c] as f32 / 255.0),
+                        [0.0; 3],
+                    ),
+                };
+                for c in 0..3 {
+                    texel.plain[c] += (plain[c] - texel.plain[c]) * alpha;
+                    texel.tinted[c] += (tinted[c] - texel.tinted[c]) * alpha;
+                }
+                if texel.alpha == 0.0 && alpha > 0.0 {
+                    // Altı boş: renk saydamlıkla sönmesin.
+                    (texel.plain, texel.tinted) = (plain, tinted);
+                }
+                texel.alpha += (1.0 - texel.alpha) * alpha;
+            }
+        }
+        Top::new(fine, tint)
+    }
+
+    /// Küçük bir çiçek de yerini doldursun: dokunun dolu kısmını içine alan kare.
+    fn trimmed(&self, uv: [[u16; 2]; 4]) -> [[u16; 2]; 4] {
+        let ends = |i: usize| {
+            let all = uv.iter().map(|c| c[i] as usize);
+            (all.clone().min().unwrap_or(0), all.max().unwrap_or(0))
+        };
+        let ((left, right), (top, bottom)) = (ends(0), ends(1));
+        let width = self.sheet.width();
+        let cells = (top..bottom).flat_map(|v| (left..right).map(move |u| (u, v)));
+        let full = cells.filter(|(u, v)| {
+            let alpha = self.sheet.rgba.get((v * width + u) * 4 + 3);
+            alpha.is_some_and(|a| *a > 127)
+        });
+        let box_ = full.fold(None, |found: Option<[usize; 4]>, (u, v)| {
+            let [a, b, c, d] = found.unwrap_or([u, v, u + 1, v + 1]);
+            Some([a.min(u), b.min(v), c.max(u + 1), d.max(v + 1)])
+        });
+        let Some([a, b, c, d]) = box_ else {
+            return uv;
+        };
+        let size = (c - a).max(d - b);
+        // Kareye tamamla, dokunun dışına taşma.
+        let fit = |from: usize, to: usize, low: usize, high: usize| {
+            let start = (from + to).saturating_sub(size) / 2;
+            start.min(high.saturating_sub(size)).max(low)
+        };
+        let (u, v) = (fit(a, c, left, right), fit(b, d, top, bottom));
+        let [u0, v0, u1, v1] = [u, v, u + size, v + size].map(|v| v as u16);
+        [[u0, v0], [u0, v1], [u1, v1], [u1, v0]]
     }
 
     /// Sıvının yüzü; `Fluid::None` için anlamsızdır.
@@ -402,6 +666,32 @@ impl Atlas {
     }
 }
 
+/// Yatay dörtgenin, bloğun `(u, v)` pikselinin altına düşen atlas pikseli.
+fn pixel_under(quad: &Quad, u: usize, v: usize) -> Option<[usize; 2]> {
+    let flat = |i: usize| [quad.at[i][0] as f32, quad.at[i][2] as f32];
+    let ([x, z], down, right) = (flat(0), flat(1), flat(3));
+    let (down, right) = ([down[0] - x, down[1] - z], [right[0] - x, right[1] - z]);
+    let area = right[0] * down[1] - right[1] * down[0];
+    if area.abs() < 0.5 {
+        return None;
+    }
+    let p = [u as f32 + 0.5 - x, v as f32 + 0.5 - z];
+    let s = (p[0] * down[1] - p[1] * down[0]) / area;
+    let t = (right[0] * p[1] - right[1] * p[0]) / area;
+    if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) {
+        return None;
+    }
+    let uv = quad.uv;
+    Some(std::array::from_fn(|i| {
+        let at = |k: usize| uv[k][i] as f32;
+        let place = at(0) + s * (at(3) - at(0)) + t * (at(1) - at(0));
+        // Ters çevrilmiş dokuda sağ kenar dışarıda kalmasın.
+        let low = uv.iter().map(|c| c[i]).min().unwrap_or(0) as f32;
+        let high = uv.iter().map(|c| c[i]).max().unwrap_or(0) as f32;
+        place.clamp(low, (high - 0.01).max(low)) as usize
+    }))
+}
+
 fn add_patterns(sheet: &mut Sheet) -> usize {
     let first = sheet.count;
     for pattern in PATTERNS {
@@ -434,6 +724,7 @@ fn texel(pattern: Pattern, u: usize, v: usize) -> (u8, u8) {
     let grain = |amount: f32| 1.0 - amount * (n * 5.0).floor() / 4.0;
     let far = |x: usize| (x as f32 - 7.5).abs();
     match pattern {
+        White => (255, 255),
         Rough => (gray(grain(0.16)), 255),
         Smooth => (gray(grain(0.05)), 255),
         Grass => (gray(grain(0.18)), 255),

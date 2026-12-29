@@ -124,6 +124,8 @@ const fn tinted(style: Style, tint: Tint) -> Style {
     Style { tint, ..style }
 }
 
+pub const LAVA: [u8; 3] = hex(0xd9601a);
+
 pub const AIR: Style = Style {
     layer: Layer::Air,
     ..solid(0, Texture::Smooth)
@@ -177,7 +179,7 @@ const SHAPES: [&str; 5] = ["_stairs", "_slab", "_wall", "_pressure_plate", "_but
 pub fn style(name: &str, props: Props) -> Style {
     let (space, name) = name.split_once(':').unwrap_or(("minecraft", name));
     let mut style = plain(space, name, props);
-    if props.unlit {
+    if props.unlit || (name.ends_with("candle") && !props.lit) {
         style.glow = false;
     }
     if name.ends_with("_stairs") && !props.upside_down {
@@ -188,6 +190,26 @@ pub fn style(name: &str, props: Props) -> Style {
         return WATER;
     }
     style
+}
+
+/// 3B'de kendi yüzleri hep aydınlık olan bloklar. 2B'deki sıcak parıltıdan geniştir: soluk ya da
+/// başka renkte yananlar da vardır.
+pub fn glows(name: &str, props: Props) -> bool {
+    let name = name.rsplit_once(':').map_or(name, |(_, name)| name);
+    let ends = |end: &str| name.ends_with(end);
+    // Yanması özelliğine bağlı olup varsayılanı sönük olanlar.
+    if ends("furnace") || ends("smoker") || ends("candle") || ends("candle_cake") {
+        return props.lit;
+    }
+    if ends("copper_bulb") || ends("redstone_ore") || name == "redstone_lamp" {
+        return props.lit;
+    }
+    let burning = ends("torch")
+        || ends("lantern")
+        || ends("campfire")
+        || ends("froglight")
+        || matches!(name, "lava" | "lava_cauldron" | "fire" | "soul_fire");
+    !props.unlit && (burning || style(name, props).glow)
 }
 
 /// "minecraft:oak_stairs[facing=east,half=bottom]" yazılışından görünüş. Köşeli kısım olmayabilir.
@@ -398,9 +420,12 @@ fn exact(name: &str, props: Props) -> Option<Style> {
         "hay_block" => solid(0xc6a22c, Crop),
 
         // Işıklar
-        "torch" | "wall_torch" | "lantern" | "campfire" | "candle" => {
-            glowing(over(0xffe9a8, Torch))
-        }
+        "torch" | "wall_torch" | "lantern" | "campfire" => glowing(over(0xffe9a8, Torch)),
+        // Mumun varsayılanı sönüktür ve 26.3 varsayılanı yazmaz.
+        "candle" => Style {
+            glow: props.lit,
+            ..over(0xffe9a8, Torch)
+        },
         "soul_torch" | "soul_wall_torch" | "soul_lantern" | "soul_campfire" => {
             over(0x8ff0ee, Torch)
         }
@@ -1203,5 +1228,26 @@ mod tests {
         props.set("lit", "false");
         assert!(!style("redstone_lamp", props).glow);
         assert!(of("lantern").glow);
+        assert!(!of("red_candle").glow && !glows("furnace", Props::default()));
+        let mut lit = Props::default();
+        lit.set("lit", "true");
+        for name in [
+            "furnace",
+            "red_candle",
+            "minecraft:redstone_lamp",
+            "campfire",
+        ] {
+            assert!(glows(name, lit), "{name}");
+        }
+        for name in [
+            "lava",
+            "soul_wall_torch",
+            "sea_lantern",
+            "shroomlight",
+            "campfire",
+        ] {
+            assert!(glows(name, Props::default()), "{name}");
+        }
+        assert!(!glows("campfire", props) && !glows("stone", lit));
     }
 }
