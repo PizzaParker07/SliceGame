@@ -182,6 +182,7 @@ impl Service {
         if refresh {
             self.forget_versions(build);
         }
+        self.mark_outdated();
         Ok(())
     }
 
@@ -235,10 +236,10 @@ impl Service {
         Ok(())
     }
 
-    fn rust_only(&self, server: &ServerId) -> Result<Arc<Instance>> {
+    pub(crate) fn rust_only(&self, server: &ServerId) -> Result<Arc<Instance>> {
         let instance = self.instance(server)?;
         if instance.game != Game::Rust {
-            return Err("Minecraft'ta bu, konsol komutuyla yapılır.".into());
+            return Err("Bu, yalnızca Rust sunucularında var.".into());
         }
         Ok(instance)
     }

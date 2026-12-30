@@ -276,7 +276,7 @@ impl Service {
             let Ok(_one) = self.0.steam.try_lock() else {
                 return Ok(false);
             };
-            steam::latest(self.web(), self.home()).await
+            self.ask_steam().await
         };
         let latest = match latest {
             Ok(latest) => latest,

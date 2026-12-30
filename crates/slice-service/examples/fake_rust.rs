@@ -40,7 +40,28 @@ fn main() {
     }
 }
 
+/// Gerçek sunucunun varsayılanları.
+const SETTINGS: [(&str, &str); 13] = [
+    ("server.hostname", ""),
+    (
+        "server.description",
+        "No server description has been provided.",
+    ),
+    ("server.headerimage", ""),
+    ("server.url", ""),
+    ("server.pve", "False"),
+    ("env.progresstime", "True"),
+    ("decay.upkeep", "True"),
+    ("server.radiation", "True"),
+    ("server.events", "True"),
+    ("env.daylength", "80"),
+    ("server.idlekick", "30"),
+    ("relationshipmanager.maxteamsize", "8"),
+    ("decay.scale", "1"),
+];
+
 struct Game {
+    settings: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// Bağlı konsollara giden iletiler.
     console: broadcast::Sender<String>,
     ready: watch::Sender<bool>,
@@ -148,6 +169,28 @@ impl Game {
                 fs::write("yasak.txt", left).unwrap();
                 one(&format!("Unbanned User: {id}"))
             }
+            // Ayarlar: `ad` okur, `ad "değer"` yazar. Gerçeği gibi yalnız bellekte durur.
+            _ if SETTINGS
+                .iter()
+                .any(|(name, _)| command.split(' ').next() == Some(name)) =>
+            {
+                let (name, new) = match command.split_once(' ') {
+                    Some((name, new)) => (name, Some(new.trim_matches('"'))),
+                    None => (command, None),
+                };
+                let mut now = self.settings.lock().unwrap();
+                if let Some(new) = new {
+                    let new = match new {
+                        "true" => "True",
+                        "false" => "False",
+                        new => new,
+                    };
+                    now.insert(name.to_owned(), new.to_owned());
+                }
+                let usual = SETTINGS.iter().find(|(known, _)| *known == name).unwrap().1;
+                let value = now.get(name).map_or(usual, String::as_str);
+                one(&format!("{name}: \"{value}\""))
+            }
             _ if command.starts_with("say ") => {
                 let said = serde_json::json!({"Channel": 2, "Message": &command[4..],
                     "UserId": "0", "Username": "SERVER", "Color": "#eee", "Time": 1});
@@ -203,6 +246,7 @@ async fn game(args: Vec<String>) {
     }
     println!("WebSocket RCON Started on 127.0.0.1:{port}");
     let game = Arc::new(Game {
+        settings: Default::default(),
         console: broadcast::channel(1024).0,
         ready: watch::channel(false).0,
         order,

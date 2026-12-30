@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -113,6 +113,12 @@ pub struct Record {
     /// Bu takvimle yapılmış sıfırlama sayısı.
     #[serde(default)]
     pub wipes: u32,
+    /// Kullanıcının verdiği Rust ayarları; her açılışta oyuna yeniden verilir.
+    #[serde(default)]
+    pub rust: slice_proto::RustSettings,
+    /// Oyundan en son okunanlar.
+    #[serde(default)]
+    pub rust_seen: slice_proto::RustSettings,
 }
 
 fn paper() -> Software {
@@ -157,6 +163,8 @@ pub struct Data {
     pub looked: Option<Instant>,
     /// Sıfırlamadan önceki güncelleme başlatıldı.
     pub updating: bool,
+    /// Rust: Steam'deki yapı kurulu olandan yeni mi?
+    pub outdated: Option<bool>,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -352,6 +360,7 @@ impl Instance {
             world_size: record.world_size,
             wipe: record.wipe_plan.clone(),
             wipe_at_ms: record.wipe_at,
+            outdated: data.outdated,
         }
     }
 
@@ -471,6 +480,8 @@ pub struct Inner {
     java: tokio::sync::Mutex<()>,
     /// Rust sunucularının ortak dosyalarına aynı anda tek SteamCMD dokunsun.
     pub(crate) steam: tokio::sync::Mutex<()>,
+    /// Steam'de son görülen yapı; 0: bakılmadı.
+    pub(crate) rust_latest: AtomicU32,
     closing: AtomicBool,
     retired: tokio::sync::Notify,
     maps: Arc<Maps>,
@@ -538,6 +549,7 @@ impl Service {
             events,
             java: tokio::sync::Mutex::new(()),
             steam: tokio::sync::Mutex::new(()),
+            rust_latest: AtomicU32::new(0),
             closing: AtomicBool::new(false),
             retired: tokio::sync::Notify::new(),
             maps,
@@ -855,6 +867,8 @@ impl Service {
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
             Ask::PlanWipe { server, plan } => self.plan_wipe(&server, plan).await,
+            Ask::RustSettings { server } => self.rust_settings(&server).await,
+            Ask::SetRust { server, change } => self.set_rust(&server, change).await,
             Ask::Things { server } => self.things(&server).await,
             Ask::Places {
                 server,
@@ -948,6 +962,8 @@ impl Service {
             wipe_plan: None,
             wipe_at: None,
             wipes: 0,
+            rust: Default::default(),
+            rust_seen: Default::default(),
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -1040,10 +1056,14 @@ impl Service {
         record.world_size = data.record.world_size;
         record.wipe_plan.clone_from(&data.record.wipe_plan);
         (record.wipe_at, record.wipes) = (data.record.wipe_at, data.record.wipes);
+        record.rust.clone_from(&data.record.rust);
+        record.rust_seen.clone_from(&data.record.rust_seen);
         instance.save(&record)?;
         data.record = record;
         let state = data.state.clone();
         instance.set(&mut data, state);
+        drop(data);
+        self.rename_open_rust(instance);
         Ok(Reply::Done)
     }
 
@@ -1616,6 +1636,7 @@ impl Data {
             wipe_tried: None,
             looked: None,
             updating: false,
+            outdated: None,
             invite_only: false,
             tps: None,
             restart: false,

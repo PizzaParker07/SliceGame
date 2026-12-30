@@ -1124,10 +1124,12 @@ async fn updating_needs_every_server_closed_and_backed_up() {
     };
     assert!(b.service.answer(chosen).await.is_err());
 
+    assert_eq!(b.view(&first).outdated, None, "henüz bakılmadı");
     // Zaten güncel: ne yedek ne indirme.
     b.service.answer(update.clone()).await.unwrap();
     assert_eq!(b.work_done(&first).await, None);
     b.line(&first, "zaten güncel").await;
+    assert_eq!(b.view(&second).outdated, Some(false));
     assert_eq!(b.installs(), 1);
     assert!(b.backups(&first).await.is_empty());
 
@@ -1141,6 +1143,7 @@ async fn updating_needs_every_server_closed_and_backed_up() {
         "güncellenirken açıldı"
     );
     assert_eq!(b.work_done(&first).await, None);
+    assert_eq!(b.view(&second).outdated, Some(true));
     let states = b.until(&first, settled).await;
     assert_eq!(states.last(), Some(&State::Stopped), "{states:?}");
     assert_eq!(b.installs(), 2);
@@ -1149,6 +1152,7 @@ async fn updating_needs_every_server_closed_and_backed_up() {
         assert_eq!(backups.len(), 1);
         assert_eq!(backups[0].reason, BackupReason::BeforeUpdate);
         assert_eq!(b.view(id).version, "Rust", "eski sürüm yazıyor");
+        assert_eq!(b.view(id).outdated, Some(false));
         // Güncelleme kaydı geçersiz kıldıysa söylenir.
         fs::write(b.folder(id).join("sahte.txt"), "eski-kayit").unwrap();
         assert!(matches!(b.start(id).await, State::Running { .. }));
@@ -1676,4 +1680,120 @@ async fn there_is_no_store_for_rust_yet() {
         file: "../../slice-rcon.cs".into(),
     };
     assert!(b.service.answer(settings).await.is_err());
+}
+
+impl Bench {
+    async fn settings(&self, id: &ServerId) -> RustSettings {
+        let ask = Ask::RustSettings { server: id.clone() };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::RustSettings { settings } => settings,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn settings_are_applied_at_once_and_survive_a_restart() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    assert_eq!(
+        b.settings(&id).await,
+        RustSettings::default(),
+        "hiç açılmadı"
+    );
+    let set = |change| Ask::SetRust {
+        server: id.clone(),
+        change,
+    };
+    // Kapalıyken verilen açılışta uygulanır.
+    let closed = RustSettings {
+        description: Some("Hoş geldiniz\n\"kurallar\"".into()),
+        day_minutes: Some(45),
+        ..RustSettings::default()
+    };
+    b.service.answer(set(closed)).await.unwrap();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(
+        b.read(&id, "args.txt")
+            .contains("Hoş geldiniz\\n'kurallar'")
+    );
+    for _ in 0..100 {
+        if b.settings(&id).await.day_minutes == Some(45) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let now = b.settings(&id).await;
+    assert_eq!(now.day_minutes, Some(45));
+    assert_eq!(now.description.as_deref(), Some("Hoş geldiniz\n'kurallar'"));
+    // Dokunulmayanlar oyunun söylediğidir.
+    assert_eq!(
+        (now.pve, now.decay, now.max_team),
+        (Some(false), Some(1.0), Some(8))
+    );
+
+    // Açıkken hemen; öteki ayarlar yerinde kalır.
+    let open = RustSettings {
+        pve: Some(true),
+        decay: Some(0.5),
+        website: Some("https://ornek.com".into()),
+        ..RustSettings::default()
+    };
+    b.service.answer(set(open)).await.unwrap();
+    let now = b.settings(&id).await;
+    assert_eq!(
+        (now.pve, now.decay, now.day_minutes),
+        (Some(true), Some(0.5), Some(45))
+    );
+    let bad = RustSettings {
+        decay: Some(-1.0),
+        ..RustSettings::default()
+    };
+    assert!(b.service.answer(set(bad)).await.is_err());
+    // Konsoldan elle değişen de görünür ama saklanmaz.
+    b.type_in(&id, "server.radiation false").await;
+    b.line(&id, "server.radiation: \"False\"").await;
+    assert_eq!(b.settings(&id).await.radiation, Some(false));
+    // Ad da hemen gider.
+    let rename = Ask::Configure {
+        server: id.clone(),
+        change: Change {
+            name: Some("Yeni \"Ad\"".into()),
+            ..Change::default()
+        },
+    };
+    b.service.answer(rename).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.type_in(&id, "server.hostname").await;
+    b.line(&id, "server.hostname: \"Yeni 'Ad'\"").await;
+
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert_eq!(
+        b.settings(&id).await.pve,
+        Some(true),
+        "kapalıyken de bilinmeli"
+    );
+    let clear = RustSettings {
+        description: Some(String::new()),
+        website: Some(String::new()),
+        ..RustSettings::default()
+    };
+    b.service.answer(set(clear)).await.unwrap();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let args = b.read(&id, "args.txt");
+    assert!(
+        args.contains("+server.pve\ntrue") && args.contains("+decay.scale\n0.5"),
+        "{args}"
+    );
+    assert!(
+        !args.contains("server.url") && !args.contains("server.radiation"),
+        "{args}"
+    );
+    let shown = b.settings(&id).await.description;
+    assert_eq!(
+        shown.as_deref(),
+        Some(""),
+        "oyunun yer tutucusu boş sayılır"
+    );
+    assert_eq!(b.stop(&id).await, State::Stopped);
 }

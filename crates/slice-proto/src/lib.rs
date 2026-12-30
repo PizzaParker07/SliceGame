@@ -158,8 +158,41 @@ pub struct Server {
     /// Sıradaki planlı sıfırlama. Geçmişte kalmışsa yapılmayı bekliyordur.
     #[serde(default)]
     pub wipe_at_ms: Option<u64>,
+    /// Rust: Steam'de daha yeni sürüm var; oyunu güncellenen oyuncular bu sunucuya giremez.
+    /// `None`: henüz bakılamadı.
+    #[serde(default)]
+    pub outdated: Option<bool>,
     #[serde(flatten)]
     pub state: State,
+}
+
+/// Rust sunucusunun ayarları. Okurken `None`: henüz bilinmiyor. Değiştirirken `None`: dokunma,
+/// boş yazı: sil. Açık sunucuda hemen geçerli olur.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RustSettings {
+    /// Sunucu listesindeki açıklama; çok satırlı olabilir, en çok 1000 karakter. `"` işareti `'` olur.
+    pub description: Option<String>,
+    /// Sunucunun sayfasındaki geniş resmin adresi, http ya da https.
+    pub header_image: Option<String>,
+    pub website: Option<String>,
+    /// Oyuncular birbirine zarar veremez.
+    pub pve: Option<bool>,
+    /// Bir oyun gününün uzunluğu, dakika: 1..=1440. Oyunun varsayılanı 80.
+    pub day_minutes: Option<u32>,
+    /// Gece gündüz işlesin.
+    pub time_passes: Option<bool>,
+    /// Yapıların çürüme hızı: 0 yok, 1 normal; 0..=100.
+    pub decay: Option<f32>,
+    /// Dolapta bakım malzemesi istensin.
+    pub upkeep: Option<bool>,
+    pub radiation: Option<bool>,
+    /// Devriye helikopteri, kargo gemisi, hava desteği.
+    pub events: Option<bool>,
+    /// Kımıldamayan oyuncu bu kadar dakika sonra atılır; 0 kapalı.
+    pub idle_kick_minutes: Option<u32>,
+    /// Takım sınırı; 0 takımları kapatır.
+    pub max_team: Option<u32>,
 }
 
 /// Rust sunucusunun sıfırlama takvimi. Gün ve saat, servisin çalıştığı bilgisayarın saatidir.
@@ -685,6 +718,14 @@ pub enum Ask {
     Bans {
         server: ServerId,
     },
+    RustSettings {
+        server: ServerId,
+    },
+    /// Yalnızca dolu alanları değiştirir.
+    SetRust {
+        server: ServerId,
+        change: RustSettings,
+    },
     /// `None` takvimi kaldırır.
     PlanWipe {
         server: ServerId,
@@ -906,6 +947,9 @@ pub enum Reply {
     Bans {
         bans: Vec<Ban>,
     },
+    RustSettings {
+        settings: RustSettings,
+    },
     Things {
         things: Vec<Thing>,
     },
@@ -998,6 +1042,10 @@ pub enum Event {
         server: ServerId,
         settings: GameSettings,
         restart: bool,
+    },
+    RustSettings {
+        server: ServerId,
+        settings: RustSettings,
     },
     /// İzin listesinin son hâli.
     Allowed {
@@ -1092,6 +1140,7 @@ mod tests {
             world_size: None,
             wipe: None,
             wipe_at_ms: None,
+            outdated: None,
         };
         let event = ToClient::Event {
             event: Event::Server { server },

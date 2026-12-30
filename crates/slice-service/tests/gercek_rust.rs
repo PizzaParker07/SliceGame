@@ -480,3 +480,47 @@ fn the_real_server_wipes_itself_on_time() {
         stop(&service, &mut events, &id).await;
     });
 }
+
+#[test]
+#[ignore = "gerçek sunucuyu açar"]
+fn the_real_server_keeps_its_settings() {
+    async fn read(service: &Service, id: &ServerId) -> RustSettings {
+        let ask = Ask::RustSettings { server: id.clone() };
+        match service.answer(ask).await.unwrap() {
+            Reply::RustSettings { settings } => settings,
+            other => panic!("{other:?}"),
+        }
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        let wanted = RustSettings {
+            description: Some("Birinci satır\nikinci 'tırnak' +server.maxplayers 77".into()),
+            header_image: Some("https://ornek.com/a.png?b=1&c=%20d".into()),
+            website: Some("https://ornek.com".into()),
+            pve: Some(true),
+            day_minutes: Some(45),
+            time_passes: Some(false),
+            decay: Some(0.5),
+            upkeep: Some(false),
+            radiation: Some(false),
+            events: Some(false),
+            idle_kick_minutes: Some(0),
+            max_team: Some(3),
+        };
+        start(&service, &mut events, &id).await;
+        println!("oyunun varsayılanları: {:?}", read(&service, &id).await);
+        let set = Ask::SetRust {
+            server: id.clone(),
+            change: wanted.clone(),
+        };
+        service.answer(set).await.unwrap();
+        assert_eq!(read(&service, &id).await, wanted, "açıkken");
+        stop(&service, &mut events, &id).await;
+        start(&service, &mut events, &id).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(read(&service, &id).await, wanted, "yeniden açılınca");
+        stop(&service, &mut events, &id).await;
+    });
+}

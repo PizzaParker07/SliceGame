@@ -88,7 +88,7 @@ Portlar:
 
 - Steam'deki en yeni yapı `+app_info_update 1 +app_info_print 258550` ile öğrenilir (`branches` → `public` → `buildid`), 4 saniye sürer. Valve'ın `UpToDateCheck` adresi işe yaramıyor: eski sürüme de "güncel" diyor.
 - `Update` bütün Rust sunucuları kapalıyken çalışır, önce her birinin yedeğini alır, biri alınamazsa güncellemez.
-- Altı saatte bir bakılır, yeni sürüm varsa bütün Rust sunucularının konsoluna uyarı yazılır. Kendiliğinden güncellenmez.
+- Saatte bir bakılır (ilki servis açıldıktan 15 saniye sonra). Yeni sürüm varsa `Server.outdated` yanar ve bütün Rust sunucularının konsoluna bir kez uyarı yazılır. Kendiliğinden güncellenmez.
 - **Güncelleme dünyayı sıfırlayabilir.** 2636'dan 2638'e geçerken kayıt biçiminin numarası 290'dan 291'e çıktı; oyun `...290.sav`'ı açmadı, yeni dünya kurdu. Dosya ve yedek duruyor ama yeni sürüm onları açamaz. Olunca konsola uyarı yazılır; öncesinden bilinemiyor.
 
 ## Sıfırlama (wipe)
@@ -117,6 +117,26 @@ Portlar:
 - Servis kapalıyken geçen sıfırlama, servis açılınca bir kez yapılır (sunucu kapalı da olsa). Yapılamazsa yarım saat sonra yeniden denenir.
 - Yedeğe dönmek takvimi değiştirmez: yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
 - Oyunun kendi sayacına da söylenir (`wipetimer.wipeunixtimestampoverride`, `server.tags`). Değeri alıyor ama `printwipe` "WipeTimer not found!" dedi; oyunda göründüğü doğrulanmadı.
+
+## Ayarlar
+
+`src/rustset.rs`, `Ask::RustSettings` ve `Ask::SetRust`. 2638 sürümünde sınandı:
+
+- Konsoldan verilen ayar hemen işler ama yeniden başlatınca unutulur, `server.writecfg` de saklamaz. Bizde `slice.json`'da saklanır, her açılışta yeniden verilir.
+- Komut satırı `server.cfg`'den üstündür (wiki tersini yazıyor).
+- **`env.daylength` komut satırında sessizce yok sayılıyor.** Bu yüzden açılış bitince bütün ayarlar konsoldan da yazılır.
+- Açıklamada satır sonu `\n` diye yazılır, `"` işareti `'` olur.
+- Toplama oranı ayarı yok (yalnız Softcore kipinde), eklenti ister. Gece ve gündüzün uzunluğu ayrı ayarlanamıyor. `server.globalchat` artık yok.
+
+| Alan | Oyundaki adı | Varsayılan |
+|---|---|---|
+| `description`, `header_image`, `website` | `server.description`, `server.headerimage`, `server.url` | boş |
+| `pve` | `server.pve` | kapalı |
+| `day_minutes`, `time_passes` | `env.daylength`, `env.progresstime` | 80, açık |
+| `decay`, `upkeep` | `decay.scale`, `decay.upkeep` | 1, açık |
+| `radiation`, `events` | `server.radiation`, `server.events` | açık |
+| `idle_kick_minutes` | `server.idlekick` | 30 |
+| `max_team` | `relationshipmanager.maxteamsize` | 8 |
 
 ## WebRCON
 
@@ -177,9 +197,27 @@ Portlar:
 - Sunucu dünyayı `server/<identity>/proceduralmap.<boy>.<tohum>.<protokol>.map` diye kaydeder (1500 metre: 3 MB). Biçimi: 4 bayt sürüm, 8 bayt zaman, eski LZ4 akışı, protobuf. İçinde yükseklik, zemin türü, su, topoloji, yollar, nehirler ve prefab'lar var: <https://wiki.facepunch.com/rust/Map_Data>.
 - Oyunun `.map`, `.png` ve paket dosyaları repoya konmaz.
 
+## Eklentiler
+
+Kod: `carbon.rs` (sunucunun `carbon/` klasörü: kurmak, eklenti dosyası, ayar, hata satırları), `carbonwork.rs` (istekler ve indirme). Çatı **Carbon**, yapımı **Release** (modüller yalnız onda).
+
+- **Kurmak:** kullanıcı isteyince, sunucu kapalıyken. Sürüm `api.carbonmod.gg`'den, paketin boyu ve SHA-256 özeti GitHub'ın yayım bilgisinden, paket GitHub'dan. Özeti tutmayan paket açılmaz. Gösterilen sürümden başkası kurulmaz. Ekran, kurmadan önce sunucunun "Modded" listesine düşeceğini söyler.
+- **Yeri:** sunucunun kendi `carbon/` klasörü. Ayarları ayrı klasöre koyan düzen denendi: Carbon o klasörü dinlemedi, istatistik ve kendini güncelleme açık kaldı. Bu yüzden tek klasör; yedek yalnızca yeniden inen parçalarını atlar (`backup::REMADE`).
+- **Dışarıya istek:** her açılıştan önce `config.json`'da kendini güncelleme ve istatistik kapatılır. İlk kurulumda yönetici paneli kapatılır, `ImageDatabase`'in açılışta resim indirmesi de (bu modül kapatılamıyor, `cdn.carbonmod.gg`'ye bağlanıyordu). Bu ayarlarla açılıştan sonraki ~12 saniyeye kadar Carbon, Codefling, uMod ve GitHub'a hiç istek görülmedi (`strace`).
+- **Eklenti:** kullanıcının kendi `.cs` dosyası. Önce okunur ve gösterilir (`ReadPlugin`), sonra aynı özetle eklenir (`AddPlugin`). Kapalı eklentinin adı `.cs.kapali`. Ekleme, açma, kapama ve ayar **çalışan sunucuda** geçerli olur; ayardan sonra `c.reload` gönderilir.
+- **Hatalar:** Carbon'un satırlarından okunur. Açılıştakiler RCON'dan önce sürecin çıktısına, sonrakiler RCON konsoluna, `c.reload` sonrasındakiler komutun yanıtına gelir; üçüne de bakılır. Satırın başı aranır, sohbete aynı sözü yazmak hata göstermez.
+- **Windows:** `winhttp.dll` ve `doorstop_config.ini` ortak oyun klasöründe durur, `enabled = false`. Yalnız Carbon'lu sunucu `--doorstop-enabled true` ile açar.
+- **uMod/OxideMod bağlı değil** (koşullar aşağıda).
+
+Denenen: gerçek sunucu 2638 ve gerçek paketle Linux'ta `tests/gercek_carbon.rs` (kurma, ekleme, canlı ayar, derleme hatası ve düzelmesi, kapatma, kaldırma). Denenmeyen: GitHub'ın gerçek yayım bilgisi (bu ortamda kapalı, belgesindeki biçimle yazıldı), gerçek Windows, gerçek oyuncu.
+
+### Modüller (kod yok)
+
+Gerçek sunucuda komutla denendi: `StackManager` (`GlobalMultiplier` 2 iken odun yığını 1000'den 2000'e), `GatherManager` (1,5 iken 100 odun 150). Açıkken değişir: `carbon/modules/<Ad>/config.json` yazılır, `c.loadmodule <Ad>`; `StackManager` ayrıca `c.setmodule <Ad> 0` ve `1` ister. `Whitelist`: `c.usergroup add <steamid> whitelisted`; listede olmayanın geri çevrildiği oyuncu olmadan denenemedi.
+
 ## Eklentiler: araştırma
 
-30 Aralık 2026, sunucu 2638, Linux. Kod henüz yok; kararlar bekliyor. Denemelerde uMod'dan eklenti kurulmadı, kendi yazdığımız küçük Oxide eklentisi kullanıldı.
+30 Aralık 2026, sunucu 2638, Linux. Denemelerde uMod'dan eklenti kurulmadı, kendi yazdığımız küçük Oxide eklentisi kullanıldı.
 
 ### İki çatı
 
@@ -204,8 +242,8 @@ Sunucunun kendi klasöründe `carbon/` durur:
 - Carbon'lu ve sade iki sunucu aynı anda, aynı oyun dosyalarıyla çalıştı. Sade olan `modded: false` dedi. Ortak klasörün 1827 dosyasının boyu ve zamanı, `Managed` içindekilerin özeti önce ve sonra aynı.
 - Eklenti `carbon/plugins/*.cs`, ayarı `carbon/configs/*.json` (Oxide'da `oxide/config`). Dosyanın adı `.cs.kapali` yapılınca birkaç saniyede kapandı, geri alınınca yeni ayarla açıldı: **yeniden başlatmak gerekmiyor.** Derlenmeyen eklenti nedenini konsola yazar.
 - `c.plugins` yüklenenleri tablo olarak verir.
-- `carbon/config.json` içinde kapatılmalı: `SelfUpdating` (açılışta kendini günceller, özetsiz), `Analytics`. `Release` yapımı yönetici paneli için Codefling'den bilgi çeker; `Minimal` yapımında panel ve modüller yoktur (açılması denenmedi).
-- Windows'ta araya giren `winhttp.dll` oyunun `.exe`'sinin yanında, yani ortak klasörde durmak zorunda. Carbon istemeyen sunucu `--doorstop-enabled false` ile açılabilir görünüyor. **Denenmedi.**
+- `carbon/config.json` içinde kapatılmalı: `SelfUpdating` (açılışta kendini günceller, özetsiz), `Analytics`. `Release` yapımı yönetici paneli için Codefling'den bilgi çeker; `Minimal` yapımı da açıldı, onda panel ve modüller yoktur.
+- Windows'ta araya giren `winhttp.dll` oyunun `.exe`'sinin yanında, yani ortak klasörde durmak zorunda. Wine'da denendi: ortak dosyayla Carbon yalnızca onu isteyen sunucuya yüklendi. Gerçek Windows'ta **denenmedi.**
 
 ### Sunucu listesindeki yeri
 
@@ -228,4 +266,4 @@ Oyun, botların davranışını da **çalışma dizininden** okuyor: `cfg/ai/` (
 2. **Harita** (`claude/rust-map`, yeni crate `slice-rustmap`): `.map` okuyucu, 2B karo, sonra 3B arazi.
 3. **Arayüz**: ana sohbet.
 
-Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, uMod/Carbon eklentileri, ayarlar, Rust+ portunu isteyene açmak. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.
+Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, Carbon modülleri, Rust+ portunu isteyene açmak. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.
