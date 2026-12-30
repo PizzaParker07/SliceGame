@@ -173,6 +173,8 @@ pub struct Data {
     pub outdated: Option<bool>,
     /// Rust: çalışan sunucunun Steam bağlantısı, bkz. [`Server::steam`].
     pub steam: Option<bool>,
+    /// Rust: sunucu en son yalnız bu bilgisayara açılarak mı başlatıldı?
+    pub open_here: Option<bool>,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -1021,7 +1023,10 @@ impl Service {
             wipe_plan: None,
             wipe_at: None,
             wipes: 0,
-            rust: Default::default(),
+            rust: slice_proto::RustSettings {
+                only_here: (land.is_some() && new.only_here).then_some(true),
+                ..Default::default()
+            },
             rust_seen: Default::default(),
         };
         let instance = Arc::new(Instance {
@@ -1698,6 +1703,7 @@ impl Data {
             updating: false,
             outdated: None,
             steam: None,
+            open_here: None,
             invite_only: false,
             tps: None,
             restart: false,

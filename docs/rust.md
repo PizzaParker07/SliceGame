@@ -141,6 +141,14 @@ Portlar:
 | `idle_kick_minutes` | `server.idlekick` | 30 |
 | `max_team` | `relationshipmanager.maxteamsize` | 8 |
 
+### Yalnız bu bilgisayardan giriş
+
+`RustSettings.only_here` ve kurarken `NewServer.only_here`; bütün sistemlerde. Açık sunucuda değişirse yeniden başlatınca geçerli olur, `restart` alanı bunu söyler. İki hâllidir: ayrı bir "yalnız ev ağı" yok, çünkü onu sağlayan sunucu değil yönlendiricidir.
+
+- `+server.ip 127.0.0.1` ile oyun portu yalnız bu bilgisayara açılır; başka hiçbir yerden girilemez. Oyundan `connect localhost:<port>` ile girilir. Bağlantı yeri `ss` ile görüldü; Steam bağlantısı, konsol ve WebRCON gerçek Linux sunucusunda bu ayarla çalışıyor. Oyunla giriş **denenmedi.**
+- **Sorgu portu bu ayarı dinlemiyor:** `server.queryport` yine bütün adreslere (`0.0.0.0`) açılıyor. Kapatılamıyor da: `0` yazınca oyun kendisi bir port seçiyor. Facepunch'a göre sunucu listede bu port üzerinden görünür (<https://wiki.facepunch.com/rust/Creating_a_hidden_whitelisted_server>); listeden saklamanın yazdığı tek yol portu güvenlik duvarında kapatmak. Bu yüzden "listede görünmez" sözü verilmez; görünse de girilemez.
+- Ev ağında yönlendiricide port açılmadıkça dışarıdan girilmesi ve sorulması beklenmez (denenmedi). Facepunch yerel ağ için `+server.ip <yerel adres>` da öneriyor; o zaman `localhost` ile giriş ve adres değişince açılış beklenmez (denenmedi).
+
 ## Yetkililer
 
 `src/ruststaff.rs`, `Ask::Staff` ve `Ask::SetStaff`. Kayıt `server/dunya/cfg/users.cfg`: `ownerid 7656... "ad" "neden"`, `moderatorid ...`.
@@ -388,13 +396,7 @@ SLICE_RUST_WINE=/usr/bin/wine SLICE_RUST_EV=/bos/klasor cargo test -p slice-serv
 
 Hepsi birden yaklaşık %2 bellek ve 1 saniye kazandırıyor. Süre dünyanın üretilmesine ve oyun dosyalarının yüklenmesine gidiyor. Asıl kazanç haritanın küçük olması ve dünyanın kayıtlı kalmasıdır.
 
-İşlemci için işe yarayan tek ayar `fps.limit 30`: boşta duran sunucunun kullanımı bir çekirdeğin %65'inden %19'una indi (Linux, 1000 metre). Belleği ve açılışı değiştirmedi. Oyuncuyla ve eklentiyle etkisi denenmedi; henüz uygulanmıyor.
-
-### Yalnız bu bilgisayardan ya da evden giriş (araştırma, yapılmadı)
-
-- `+server.ip 127.0.0.1` ile oyun portu yalnız bu bilgisayara açılır; başka hiçbir yerden girilemez. Oyundan `connect localhost:<port>` ile girilir. Bağlantı yeri `ss` ile görüldü, oyunla giriş **denenmedi.**
-- **Sorgu portu bu ayarı dinlemiyor:** `server.queryport` yine bütün adreslere (`0.0.0.0`) açılıyor. Kapatılamıyor da: `0` yazınca oyun kendisi bir port seçiyor. Facepunch'a göre sunucu listede bu port üzerinden görünür (<https://wiki.facepunch.com/rust/Creating_a_hidden_whitelisted_server>); listeden saklamanın yazdığı tek yol portu güvenlik duvarında kapatmak.
-- Ev ağında yönlendiricide port açılmadıkça dışarıdan girilmesi ve sorulması beklenmez (denenmedi). Facepunch yerel ağ için `+server.ip <yerel adres>` da öneriyor; o zaman `localhost` ile giriş ve adres değişince açılış beklenmez (denenmedi).
+İşlemci için işe yarayan tek ayar `fps.limit 30`: boşta duran sunucunun kullanımı bir çekirdeğin %65'inden %19'una indi (Linux, 1000 metre). Belleği ve açılışı değiştirmedi. Mac'te her açılışta verilir; kullanıcı konsoldan değiştirirse sunucu açık kaldıkça öyle kalır. Oyuncuyla ve eklentiyle etkisi denenmedi. Wine'da %52'den %24'e indi.
 
 ### Bilinen sorunlar
 

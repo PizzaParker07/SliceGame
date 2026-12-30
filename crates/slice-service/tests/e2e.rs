@@ -482,6 +482,7 @@ fn new_server() -> NewServer {
         invite_only: true,
         seed: None,
         world_size: None,
+        only_here: false,
     }
 }
 

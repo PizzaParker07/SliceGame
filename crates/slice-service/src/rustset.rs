@@ -10,7 +10,7 @@ use slice_proto::{Event, Game, Reply, RustSettings, ServerId, State};
 
 use crate::{
     Result,
-    service::{Instance, Service, not_restoring},
+    service::{Instance, Record, Service, not_restoring},
 };
 
 const NO_DESCRIPTION: &str = "No server description has been provided.";
@@ -114,8 +114,14 @@ fn names() -> Vec<&'static str> {
         idle_kick_minutes: Some(0),
         max_team: Some(0),
         decay: Some(0.0),
+        only_here: None,
     };
     values(&full).into_iter().map(|(name, _)| name).collect()
+}
+
+/// Sunucuya yalnız bu bilgisayardan mı girilsin?
+pub fn only_here(record: &Record) -> bool {
+    record.rust.only_here == Some(true)
 }
 
 /// `top`'un dolu alanları `base`'in üstüne.
@@ -134,6 +140,7 @@ pub fn over(base: &RustSettings, top: &RustSettings) -> RustSettings {
         idle_kick_minutes: top.idle_kick_minutes.or(base.idle_kick_minutes),
         max_team: top.max_team.or(base.max_team),
         decay: top.decay.or(base.decay),
+        only_here: top.only_here.or(base.only_here),
     }
 }
 
@@ -176,9 +183,8 @@ impl Service {
         if matches!(instance.lock().state, State::Running { .. }) {
             self.read_settings(&instance).await;
         }
-        Ok(Reply::RustSettings {
-            settings: known(&instance),
-        })
+        let (settings, restart) = known(&instance);
+        Ok(Reply::RustSettings { settings, restart })
     }
 
     async fn read_settings(&self, instance: &Arc<Instance>) {
@@ -200,7 +206,7 @@ impl Service {
         }
     }
 
-    /// Hemen geçerli olur ve sonraki açılışlarda da verilir.
+    /// Hemen geçerli olur ve sonraki açılışlarda da verilir. `only_here` yalnız açılışta verilir.
     pub(crate) async fn set_rust(&self, server: &ServerId, change: RustSettings) -> Result<Reply> {
         check(&change)?;
         let instance = self.rust_only(server)?;
@@ -223,10 +229,7 @@ impl Service {
                 return Err(format!("Ayar saklandı ama açık sunucuya uygulanamadı. {e}"));
             }
         }
-        instance.send(Event::RustSettings {
-            server: server.clone(),
-            settings: known(&instance),
-        });
+        tell(&instance);
         Ok(Reply::Done)
     }
 
@@ -248,15 +251,31 @@ impl Service {
     }
 }
 
-fn known(instance: &Instance) -> RustSettings {
+/// Ayarları arayüze gönderir.
+pub fn tell(instance: &Instance) {
+    let (settings, restart) = known(instance);
+    instance.send(Event::RustSettings {
+        server: instance.id.clone(),
+        settings,
+        restart,
+    });
+}
+
+/// Ayarlar ve yeniden başlatmayı bekleyen değişiklik var mı.
+fn known(instance: &Instance) -> (RustSettings, bool) {
     let data = instance.lock();
     let open = matches!(data.state, State::Running { .. });
-    if open {
+    let mut settings = if open {
         // Konsoldan elle değiştirilmiş olabilir: oyunun söylediği geçerlidir.
         over(&data.record.rust, &data.record.rust_seen)
     } else {
         over(&data.record.rust_seen, &data.record.rust)
-    }
+    };
+    let only_here = only_here(&data.record);
+    settings.only_here = Some(only_here);
+    let running = open || matches!(data.state, State::Starting { .. });
+    let restart = running && data.open_here.is_some_and(|now| now != only_here);
+    (settings, restart)
 }
 
 #[cfg(test)]
@@ -298,6 +317,7 @@ mod tests {
             idle_kick_minutes: Some(0),
             max_team: Some(4),
             decay: Some(0.5),
+            only_here: None,
         };
         let mut back = RustSettings::default();
         for (name, sent) in values(&settings) {

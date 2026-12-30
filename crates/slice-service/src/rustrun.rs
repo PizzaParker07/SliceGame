@@ -136,6 +136,11 @@ fn arguments(
     set("server.identity", identity);
     set("server.hostname", quiet_name(&record.name));
     set("server.maxplayers", record.slots.to_string());
+    if cfg!(target_os = "macos") {
+        // Deneme sunucusu boşta dururken işlemciyi yormasın. Yalnız açılışta verilir, konsoldan
+        // değiştirilirse sunucu açık kaldıkça öyle kalır.
+        set("fps.limit", "30".into());
+    }
     if let Some(seed) = &record.seed {
         set("server.seed", seed.clone());
     }
@@ -260,16 +265,27 @@ impl Service {
             (ports, access)
         };
         let (place, identity) = place(instance.folder(), &game)?;
-        let local = self.config().local_only;
+        let only_here = rustset::only_here(&record);
+        let before = instance.lock().open_here.replace(only_here);
+        if before.is_some_and(|before| before != only_here) {
+            // Bekleyen değişiklik bu açılışla geçerli oldu.
+            rustset::tell(instance);
+        }
+        let local = only_here || self.config().local_only;
         let args = arguments(&record, &ports, &access.password, identity, local);
-        instance.say(
-            LineKind::Info,
+        let (game_port, query) = (ports.game, ports.query);
+        let text = if only_here {
             format!(
-                "Oyuncular {} (UDP) portundan girer. Sunucu listesinde görünmek için {} (UDP) de \
-                 açık olmalı.",
-                ports.game, ports.query
-            ),
-        );
+                "Yalnız bu bilgisayardan girilebilir. Oyunda F1'e basıp şunu yazın: \
+                 connect localhost:{game_port}"
+            )
+        } else {
+            format!(
+                "Oyuncular {game_port} (UDP) portundan girer. Sunucu listesinde görünmek için \
+                 {query} (UDP) de açık olmalı."
+            )
+        };
+        instance.say(LineKind::Info, text);
         self.warn_about_memory(instance, record.world_size);
         let wine = self.wine();
         let _one = self.0.wine.lock().await;
