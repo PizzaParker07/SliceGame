@@ -15,7 +15,7 @@ pub struct Level {
 
 type Texel = [f32; 4];
 
-fn linear(byte: u8) -> f32 {
+pub fn linear(byte: u8) -> f32 {
     let c = f32::from(byte) / 255.0;
     if c <= 0.04045 {
         c / 12.92
@@ -24,7 +24,7 @@ fn linear(byte: u8) -> f32 {
     }
 }
 
-fn encoded(c: f32) -> u8 {
+pub fn encoded(c: f32) -> u8 {
     let c = c.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 {
         c * 12.92
