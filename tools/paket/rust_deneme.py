@@ -269,13 +269,14 @@ def main() -> None:
         def meets_steam(label: str) -> None:
             """Oyuncu girebilmesi için sunucu Steam'e bağlanmalı; bağlanamaması denemeyi düşürmez."""
             nonlocal clock
-            end, steam[label] = time.time() + 60, False
+            began = time.time()
+            end, steam[label] = began + 60, False
             while time.time() < end and not steam[label]:
                 lines = talk.get("history", server=server, limit=5000)["lines"]
                 steam[label] = any(STEAM in line["text"] for line in lines)
                 time.sleep(1)
             print(f"  Steam ({label}): {'bağlandı' if steam[label] else 'BAĞLANAMADI'}")
-            clock = time.time()
+            clock += time.time() - began  # Bekleme, adımın süresine sayılmasın.
 
         meets_steam("ilk sunucu")
 
