@@ -71,11 +71,69 @@ fn archive() -> Vec<u8> {
     }
 }
 
+/// Carbon'unki gibi bir paket.
+fn carbon_package() -> Vec<u8> {
+    let entries = [
+        ("carbon.sh", "betik"),
+        ("libdoorstop.so", "kanca"),
+        ("winhttp.dll", "kanca"),
+        ("carbon/managed/Carbon.Preloader.dll", "giriş"),
+        ("carbon/managed/Carbon.dll", "asıl"),
+    ];
+    if cfg!(windows) {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in entries {
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        return zip.finish().unwrap().into_inner();
+    }
+    let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(gzip);
+    for (name, text) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, text.as_bytes()).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
 async fn sources() -> Sources {
+    use sha2::Digest;
     let archive = Bytes::from(archive());
+    let carbon = Bytes::from(carbon_package());
+    let digest = format!("sha256:{}", files::hex(&sha2::Sha256::digest(&carbon)));
     let router = Router::new().fallback(move |request: Request| {
         let path = request.uri().path();
         let known = path == "/steamcmd.zip" || path == "/steamcmd_linux.tar.gz";
+        let host = request.headers()["host"].to_str().unwrap();
+        let asset = |name: &str| {
+            serde_json::json!({"name": name, "size": carbon.len(), "digest": digest,
+                "browser_download_url": format!("http://{host}/carbon/paket")})
+        };
+        let carbon = match path {
+            "/carbon/surumler" => {
+                Some(r#"[{"name":"production_build","version":"2.0.274"}]"#.into_response())
+            }
+            "/carbon/yayim" => {
+                let assets = [
+                    asset("Carbon.Linux.Release.tar.gz"),
+                    asset("Carbon.Windows.Release.zip"),
+                ];
+                Some(
+                    serde_json::json!({ "assets": assets })
+                        .to_string()
+                        .into_response(),
+                )
+            }
+            "/carbon/paket" => Some(carbon.clone().into_response()),
+            _ => None,
+        };
+        if let Some(reply) = carbon {
+            return std::future::ready(reply);
+        }
         std::future::ready(if known {
             archive.clone().into_response()
         } else {
@@ -88,6 +146,9 @@ async fn sources() -> Sources {
     let steam = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
     Sources {
+        carbon_builds: format!("{steam}/carbon/surumler"),
+        carbon_release: format!("{steam}/carbon/yayim"),
+        carbon_files: format!("{steam}/carbon/"),
         steam,
         ..Sources::default()
     }
@@ -406,7 +467,10 @@ async fn wrong_requests_are_refused() {
 
     let id = b.create(new_server("Köy")).await.unwrap();
     for ask in [
-        Ask::Plugins { server: id.clone() },
+        Ask::PluginOffer {
+            server: id.clone(),
+            project: "x".into(),
+        },
         Ask::AcceptEula { server: id.clone() },
     ] {
         assert!(b.service.answer(ask.clone()).await.is_err(), "{ask:?}");
@@ -1400,4 +1464,216 @@ async fn the_forced_wipe_waits_for_the_update() {
         "öteki sıfırlanmamalı"
     );
     b.service.shutdown().await;
+}
+
+const PLUGIN: &str = r#"namespace Oxide.Plugins {
+    [Info("Köy Meydanı", "Ayşe", "1.0.0")] [Description("Meydan kurar")]
+    public class KoyMeydani : RustPlugin { } }"#;
+
+impl Bench {
+    /// Eklenti işini başlatır, bitince hatasını döndürür.
+    async fn plugin_work(&mut self, ask: Ask) -> Option<String> {
+        self.service.answer(ask).await.unwrap();
+        let wait = async {
+            loop {
+                if let Ok(Event::PluginWork {
+                    work: None, error, ..
+                }) = self.events.recv().await
+                {
+                    return error;
+                }
+            }
+        };
+        timeout(Duration::from_secs(30), wait).await.unwrap()
+    }
+
+    async fn plugins(&self, id: &ServerId) -> Vec<Plugin> {
+        let ask = Ask::Plugins { server: id.clone() };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::Plugins { plugins, restart } => {
+                assert!(!restart);
+                plugins
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn framework(&self, id: &ServerId) -> Framework {
+        let ask = Ask::Framework { server: id.clone() };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::Framework { framework } => framework,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn read_plugin(&self, id: &ServerId, path: &Path) -> (Plugin, Option<String>, String) {
+        let ask = Ask::ReadPlugin {
+            server: id.clone(),
+            path: path.into(),
+        };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::PluginFile {
+                plugin,
+                replaces,
+                sha256,
+            } => (plugin, replaces, sha256),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Listede bu koşul tutana kadar bekler.
+    async fn plugin_until(&self, id: &ServerId, wanted: impl Fn(&Plugin) -> bool) {
+        for _ in 0..200 {
+            if self.plugins(id).await.iter().any(&wanted) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{:?}", self.plugins(id).await);
+    }
+}
+
+#[tokio::test]
+async fn carbon_and_a_plugin_from_a_file() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let server = || id.clone();
+    let file = b.home.0.join("indirilen (1).cs");
+    fs::write(&file, PLUGIN).unwrap();
+
+    // Carbon yokken sunucu sade açılır; açıkken Carbon kurulmaz.
+    let framework = b.framework(&id).await;
+    assert_eq!(
+        (framework.installed, framework.latest.as_deref()),
+        (None, Some("2.0.274"))
+    );
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(!b.read(&id, "args.txt").contains("carbon"));
+    assert_eq!(b.read(&id, "kanca.txt"), "");
+    let install = |version: &str| Ask::InstallFramework {
+        server: server(),
+        version: version.into(),
+    };
+    assert!(b.service.answer(install("2.0.274")).await.is_err());
+    b.stop(&id).await;
+    // Gösterilmeyen sürüm kurulmaz.
+    assert!(b.plugin_work(install("9.9.9")).await.is_some());
+    assert_eq!(b.plugin_work(install("2.0.274")).await, None);
+    assert_eq!(b.framework(&id).await.installed.as_deref(), Some("2.0.274"));
+    let settings: serde_json::Value =
+        serde_json::from_str(&b.read(&id, "carbon/config.json")).unwrap();
+    assert_eq!(settings["Analytics"]["Enabled"], false);
+    assert_eq!(settings["SelfUpdating"]["Enabled"], false);
+
+    // Okumak eklemek değildir. Arada değişen dosya eklenmez.
+    let (plugin, replaces, sha256) = b.read_plugin(&id, &file).await;
+    assert_eq!(
+        (plugin.file.as_str(), plugin.name.as_str()),
+        ("KoyMeydani.cs", "Köy Meydanı")
+    );
+    assert_eq!((plugin.authors, replaces), (vec!["Ayşe".to_owned()], None));
+    assert!(b.plugins(&id).await.is_empty());
+    let add = |sha256: String| Ask::AddPlugin {
+        server: server(),
+        path: file.clone(),
+        sha256,
+    };
+    fs::write(&file, format!("{PLUGIN} ")).unwrap();
+    assert!(b.plugin_work(add(sha256)).await.is_some());
+    fs::write(&file, PLUGIN).unwrap();
+    let (.., sha256) = b.read_plugin(&id, &file).await;
+    assert_eq!(b.plugin_work(add(sha256)).await, None);
+
+    // Carbon'la açılır; açılıştaki derleme hatası listede görünür, yeniden yüklenince gider.
+    fs::write(b.folder(&id).join("sahte.txt"), "derlenmez").unwrap();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let started = b.read(&id, "args.txt") + &b.read(&id, "kanca.txt");
+    assert!(started.contains("-carbon.rootdir") && started.contains("Carbon.Preloader.dll"));
+    let broken = |p: &Plugin| p.trouble.as_ref().is_some_and(|t| t.contains("7. satır"));
+    b.plugin_until(&id, broken).await;
+
+    // Ayar canlı değişir ve eklenti yeniden yüklenir.
+    fs::create_dir_all(b.folder(&id).join("carbon/configs")).unwrap();
+    fs::write(
+        b.folder(&id).join("carbon/configs/KoyMeydani.json"),
+        "{\"a\": 1}",
+    )
+    .unwrap();
+    let ask = Ask::PluginSettings {
+        server: server(),
+        file: "KoyMeydani.cs".into(),
+    };
+    let Ok(Reply::PluginSettings { text, stamp }) = b.service.answer(ask).await else {
+        panic!()
+    };
+    let save = |text: String| Ask::SavePluginSettings {
+        server: server(),
+        file: "KoyMeydani.cs".into(),
+        text,
+        stamp: stamp.clone(),
+    };
+    assert!(b.service.answer(save("{".into())).await.is_err());
+    b.service
+        .answer(save(text.replace('1', "2")))
+        .await
+        .unwrap();
+    b.plugin_until(&id, |p| p.trouble.is_none() && p.settings)
+        .await;
+    assert_eq!(b.read(&id, "yeniden.txt"), "c.reload KoyMeydani");
+    b.type_in(&id, "derle").await;
+    b.plugin_until(&id, broken).await;
+    let switch = Ask::SwitchPlugin {
+        server: server(),
+        file: "KoyMeydani.cs".into(),
+        on: false,
+    };
+    b.service.answer(switch).await.unwrap();
+    assert!(
+        b.folder(&id)
+            .join("carbon/plugins/KoyMeydani.cs.kapali")
+            .is_file()
+    );
+    b.stop(&id).await;
+
+    // Kaldırınca yalnızca Carbon gider. Yedekte de o yoktur, eklenti vardır.
+    let remove = Ask::RemoveFramework { server: server() };
+    assert_eq!(b.plugin_work(remove).await, None);
+    assert_eq!(b.framework(&id).await.installed, None);
+    assert_eq!(b.plugins(&id).await.len(), 1);
+    let backups = b.home.0.join("backups").join(&id.0);
+    let zip = fs::read_dir(backups).unwrap().flatten().map(|e| e.path());
+    let zip = zip
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "zip"))
+        .unwrap();
+    let zip = zip::ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+    let names: Vec<&str> = zip.file_names().collect();
+    assert!(
+        names.contains(&"carbon/plugins/KoyMeydani.cs.kapali"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name.starts_with("carbon/managed")),
+        "{names:?}"
+    );
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert_eq!(b.read(&id, "kanca.txt"), "");
+}
+
+#[tokio::test]
+async fn there_is_no_store_for_rust_yet() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let find = Ask::FindPlugins {
+        server: id.clone(),
+        text: "ev".into(),
+        skip: 0,
+    };
+    assert!(b.service.answer(find).await.is_err());
+    // Dosya adı klasörün dışına çıkamaz.
+    let settings = Ask::PluginSettings {
+        server: id,
+        file: "../../slice-rcon.cs".into(),
+    };
+    assert!(b.service.answer(settings).await.is_err());
 }

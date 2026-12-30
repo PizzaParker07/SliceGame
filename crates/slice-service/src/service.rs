@@ -179,6 +179,8 @@ pub struct Instance {
     /// Son gösterilen liste ve yeniden başlatmak gerekip gerekmediği.
     shown_plugins: Mutex<Option<(Vec<Plugin>, bool)>>,
     offers: Mutex<Vec<modrinth::Plan>>,
+    /// Carbon eklentilerinin son hataları. Yalnızca Rust.
+    pub troubles: Mutex<crate::carbon::Troubles>,
     pub harms: Harms,
     pub rules: Rules,
 }
@@ -771,6 +773,9 @@ impl Service {
     }
 
     async fn carry_out(&self, ask: Ask) -> Result<Reply> {
+        if let Some(answer) = self.carbon_answer(&ask).await {
+            return answer;
+        }
         if let Some(answer) = self.rust_answer(&ask) {
             return answer;
         }
@@ -827,7 +832,8 @@ impl Service {
             | Ask::ReadPlugin { .. }
             | Ask::AddPlugin { .. }
             | Ask::PluginSettings { .. }
-            | Ask::SavePluginSettings { .. } => Err("Rust eklentileri henüz hazır değil.".into()),
+            // `carbon_answer` karşıladı.
+            | Ask::SavePluginSettings { .. } => Err("Bu istek karşılanamadı.".into()),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
             Ask::Kick {
@@ -953,6 +959,7 @@ impl Service {
             ),
             shown_plugins: Mutex::default(),
             offers: Mutex::default(),
+            troubles: Mutex::default(),
             harms: Harms::default(),
             rules: Rules::default(),
             folder,
@@ -1483,7 +1490,7 @@ impl Service {
         }
     }
 
-    fn console(&self, id: &ServerId, line: &str) -> Result<Reply> {
+    pub(crate) fn console(&self, id: &ServerId, line: &str) -> Result<Reply> {
         let line = console::command(line)?;
         let old = oldest::no_flush(self.instance(id)?.version().as_deref());
         if old && line.split_whitespace().eq(["save-all", "flush"]) {
@@ -1639,6 +1646,7 @@ fn load(
         ),
         shown_plugins: Mutex::default(),
         offers: Mutex::default(),
+        troubles: Mutex::default(),
         harms: Harms::default(),
         rules: Rules::default(),
         folder,

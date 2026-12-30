@@ -5,6 +5,7 @@ mod allow;
 pub mod api;
 pub mod backup;
 pub mod carbon;
+mod carbonwork;
 pub mod console;
 mod facepunch;
 mod faces;

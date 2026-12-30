@@ -17,7 +17,9 @@ use tokio::{
 };
 
 use crate::{
-    Result, console, facepunch,
+    Result,
+    carbon::Launch,
+    carbonwork, console, facepunch,
     files::now_ms,
     flood::Skipped,
     process::{self, Input, Meter, Running},
@@ -121,10 +123,17 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
     args
 }
 
-fn spawn(folder: &Path, game: &Path, args: &[OsString]) -> Result<tokio::process::Child> {
+fn spawn(
+    folder: &Path,
+    game: &Path,
+    args: &[OsString],
+    carbon: Launch,
+) -> Result<tokio::process::Child> {
     let mut command = Command::new(game.join(steam::GAME));
     command
         .args(args)
+        .args(carbon.args)
+        .envs(carbon.env)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -181,6 +190,8 @@ impl Service {
         let game = steam::game_folder(self.home());
         steam::installed(self.home()).ok_or("Sunucu kurulu değil.")?;
         facepunch::link(instance.folder(), &game)?;
+        let carbon = carbonwork::prepare(instance.folder(), &game)?;
+        instance.forget_troubles();
         let (ports, access) = {
             // Birlikte açılan iki sunucu aynı portu seçmesin; oyun portlarını açılışın sonunda alıyor.
             static CHOOSING: Mutex<()> = Mutex::new(());
@@ -204,7 +215,7 @@ impl Service {
             ),
         );
         instance.show_step("Oyun dosyaları yükleniyor");
-        Ok((spawn(instance.folder(), &game, &args)?, access))
+        Ok((spawn(instance.folder(), &game, &args, carbon)?, access))
     }
 
     /// Servis çökünce arkada kalan süreç. Rust, SIGTERM gelince dünyayı kaydetmeden çıkar; önce
@@ -527,6 +538,10 @@ impl Watch<'_> {
             }
             _ => {}
         }
+        // Eklentilerin çoğu, bağlantı kurulmadan önce derlenir.
+        if !self.linked {
+            self.instance.hear_plugins(&line);
+        }
         if !self.booted {
             self.early.push_back(line);
             if self.early.len() > 15 {
@@ -591,6 +606,7 @@ impl Watch<'_> {
                     _ => LineKind::Info,
                 };
                 for line in shown(&message.text) {
+                    self.instance.hear_plugins(&line);
                     self.instance.say(kind, line);
                 }
             }
@@ -719,6 +735,8 @@ impl Watch<'_> {
         // Geç ya da parça parça gelebilir, son iletiden sonra da biraz beklenir.
         (typed.answered, typed.at) = (true, Instant::now());
         for line in shown(text) {
+            // `c.reload` gibi komutlarda eklentinin satırları konsola değil yanıta gelir.
+            self.instance.hear_plugins(&line);
             typed.lines += 1;
             if typed.lines <= LONGEST {
                 self.instance.say(LineKind::Info, line);

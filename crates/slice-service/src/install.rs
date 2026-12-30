@@ -36,6 +36,12 @@ pub struct Sources {
     pub items: String,
     /// SteamCMD'nin paketleri.
     pub steam: String,
+    /// Carbon'un sürüm listesi.
+    pub carbon_builds: String,
+    /// Kararlı yapının dosyaları ve özetleri.
+    pub carbon_release: String,
+    /// Carbon paketi yalnızca buradan iner.
+    pub carbon_files: String,
 }
 
 impl Default for Sources {
@@ -59,6 +65,11 @@ impl Default for Sources {
             neoforge: "https://maven.neoforged.net/releases".into(),
             items: "https://mcitemgallery.com".into(),
             steam: "https://steamcdn-a.akamaihd.net/client/installer".into(),
+            carbon_builds: "https://api.carbonmod.gg/releases".into(),
+            carbon_release:
+                "https://api.github.com/repos/CarbonCommunity/Carbon/releases/tags/production_build"
+                    .into(),
+            carbon_files: "https://github.com/CarbonCommunity/Carbon/releases/download/".into(),
         }
     }
 }
@@ -105,6 +116,7 @@ pub struct Web {
     client: reqwest::Client,
     sources: Sources,
     pub catalog: Catalog,
+    pub(crate) carbon: std::sync::Mutex<Option<(std::time::Instant, crate::carbonwork::Offer)>>,
 }
 
 impl Web {
@@ -114,6 +126,9 @@ impl Web {
             &sources.mojang,
             &sources.adoptium,
             &sources.steam,
+            &sources.carbon_builds,
+            &sources.carbon_release,
+            &sources.carbon_files,
         ]
         .iter()
         .all(|url| url.starts_with("https://"));
@@ -128,6 +143,7 @@ impl Web {
             client,
             sources,
             catalog: Catalog::default(),
+            carbon: std::sync::Mutex::default(),
         })
     }
 
