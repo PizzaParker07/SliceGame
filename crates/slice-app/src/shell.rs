@@ -192,6 +192,23 @@ pub struct Shell {
     pub searching: bool,
 }
 
+/// Resmi bir nokta büyütür. Karo kendi yerinden kırpılınca kenarı hep kendi içinden okunur;
+/// yoksa ekran kartı kenarda yanındaki resimden okuyup ince çizgi bırakır.
+fn inner(at: Bounds<Pixels>, image: &Picture) -> Bounds<Pixels> {
+    let all = image.size(0);
+    let dot = size(
+        at.size.width / all.width.0.max(3) as f32,
+        at.size.height / all.height.0.max(3) as f32,
+    );
+    bounds(
+        point(at.origin.x - dot.width, at.origin.y - dot.height),
+        size(
+            at.size.width + dot.width * 2.,
+            at.size.height + dot.height * 2.,
+        ),
+    )
+}
+
 impl Shell {
     pub fn new(sample: bool, cx: &mut Context<Self>) -> Self {
         // Haritaların çözülmesi zaman alır; pencere beklemeden açılsın.
@@ -723,31 +740,32 @@ impl Shell {
         self.grounds[if self.live.is_some() { 0 } else { self.dim }].as_ref()
     }
 
-    /// Boyutun küçük resmi, ortası ve bütün resmin eni.
+    /// Boyutun küçük resmi (alttan üste iki kat), ortası ve bütün resmin eni.
     pub fn thumb(
         &self,
         dim: usize,
         middle: Spot,
         wide: f32,
         real: f32,
-    ) -> (Option<Picture>, Spot, f32) {
+    ) -> ([Option<Picture>; 2], Spot, f32) {
         match &self.live {
             Some(live) => {
                 let (Some(tile), Some(at)) = (live.cover(dim), live.focus(dim)) else {
-                    return (None, middle, wide);
+                    return ([None, None], middle, wide);
                 };
                 let [x, z, end, _] = tiles::room(tile);
                 let side = end - x;
+                // Kimsenin gitmediği yer alttaki tohum resminden görünür.
+                let pictures = [live.seed.get(dim, tile), live.tiles.get(dim, tile)];
                 // Kutunun enine yaklaşık 150 blok sığar.
-                let picture = live.tiles.get(dim, tile);
                 (
-                    picture,
+                    pictures,
                     ((at.0 - x) / side, (at.1 - z) / side),
                     real * side / 150.0,
                 )
             }
             None => (
-                self.grounds[dim].as_ref().map(|g| g.full.clone()),
+                [self.grounds[dim].as_ref().map(|g| g.full.clone()), None],
                 middle,
                 wide,
             ),
@@ -1374,13 +1392,30 @@ impl Shell {
                 }
                 let guessed = !seed.is_empty();
                 for (image, at) in seed {
-                    let _ = window.paint_image(at, at, Corners::default(), image, 0, false);
+                    let _ = window.paint_image(
+                        at,
+                        inner(at, &image),
+                        Corners::default(),
+                        image,
+                        0,
+                        false,
+                    );
                 }
                 // Hesaplanan yer soluk durur; oyuncuların gezdiği yer üstünde canlı görünür.
                 if guessed {
                     window.paint_quad(fill(area, rgba(0x10181C38)));
                 }
-                for (image, at) in layers.into_iter().chain(frost) {
+                for (image, at) in layers {
+                    let _ = window.paint_image(
+                        at,
+                        inner(at, &image),
+                        Corners::default(),
+                        image,
+                        0,
+                        false,
+                    );
+                }
+                if let Some((image, at)) = frost {
                     let _ = window.paint_image(at, at, Corners::default(), image, 0, false);
                 }
                 if blurred {

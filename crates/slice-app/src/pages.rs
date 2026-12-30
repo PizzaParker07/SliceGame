@@ -14,7 +14,8 @@ use crate::{
     shell::{Field, Grab, LineKind, Page, Shell},
     sound::Taps,
     ui::{
-        RED, bar, bold, c, crop, head, ink, meter, pill, round, shade, slot, soft, switch, white,
+        RED, bar, bold, c, crop, crops, head, ink, meter, pill, round, shade, slot, soft, switch,
+        white,
     },
 };
 
@@ -643,7 +644,7 @@ impl Shell {
             .map(|(i, &(size, part, state, middle))| {
                 let on = i == self.dim;
                 let thumb = self.thumb(i, middle, 2000., 700.);
-                let area = self.live.as_ref().map(|l| l.area(i));
+                let area = self.live.as_ref().map(|l| l.saved(i));
                 let size = match area {
                     None => size.to_string(),
                     Some(None) => "henüz üretilmedi".into(),
@@ -661,7 +662,7 @@ impl Shell {
                     .min_w_0()
                     .overflow_hidden()
                     .rounded(px(36.))
-                    .child(crop(thumb.0, thumb.1, thumb.2, 36.))
+                    .children(crops(thumb, 36.))
                     .child(shade(36.))
                     .child(
                         div()

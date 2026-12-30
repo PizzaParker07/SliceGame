@@ -256,6 +256,11 @@ impl Live {
         Some(self.focus[dim].unwrap_or_else(start))
     }
 
+    /// Dünyanın gerçekten kayıtlı olan alanı.
+    pub fn saved(&self, dim: usize) -> Option<[i32; 4]> {
+        self.maps[dim]?.area
+    }
+
     /// Küçük resimlerin karosu.
     pub fn cover(&self, dim: usize) -> Option<Tile> {
         let at = self.focus(dim)?;
@@ -370,6 +375,12 @@ impl Shell {
                     && live.tiles.request(dim, tile)
                 {
                     live.ask_tiles(dim, vec![tile], false);
+                }
+                if let Some(tile) = live.cover(dim)
+                    && live.maps[dim].is_some_and(|m| m.seeded)
+                    && live.seed.request(dim, tile)
+                {
+                    live.ask_tiles(dim, vec![tile], true);
                 }
             }
             if live.area(dim).is_some() {
