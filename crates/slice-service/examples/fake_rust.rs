@@ -292,6 +292,18 @@ const BROKEN: [&str; 3] = [
 ];
 
 async fn game(args: Vec<String>) {
+    if std::env::current_exe().is_ok_and(|exe| exe.extension().is_some_and(|end| end == "exe")) {
+        // Windows sunucusu oyunun klasöründe açılır, verisinin yeri kimlikte yazar.
+        let folder = after(&args, "+server.identity")
+            .and_then(|identity| {
+                identity
+                    .strip_prefix("../../")?
+                    .strip_suffix("/server/dunya")
+            })
+            .expect("kimlik sunucunun klasörünü göstermiyor");
+        assert!(Path::new("Bundles/Bundles").is_file());
+        std::env::set_current_dir(Path::new("..").join(folder)).unwrap();
+    }
     fs::write("args.txt", args.join("\n")).unwrap();
     let hook = std::env::var("DOORSTOP_TARGET_ASSEMBLY").unwrap_or_default();
     fs::write("kanca.txt", hook).unwrap();
@@ -388,6 +400,12 @@ async fn client(game: Arc<Game>, socket: tokio::net::TcpStream, password: String
                 }
                 if game.order == "kaydetmez" && matches!(command, "server.save" | "quit") {
                     continue;
+                }
+                if command.starts_with("c.") && command.contains("module StackManager") {
+                    // Gerçeğinde ilk satır, dosya yazılmadan gelir.
+                    let early = message(id, "Generic", "Rolling back item manager");
+                    let _ = send.send(Message::text(early)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
                 for text in game.answer(id, command) {
                     if send.send(Message::text(text)).await.is_err() {

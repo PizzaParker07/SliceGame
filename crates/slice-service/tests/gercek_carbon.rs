@@ -211,6 +211,11 @@ async fn carbon_runs_in_the_real_game() {
     assert!(log.contains("SLICE merhaba"), "{log}");
     assert!(log.contains("Analytics are OFF"), "{log}");
     assert!(!log.contains("Failed module"), "{log}");
+    // Windows'ta Carbon'un kancası sunucuyu ortak klasöre taşıyordu.
+    let world = home.join("servers").join(&id.0).join("server/dunya");
+    let mut files = fs::read_dir(&world).unwrap().flatten();
+    assert!(files.any(|e| e.path().extension().is_some_and(|x| x == "map")));
+    assert!(!home.join("rust/server").exists(), "dünya ortak klasörde");
     let plugin = b.plugin().await;
     assert!(
         plugin.on && plugin.settings && plugin.trouble.is_none(),
