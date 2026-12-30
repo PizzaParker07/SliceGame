@@ -826,8 +826,14 @@ impl Shell {
     pub fn glass(&self, radius: f32) -> Div {
         // Sahnenin üstünde arkada harita yok; cam yalnızca koyulaştırır.
         let frost = if self.scenic() { None } else { self.frost() };
-        div()
-            .occlude()
+        // Haritada tekerlek kartın altındaki haritayı oynatmasın; sayfalarda kart tekerleği
+        // yutmasın, sayfa kaysın.
+        let plate = if self.page == Page::Map {
+            div().occlude()
+        } else {
+            div().block_mouse_except_scroll()
+        };
+        plate
             .rounded(px(radius))
             .border_1()
             .border_color(white(0.14))
@@ -1067,6 +1073,8 @@ impl Shell {
     }
 
     fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let server = self.live.as_ref().and_then(|l| l.server());
+        let old = server.is_some_and(|s| s.outdated == Some(true));
         let rust = self.on_rust();
         let items = DOCK
             .iter()
@@ -1082,6 +1090,8 @@ impl Shell {
                 let up = SpringAnimation::new(LIVELY).to(if on { 1.0 } else { 0.0 });
                 let badge = match page {
                     Page::Chat if self.unread > 0 && !on => Some(self.unread),
+                    // Rust'ın yeni sürümü çıktı; güncellemeyen sunucuya girilemez.
+                    Page::Settings if old && !on => Some(1),
                     Page::Damage if on => None,
                     Page::Damage => match &self.live {
                         Some(live) => Some(live.harms.open()).filter(|n| *n > 0),

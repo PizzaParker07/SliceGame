@@ -811,6 +811,12 @@ impl Shell {
                 .flex_col()
                 .gap(px(12.))
                 .child(title(25., "Oyunu güncelle"))
+                .when(server.outdated == Some(true), |d| {
+                    d.child(bold(16., "Yeni sürüm çıktı!").text_color(c(AMBER)))
+                })
+                .when(server.outdated == Some(false), |d| {
+                    d.child(bold(16., "Sunucun güncel.").text_color(c(LIME)))
+                })
                 .child(note(
                     "Rust güncellenince oyuncular eski sunucuya giremez. Bütün Rust sunucuların kapalı olmalı; önce hepsinin yedeği alınır.",
                 ))
@@ -851,6 +857,7 @@ impl Shell {
                 })
         });
         let wipe = (server.game == Game::Rust).then(|| self.wipe_card(window, cx));
+        let plan = (server.game == Game::Rust).then(|| self.wipe_plan_card(server, cx));
         let typed = self.text(Field::Erase) == server.name;
         let erase = self
             .glass(30.)
@@ -915,6 +922,8 @@ impl Shell {
             .overflow_y_scroll()
             .flex()
             .justify_center()
+            // Uzun sütun kutuya sıkışmasın, kaysın.
+            .items_start()
             .child(
                 div()
                     .w_full()
@@ -923,7 +932,7 @@ impl Shell {
                     .items_start()
                     .gap(px(16.))
                     .child(column().child(power).children(move_up).children(refresh))
-                    .child(column().child(left))
+                    .child(column().child(left).children(plan))
                     .child(column().children(guests).children(wipe).child(erase)),
             )
             .into_any_element()
