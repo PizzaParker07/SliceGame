@@ -196,7 +196,7 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 `src/textures.rs`. Yalnızca `Ask::GetTextures` gelince iner; dokular Mojang'ındır, hiçbir yere yüklenmez.
 
 - Sunucunun sürümüne ait `client.jar` Mojang'dan iner (26.3'te 41 MB), boyutu ve SHA-1'i doğrulanır, gerekenler çıkarılınca silinir.
-- Çıkarılanlar: `assets/minecraft/` altında `textures/block`, `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
+- Çıkarılanlar: `assets/minecraft/` altında `textures/block` (1.12 ve öncesinde `blocks`), `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). 1.5'te jar'ın kökünden `textures/blocks` ve `misc/grasscolor.png`, `misc/foliagecolor.png`. 1.5'ten önce dokular tek resimdedir, kullanılamaz: `Textures` her zaman nedenini söyleyen `Failed` döner. Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
 - Yeri: `<veri klasörü>/dokular/<sürüm>/`. Aynı sürümdeki sunucular paylaşır, haber hepsine gider. Yarıda kesilen indirme servis açılırken silinir.
 - Dokular inince 2B karolar, 3B parçalar ve `atlas.png` onlarla çizilir. Önce bütün karolar `Event::Tiles` ile duyurulur, sonra `Textures::Ready` gelir. Eldeki 3B parçalar eski atlasa göredir; atlas ve parçalar birlikte yeniden istenmelidir. Sürüm değişince yeni sürümün dokuları yoksa düz renklere dönülür.
 

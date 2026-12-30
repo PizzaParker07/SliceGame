@@ -112,7 +112,8 @@ fn wanted(name: &str) -> bool {
         return false;
     };
     let kind = match inside {
-        ["textures", "block", _, ..] => name.ends_with(".png"),
+        // 1.12 ve öncesinin modlarında `blocks`.
+        ["textures", "block" | "blocks", _, ..] => name.ends_with(".png"),
         ["models", "item", ..] => false,
         ["models" | "blockstates", _, ..] => name.ends_with(".json"),
         _ => false,
@@ -151,6 +152,7 @@ mod tests {
         for good in [
             "assets/create/textures/block/cogwheel.png",
             "assets/create/textures/block/gear/a.png",
+            "assets/eski/textures/blocks/a.png",
             "assets/create/models/block/cog/item-1.json",
             "assets/create/models/custom.json",
             "assets/minecraft/blockstates/stone.json",
