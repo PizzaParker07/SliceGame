@@ -2,6 +2,7 @@
 
 mod art;
 mod backups;
+mod carbon;
 mod coast;
 mod data;
 mod game;

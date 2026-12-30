@@ -52,7 +52,7 @@ pub enum Page {
 
 /// Rust sunucusunda da olan sayfalar.
 pub fn for_rust(page: Page) -> bool {
-    !matches!(page, Page::Damage | Page::Plugins | Page::Worlds)
+    !matches!(page, Page::Damage | Page::Worlds)
 }
 
 const DOCK: [(Page, &str, u32, &str); 9] = [
@@ -90,6 +90,8 @@ pub enum Field {
     Guest,
     /// Yeni dünyanın tohumu.
     Seed,
+    /// Rust eklentisinin ayarındaki yeni değer.
+    Value,
 }
 
 /// Fareyle sürüklenen şey.
@@ -193,8 +195,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 8],
-    focus: [FocusHandle; 8],
+    pub texts: [String; 9],
+    focus: [FocusHandle; 9],
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
     pub clock: u32,
@@ -596,7 +598,15 @@ impl Shell {
                     Field::Say => self.speak(None, text),
                     Field::Name | Field::Seed => {
                         self.texts[field as usize] = text;
-                        self.create_server();
+                        // Tohum kutusu sıfırlama kartında da var; Enter orada sunucu kurmasın.
+                        let setup = self.live.as_ref().is_some_and(|l| l.setup) || !self.ready();
+                        if setup {
+                            self.create_server();
+                        }
+                    }
+                    Field::Value => {
+                        self.texts[field as usize] = text;
+                        self.save_typed();
                     }
                     Field::Guest => {
                         self.texts[Field::Guest as usize] = text;
@@ -1532,6 +1542,7 @@ impl Render for Shell {
         let live = self.live.is_some();
         let body: AnyElement = match self.page {
             Page::Damage if live => self.real_damage_page(cx),
+            Page::Plugins if self.on_rust() => self.mods_page(window, cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
             Page::Settings if !self.on_rust() && self.live.as_ref().is_some_and(|l| l.game_tab) => {
