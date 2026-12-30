@@ -482,7 +482,7 @@ impl Shell {
             // Dünya henüz üretilmedi: harita gelene kadar ada durur.
             State::Running { .. } if !self.charted() => card
                 .child(title(30., "Harita hazırlanıyor"))
-                .child(note("Dünyanın tohumu okunuyor. Harita birazdan burada görünecek.")),
+                .child(note("Dünya okunuyor. Harita birazdan burada görünecek.")),
             State::Running { .. } => return None,
             State::Installing { step, done } => card
                 .child(title(30., format!("{} kuruluyor", server.name)))
@@ -696,7 +696,9 @@ impl Shell {
             .child(note(
                 "Açık sunucuda değişiklik yeniden başlatınca geçerli olur.",
             ));
-        let guests = self.guests_card(server.invite_only, window, cx);
+        // Rust'ta izin listesi eklenti ister.
+        let guests = (server.game == Game::Minecraft)
+            .then(|| self.guests_card(server.invite_only, window, cx));
         let power = self
             .glass(30.)
             .relative()
@@ -874,7 +876,7 @@ impl Shell {
                     .gap(px(16.))
                     .child(column().child(power).children(move_up))
                     .child(column().child(left))
-                    .child(column().child(guests).child(erase)),
+                    .child(column().children(guests).child(erase)),
             )
             .into_any_element()
     }

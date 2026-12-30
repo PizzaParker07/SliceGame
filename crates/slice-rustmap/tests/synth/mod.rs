@@ -6,6 +6,7 @@ pub struct Synth {
     pub size: u32,
     pub side: usize,
     pub biomes: usize,
+    pub monument: u32,
 }
 
 impl Default for Synth {
@@ -14,6 +15,7 @@ impl Default for Synth {
             size: 1024,
             side: 256,
             biomes: 5,
+            monument: 779_654_519,
         }
     }
 }
@@ -107,7 +109,9 @@ impl Synth {
                 place(i / self.side, self.side),
             );
             let sea = island(x, z) < 0.0;
-            bits.extend(if sea { 1_u32 << 7 } else { 1 }.to_le_bytes());
+            let road = (z + 60.0).abs() < 5.0 && x.abs() < 150.0;
+            let road = if road { 1_u32 << 11 } else { 0 };
+            bits.extend((road | if sea { 1 << 7 } else { 1 }).to_le_bytes());
         }
         layer("splat", &splat, &mut out);
         layer("biome", &biome, &mut out);
@@ -115,7 +119,8 @@ impl Synth {
         layer("alpha", &vec![255; area], &mut out);
         let mut one = Vec::new();
         bytes(1, b"Monument", &mut one);
-        number(2, 779_654_519, &mut one);
+        // Feribot iskelesi: engeli 200 metre yarıçaplı küre.
+        number(2, self.monument.into(), &mut one);
         bytes(3, &vector([100.0, 12.5, -40.0]), &mut one);
         bytes(4, &vector([0.0, 90.0, 0.0]), &mut one);
         bytes(5, &vector([1.0, 1.0, 1.0]), &mut one);

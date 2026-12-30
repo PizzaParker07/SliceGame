@@ -47,6 +47,10 @@ fn pack_quad(quad: &[Vertex; 4]) -> [Packed; 4] {
     quad.map(|v| {
         let mut out = pack(&v);
         for (axis, sum) in sum.iter().enumerate() {
+            // Eğik üst yüz (arazi, akan su) dikeyde itilirse komşusuyla arasında basamak olur.
+            if axis == 1 && matches!(v.face & 7, 2 | 3) {
+                continue;
+            }
             let way = match (i32::from(v.at[axis]) * 4).cmp(sum) {
                 std::cmp::Ordering::Less => 2,
                 std::cmp::Ordering::Equal => 0,

@@ -21,6 +21,8 @@ const NEAR: f32 = 9.0;
 const KEEP: usize = 96;
 /// Boş alanın rengi: dünya, Nether, End.
 pub const VOID: [u32; 3] = [0x18231C, 0x1E1212, 0x0C0912];
+/// Rust haritasının çevresi: açık deniz.
+pub const SEA: u32 = 0x11374A;
 
 type Key = (usize, Tile);
 
@@ -43,6 +45,8 @@ struct Frost {
 
 #[derive(Default)]
 pub struct Tiles {
+    /// Haritanın çevresi deniz (Rust).
+    pub sea: bool,
     /// Tohum katmanı: yakın karosu yoktur.
     distant: bool,
     slots: HashMap<Key, Slot>,
@@ -268,7 +272,8 @@ impl Tiles {
         if self.frost.as_ref().is_some_and(|f| f.of == of) {
             return;
         }
-        let [r, g, bl] = [16, 8, 0].map(|s| (VOID[dim] >> s) as u8);
+        let void = if self.sea { SEA } else { VOID[dim] };
+        let [r, g, bl] = [16, 8, 0].map(|s| (void >> s) as u8);
         let (w, h) = ((b.x - a.x + 1) as u32, (b.z - a.z + 1) as u32);
         let mut whole = RgbaImage::from_pixel(w * SMALL, h * SMALL, image::Rgba([r, g, bl, 255]));
         for z in a.z..=b.z {
@@ -319,6 +324,7 @@ mod tests {
             scale,
             room: [-512.0, -512.0, 512.0, 512.0],
             loose: true,
+            near: 40.0,
         }
     }
 

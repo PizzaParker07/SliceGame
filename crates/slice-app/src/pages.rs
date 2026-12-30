@@ -366,6 +366,7 @@ impl Shell {
     }
 
     pub fn console_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let rust = self.on_rust();
         let accent = self.accent();
         let lines =
             self.log
@@ -444,21 +445,27 @@ impl Shell {
                     .child(div().text_color(accent).child("›"))
                     .child(self.input(
                         Field::Command,
-                        "Komut yaz: say, list, save-all, kick",
+                        if rust {
+                            "Komut yaz: say, status, server.save, find"
+                        } else {
+                            "Komut yaz: say, list, save-all, kick"
+                        },
                         window,
                         cx,
                     )),
             );
+        // (simge, ad, Minecraft komutu, Rust komutu)
         let quick = [
-            ("floppy-disk", "Kaydet", "save-all"),
+            ("floppy-disk", "Kaydet", "save-all", "server.save"),
             (
                 "megaphone",
                 "Duyur",
                 "say Sunucu 10 dakika sonra yeniden başlayacak",
+                "say Sunucu 10 dakika sonra yeniden başlayacak",
             ),
-            ("sun", "Sabah yap", "time set day"),
-            ("moon", "Gece yap", "time set night"),
-            ("users", "Kim var", "list"),
+            ("sun", "Sabah yap", "time set day", "env.time 9"),
+            ("moon", "Gece yap", "time set night", "env.time 23"),
+            ("users", "Kim var", "list", "status"),
         ];
         let side = self
             .glass(26.)
@@ -469,7 +476,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .children(quick.map(|(glyph, label, command)| {
+            .children(quick.map(|(glyph, label, minecraft, facepunch)| {
+                let command = if rust { facepunch } else { minecraft };
                 div()
                     .id(label)
                     .relative()
@@ -1116,6 +1124,7 @@ impl Shell {
             scale: 30.0 * (area.1 / 900.0).max(0.8),
             room: SAMPLE,
             loose: false,
+            near: 40.0,
         };
         let ground = self.grounds[0].as_ref().map(|g| g.full.clone());
         let (ruin, split, restored) = (self.art.ruin.clone(), self.split, self.restored);
