@@ -15,14 +15,8 @@ use slice_proto::*;
 use slice_service::{Config, Service, install::Sources};
 use tokio::{sync::broadcast::Receiver, time::timeout};
 
-const PLUGIN: &str = r#"using System;
-namespace Oxide.Plugins {
-  [Info("Slice Deneme", "SliceGame", "1.0.0")] [Description("Deneme")]
-  public class SliceDeneme : RustPlugin {
-    class Ayar { public string Selam = "merhaba"; }
-    Ayar ayar; protected override void LoadDefaultConfig() { Config.WriteObject(new Ayar(), true); }
-    void Init() { ayar = Config.ReadObject<Ayar>(); Puts("SLICE " + ayar.Selam); }
-  } }"#;
+const PLUGIN: &str = include_str!("carbon-ornek/SliceDeneme.cs");
+const BROKEN: &str = include_str!("carbon-ornek/SliceBozuk.cs");
 
 struct Bench {
     service: Service,
@@ -213,7 +207,7 @@ async fn carbon_runs_in_the_real_game() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let trouble = b.plugin().await.trouble.expect("hata görülmedi");
     println!("{trouble}");
-    assert!(trouble.contains("Derlenemedi, 7. satır"));
+    assert!(trouble.contains("Derlenemedi, 22. satır"));
     fs::write(&file, PLUGIN).unwrap();
     b.add(&file).await;
     b.line("Loaded plugin Slice Deneme").await;
@@ -226,6 +220,14 @@ async fn carbon_runs_in_the_real_game() {
     })
     .await;
     b.line("Unloaded plugin Slice Deneme").await;
+
+    // Bozuk örnek: hatası listede.
+    fs::write(&file, BROKEN).unwrap();
+    b.add(&file).await;
+    b.line("Failed compiling 'SliceBozuk").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let trouble = b.plugin().await.trouble.expect("hata görülmedi");
+    assert!(trouble.contains("Derlenemedi, 10. satır"), "{trouble}");
 
     b.ask(Ask::Stop { server: server() }).await;
     b.state(|s| *s == State::Stopped).await;

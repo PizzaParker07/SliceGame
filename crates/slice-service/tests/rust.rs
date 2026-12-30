@@ -1525,6 +1525,20 @@ impl Bench {
         }
     }
 
+    /// Bu kadar eklentili liste kendiliğinden duyurulmalı.
+    async fn told(mut events: broadcast::Receiver<Event>, count: usize) {
+        let wait = async {
+            loop {
+                if let Ok(Event::Plugins { plugins, .. }) = events.recv().await
+                    && plugins.len() == count
+                {
+                    return;
+                }
+            }
+        };
+        timeout(Duration::from_secs(10), wait).await.unwrap();
+    }
+
     /// Listede bu koşul tutana kadar bekler.
     async fn plugin_until(&self, id: &ServerId, wanted: impl Fn(&Plugin) -> bool) {
         for _ in 0..200 {
@@ -1586,7 +1600,10 @@ async fn carbon_and_a_plugin_from_a_file() {
     assert!(b.plugin_work(add(sha256)).await.is_some());
     fs::write(&file, PLUGIN).unwrap();
     let (.., sha256) = b.read_plugin(&id, &file).await;
+    // Liste, iş bitti denmeden önce duyurulur.
+    let events = b.service.events();
     assert_eq!(b.plugin_work(add(sha256)).await, None);
+    Bench::told(events, 1).await;
 
     // Carbon'la açılır; açılıştaki derleme hatası listede görünür, yeniden yüklenince gider.
     fs::write(b.folder(&id).join("sahte.txt"), "derlenmez").unwrap();
@@ -1662,6 +1679,27 @@ async fn carbon_and_a_plugin_from_a_file() {
     );
     assert!(matches!(b.start(&id).await, State::Running { .. }));
     assert_eq!(b.read(&id, "kanca.txt"), "");
+    let delete = Ask::DeletePlugin {
+        server: server(),
+        file: "KoyMeydani.cs".into(),
+    };
+    let events = b.service.events();
+    assert_eq!(b.plugin_work(delete).await, None);
+    Bench::told(events, 0).await;
+}
+
+/// Ağ takılınca eklenti sayfası beklemesin.
+#[tokio::test]
+async fn the_framework_is_told_without_the_network() {
+    // Bağlantıyı kabul eder, hiç yanıt vermez.
+    let silent = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = format!("http://{}", silent.local_addr().unwrap());
+    let mut b = bench(|c| c.sources.carbon_release = address).await;
+    let id = b.installed("Köy", "").await;
+    let asked = std::time::Instant::now();
+    let framework = b.framework(&id).await;
+    assert_eq!((framework.installed, framework.latest), (None, None));
+    assert!(asked.elapsed() < Duration::from_secs(6));
 }
 
 #[tokio::test]

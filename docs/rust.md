@@ -249,6 +249,8 @@ Kod: `carbon.rs` (sunucunun `carbon/` klasörü: kurmak, eklenti dosyası, ayar,
 - **Eklenti:** kullanıcının kendi `.cs` dosyası. Önce okunur ve gösterilir (`ReadPlugin`), sonra aynı özetle eklenir (`AddPlugin`). Kapalı eklentinin adı `.cs.kapali`. Ekleme, açma, kapama ve ayar **çalışan sunucuda** geçerli olur; ayardan sonra `c.reload` gönderilir.
 - **Hatalar:** Carbon'un satırlarından okunur. Açılıştakiler RCON'dan önce sürecin çıktısına, sonrakiler RCON konsoluna, `c.reload` sonrasındakiler komutun yanıtına gelir; üçüne de bakılır. Satırın başı aranır, sohbete aynı sözü yazmak hata göstermez.
 - **Windows:** `winhttp.dll` ve `doorstop_config.ini` ortak oyun klasöründe durur, `enabled = false`. Yalnız Carbon'lu sunucu `--doorstop-enabled true` ile açar.
+- **Ağ yokken:** `Framework` en çok 3 saniye bekler, kurulu sürümü yine söyler; yeni sürüm bilinmiyorsa boştur.
+- **Örnekler:** `crates/slice-service/tests/carbon-ornek/`: çalışan `SliceDeneme.cs` ve bilerek bozuk `SliceBozuk.cs`.
 - **uMod/OxideMod bağlı değil** (koşullar aşağıda).
 
 Denenen: gerçek sunucu 2638 ve gerçek paketle Linux'ta `tests/gercek_carbon.rs` (kurma, ekleme, canlı ayar, derleme hatası ve düzelmesi, kapatma, kaldırma). Denenmeyen: GitHub'ın gerçek yayım bilgisi (bu ortamda kapalı, belgesindeki biçimle yazıldı), gerçek Windows, gerçek oyuncu.
