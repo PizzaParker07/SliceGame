@@ -74,7 +74,7 @@ def main() -> None:
     # Eski sürüm de servisini ayrı bir süreç grubunda, penceresiz açardı.
     flags = 0x0800_0000 | 0x0000_0200 if sys.platform == "win32" else 0
     old = subprocess.Popen([str(old_path)], env=environment, creationflags=flags)
-    window, service = None, None
+    window, service, new = None, None, None
     try:
         before = wait_for("eski service.json", about)
         print("eski servis:", before)
@@ -98,7 +98,7 @@ def main() -> None:
             # "Sunucuyu kapat ve geç" düğmesinin çalıştırdığı komut.
             name = "slice-service.exe" if sys.platform == "win32" else "slice-service"
             command = [str(app.with_name(name)), "--replace", "--stop-servers"]
-            subprocess.Popen(command, env=environment, creationflags=flags)
+            new = subprocess.Popen(command, env=environment, creationflags=flags)
         start = time.time()
 
         def replaced() -> dict | None:
@@ -123,9 +123,13 @@ def main() -> None:
         assert about() == after, "servis yeniden değişti"
         print("geçiş tamam: eski süreç bitti, yeni servis yanıt veriyor, pencere yaşıyor")
     finally:
-        for process in (window, old):
+        # Bizim başlattığımız yeni servis: beklenmezse Unix'te ölü hâlde kalır, yaşıyor sanılır.
+        for process in (window, new, old):
             if process and process.poll() is None:
-                process.kill()
+                if process is new:
+                    process.terminate()
+                else:
+                    process.kill()
                 process.wait(10)
         now = about()
         service = service or (now["pid"] if now and now["pid"] != old.pid else None)
