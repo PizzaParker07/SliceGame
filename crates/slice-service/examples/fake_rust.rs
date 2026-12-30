@@ -129,6 +129,8 @@ impl Game {
                 fs::create_dir_all("server/dunya/cfg").unwrap();
                 let bans = fs::read_to_string("yasak.txt").unwrap_or_default();
                 fs::write("server/dunya/cfg/bans.cfg", bans).unwrap();
+                let staff = fs::read_to_string("yetkili.txt").unwrap_or_default();
+                fs::write("server/dunya/cfg/users.cfg", staff).unwrap();
                 one("Config Saved")
             }
             "bans" => {
@@ -191,6 +193,33 @@ impl Game {
                 let value = now.get(name).map_or(usual, String::as_str);
                 one(&format!("{name}: \"{value}\""))
             }
+            // `ihbar <satır>`: oyuncu ihbar etmiş gibi günlüğe yazar.
+            _ if command.starts_with("ihbar ") => {
+                self.log("Generic", &command[6..]);
+                Vec::new()
+            }
+            // Gerçeği gibi: biri ötekinin yerine geçer, `users.cfg` ancak `writecfg` ile yazılır.
+            _ if [
+                "ownerid ",
+                "moderatorid ",
+                "removeowner ",
+                "removemoderator ",
+            ]
+            .iter()
+            .any(|start| command.starts_with(start)) =>
+            {
+                let id = command.split(' ').nth(1).unwrap();
+                let old = fs::read_to_string("yetkili.txt").unwrap_or_default();
+                let mut left: String = (old.lines())
+                    .filter(|line| !line.contains(id))
+                    .map(|line| format!("{line}\n"))
+                    .collect();
+                if !command.starts_with("remove") {
+                    left += &format!("{command}\n");
+                }
+                fs::write("yetkili.txt", left).unwrap();
+                one("tamam")
+            }
             _ if command.starts_with("say ") => {
                 let said = serde_json::json!({"Channel": 2, "Message": &command[4..],
                     "UserId": "0", "Username": "SERVER", "Color": "#eee", "Time": 1});
@@ -232,6 +261,10 @@ async fn game(args: Vec<String>) {
     let order = order.trim().to_owned();
     println!("[UnityMemory] motorun ayrıntısı");
     println!("Bootstrap Startup");
+    // Oyun açılırken yetkilileri dosyadan okur.
+    if let Ok(staff) = fs::read_to_string("server/dunya/cfg/users.cfg") {
+        fs::write("yetkili.txt", staff).unwrap();
+    }
     let forever = || std::future::pending::<()>();
     if order == "bozuk" {
         println!("Couldn't load root AssetBundle - /x/Bundles/Bundles");

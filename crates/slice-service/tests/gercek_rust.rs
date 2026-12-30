@@ -524,3 +524,57 @@ fn the_real_server_keeps_its_settings() {
         stop(&service, &mut events, &id).await;
     });
 }
+
+#[test]
+#[ignore = "gerçek sunucuyu açar"]
+fn the_real_server_knows_its_staff() {
+    const ALI: &str = "76561198000000001";
+    const CAN: &str = "76561198000000002";
+    async fn staff(service: &Service, id: &ServerId) -> Vec<(String, Option<String>, Role)> {
+        let ask = Ask::Staff { server: id.clone() };
+        let Ok(Reply::Staff { staff }) = service.answer(ask).await else {
+            panic!("liste gelmedi");
+        };
+        staff
+            .into_iter()
+            .map(|s| (s.player, s.name, s.role))
+            .collect()
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        let set = |player: &str, name: Option<&str>, role| Ask::SetStaff {
+            server: id.clone(),
+            player: player.into(),
+            name: name.map(Into::into),
+            role,
+        };
+        let one = |id: &str, name: &str, role| (id.to_owned(), Some(name.to_owned()), role);
+        // Kapalıyken yazdığımızı oyun açılınca tanımalı.
+        service
+            .answer(set(ALI, Some("Ali \"Veli\" ğ"), Some(Role::Owner)))
+            .await
+            .unwrap();
+        start(&service, &mut events, &id).await;
+        let ali = one(ALI, "Ali 'Veli' ğ", Role::Owner);
+        assert_eq!(staff(&service, &id).await, std::slice::from_ref(&ali));
+        for role in [Role::Moderator, Role::Owner] {
+            service
+                .answer(set(CAN, Some("Can"), Some(role)))
+                .await
+                .unwrap();
+            let mut now = staff(&service, &id).await;
+            now.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(now, [ali.clone(), one(CAN, "Can", role)]);
+        }
+        stop(&service, &mut events, &id).await;
+        assert_eq!(staff(&service, &id).await.len(), 2);
+        service.answer(set(CAN, None, None)).await.unwrap();
+        start(&service, &mut events, &id).await;
+        assert_eq!(staff(&service, &id).await, [ali]);
+        service.answer(set(ALI, None, None)).await.unwrap();
+        assert!(staff(&service, &id).await.is_empty());
+        stop(&service, &mut events, &id).await;
+    });
+}

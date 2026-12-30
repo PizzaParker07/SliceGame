@@ -98,7 +98,7 @@ Portlar:
 | Dosya (`server/dunya/`) | Ne tutar | Sıfırlamada |
 |---|---|---|
 | `proceduralmap.*`, `*.sav*` | harita, yapılar, eşyalar, takımlar | silinir |
-| `player.states`, `player.deaths`, `relationship`, `sv.files` | oyuncu durumu, ölümler, takım sayacı, tabela resimleri | silinir |
+| `player.states`, `player.deaths`, `relationship`, `sv.files` | oyuncu durumu, ölümler (bizim ölüm listemiz de), takım sayacı, tabela resimleri | silinir |
 | `player.blueprints` | öğrenilen planlar | yalnızca istenirse |
 | `clans`, `player.identities`, `player.tokens`, `sv.ugc_moderation`, `cfg/` | klanlar, adlar, Rust+ eşleşmeleri, yasaklar | durur |
 
@@ -137,6 +137,48 @@ Portlar:
 | `radiation`, `events` | `server.radiation`, `server.events` | açık |
 | `idle_kick_minutes` | `server.idlekick` | 30 |
 | `max_team` | `relationshipmanager.maxteamsize` | 8 |
+
+## Yetkililer
+
+`src/ruststaff.rs`, `Ask::Staff` ve `Ask::SetStaff`. Kayıt `server/dunya/cfg/users.cfg`: `ownerid 7656... "ad" "neden"`, `moderatorid ...`.
+
+- `Owner` (yetki 2) her şeyi yapar, yetki de verir; `Moderator` (yetki 1) veremez. Bir oyuncunun tek rolü olur, yenisi eskisinin yerine geçer.
+- Oyunda listeyi söyleyen komut yok. Açıkken `server.writecfg` yazdırılıp dosya okunur, kapalıyken dosya değiştirilir; oyun açılınca onu tanıyor.
+- SteamID64 17 hanelidir ve `7656119` ile başlar. Oyuncu kendisininkini Steam'de **Hesap ayrıntıları** sayfasının başında görür.
+- Kendini sahip yapan oyuncu: oyundaysa çıkıp yeniden girsin, F1 ile konsolu açıp yetki isteyen bir komut yazsın (`status` gibi). Yetkisi varsa sunucunun yanıtı gelir. **Bu adım oyunda denenmedi,** burada istemci yok.
+- Yedeğe dönünce yetkililer de yedekteki hâline döner.
+
+## İhbarlar (F7)
+
+`src/rustreport.rs`, `Event::Report`, `Ask::Reports`. Son 100 ihbar `slice-ihbarlar.json` dosyasındadır.
+
+- **Biçim gerçek ihbarla doğrulanmadı.** [Belge](https://wiki.facepunch.com/rust/receiving-reports) yalnızca `server.printreportstoconsole` açıkken konsola özet yazıldığını söylüyor. İki yol da dinlenir: içinde `reported` ve SteamID geçen satır, RCON'un `Type: "Report"` iletisi. İkisi birden gelirse birleştirilir, okunamayan alan boş kalır, satırın aslı saklanır.
+- Belgeye göre oyuncu ihbarları konsola, hata ve öneri bildirimleri `server.reportsserverendpoint` adresine gidiyor. İkincisi dinlenmiyor.
+
+## Ölümler
+
+`src/rustdeath.rs`, `Event::Death`, `Ask::Deaths`. Sunucu ölümleri konsola kendiliğinden yazar, ayar gerekmez. Son 500 ölüm `slice-olumler.json` dosyasındadır; yerler eski haritaya ait olacağı için sıfırlamada silinir. Kurbanın numarası SteamID64 değilse (bot, NPC) alınmaz.
+
+| Satır | Neden | Görüldü mü |
+|---|---|---|
+| `65[65] was killed by Scientist[64] at (42.00, 40.00, 40.00)` | `Npc` | **evet**, konsoldan üretilen oyuncu varlığıyla |
+| `61[61] was killed by Suicide at (5.00, 60.00, -9.00)` | `Suicide` | **evet**, `killplayer` komutuyla |
+| `Ali[7656...] was killed by Can[7656...] at (...)` | `Player` | hayır; `ad[SteamID] was killed by ad[SteamID]` yayımlanmış örneklerde var |
+| `... was killed by fall at (...)` | `Fall` | hayır; parça oyunun içinde var |
+| `... died (Hunger)` | `Other` | hayır; yalnız ` died (` parçası var |
+
+- Gerçek oyuncunun ölümü hiç görülmedi. Tanınmayan neden `Other` olur, satırın aslı `raw` alanındadır.
+- Silah ve uzaklık yazmaz. `player.deaths` veritabanı ayrıntı tutuyor ama açıkken kilitli ve biçimi belgesiz.
+
+## Steam adı ve yüzü: yapılmadı
+
+`steamcommunity.com/profiles/<id>?xml=1` anahtarsız yanıt verir, ama uygun değil:
+
+- Steam Abonelik Sözleşmesi 4.C, Steam'le insan denetiminde olmayan sistemlerle etkileşimi yasaklıyor; topluluk sayfalarının buna girip girmediği açık değil. Yaptırımı kullanıcının kendi hesabına olur.
+- Valve bu XML'i "kullanımdan kalktı" diye işaretliyor, Web API'yi öneriyor.
+- Web API kişisel anahtar ister; anahtar gizli tutulmalı, uygulamaya gömülemez. İstenirse kullanıcı kendi anahtarını girer.
+
+Adlar oyunun kendisinden gelir (`playerlist`), yüz yoktur.
 
 ## WebRCON
 

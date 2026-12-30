@@ -35,7 +35,7 @@ use crate::{
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
-    rustmaps,
+    rustdeath, rustmaps, rustreport,
     seedmap::SeedMaps,
     software::{self, Release},
     steam, textures, wipe,
@@ -867,6 +867,22 @@ impl Service {
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
             Ask::PlanWipe { server, plan } => self.plan_wipe(&server, plan).await,
+            Ask::Staff { server } => self.staff(&server).await,
+            Ask::SetStaff {
+                server,
+                player,
+                name,
+                role,
+            } => {
+                self.set_staff(&server, &player, name.as_deref(), role)
+                    .await
+            }
+            Ask::Deaths { server } => Ok(Reply::Deaths {
+                deaths: rustdeath::list(self.rust_only(&server)?.folder()),
+            }),
+            Ask::Reports { server } => Ok(Reply::Reports {
+                reports: rustreport::list(self.rust_only(&server)?.folder()),
+            }),
             Ask::RustSettings { server } => self.rust_settings(&server).await,
             Ask::SetRust { server, change } => self.set_rust(&server, change).await,
             Ask::Things { server } => self.things(&server).await,

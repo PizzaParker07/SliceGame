@@ -2,6 +2,7 @@
 
 mod art;
 mod backups;
+mod carbon;
 mod coast;
 mod data;
 mod game;
@@ -18,6 +19,7 @@ mod motion;
 mod pages;
 mod places;
 mod plugins;
+mod rustgame;
 mod setup;
 mod shell;
 mod solid;
@@ -25,6 +27,7 @@ mod sound;
 mod tiles;
 mod typing;
 mod ui;
+mod wipe;
 
 use std::borrow::Cow;
 

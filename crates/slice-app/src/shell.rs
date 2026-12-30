@@ -34,6 +34,7 @@ use crate::{
     tiles::{self, SEA, VOID},
     typing::one_line,
     ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
+    wipe,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,7 +52,7 @@ pub enum Page {
 
 /// Rust sunucusunda da olan sayfalar.
 pub fn for_rust(page: Page) -> bool {
-    !matches!(page, Page::Damage | Page::Plugins | Page::Worlds)
+    !matches!(page, Page::Damage | Page::Worlds)
 }
 
 const DOCK: [(Page, &str, u32, &str); 9] = [
@@ -89,6 +90,12 @@ pub enum Field {
     Guest,
     /// Yeni dünyanın tohumu.
     Seed,
+    /// Rust eklentisinin ayarındaki yeni değer.
+    Value,
+    /// Rust sunucusunun listede görünen yazıları.
+    About,
+    Website,
+    Banner,
 }
 
 /// Fareyle sürüklenen şey.
@@ -155,6 +162,7 @@ pub struct Shell {
     pub erasing: bool,
     /// Rust güncellemesi onay bekliyor.
     pub refreshing: bool,
+    pub wipe_draft: wipe::Draft,
     pub notice: Option<(SharedString, u32)>,
     /// 3B görünümün tuş odağı.
     pub wings: FocusHandle,
@@ -191,8 +199,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 8],
-    focus: [FocusHandle; 8],
+    pub texts: [String; 12],
+    focus: [FocusHandle; 12],
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
     pub clock: u32,
@@ -273,6 +281,7 @@ impl Shell {
             stage: Stage::default(),
             erasing: false,
             refreshing: false,
+            wipe_draft: Default::default(),
             notice: None,
             wings: cx.focus_handle(),
             turn: 0,
@@ -593,7 +602,18 @@ impl Shell {
                     Field::Say => self.speak(None, text),
                     Field::Name | Field::Seed => {
                         self.texts[field as usize] = text;
-                        self.create_server();
+                        // Tohum kutusu sıfırlama kartında da var; Enter orada sunucu kurmasın.
+                        let setup = self.live.as_ref().is_some_and(|l| l.setup) || !self.ready();
+                        if setup {
+                            self.create_server();
+                        }
+                    }
+                    Field::About | Field::Website | Field::Banner => {
+                        self.texts[field as usize] = text;
+                    }
+                    Field::Value => {
+                        self.texts[field as usize] = text;
+                        self.save_typed();
                     }
                     Field::Guest => {
                         self.texts[Field::Guest as usize] = text;
@@ -813,8 +833,14 @@ impl Shell {
     pub fn glass(&self, radius: f32) -> Div {
         // Sahnenin üstünde arkada harita yok; cam yalnızca koyulaştırır.
         let frost = if self.scenic() { None } else { self.frost() };
-        div()
-            .occlude()
+        // Haritada tekerlek kartın altındaki haritayı oynatmasın; sayfalarda kart tekerleği
+        // yutmasın, sayfa kaysın.
+        let plate = if self.page == Page::Map {
+            div().occlude()
+        } else {
+            div().block_mouse_except_scroll()
+        };
+        plate
             .rounded(px(radius))
             .border_1()
             .border_color(white(0.14))
@@ -1054,6 +1080,8 @@ impl Shell {
     }
 
     fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let server = self.live.as_ref().and_then(|l| l.server());
+        let old = server.is_some_and(|s| s.outdated == Some(true));
         let rust = self.on_rust();
         let items = DOCK
             .iter()
@@ -1069,6 +1097,8 @@ impl Shell {
                 let up = SpringAnimation::new(LIVELY).to(if on { 1.0 } else { 0.0 });
                 let badge = match page {
                     Page::Chat if self.unread > 0 && !on => Some(self.unread),
+                    // Rust'ın yeni sürümü çıktı; güncellemeyen sunucuya girilemez.
+                    Page::Settings if old && !on => Some(1),
                     Page::Damage if on => None,
                     Page::Damage => match &self.live {
                         Some(live) => Some(live.harms.open()).filter(|n| *n > 0),
@@ -1529,11 +1559,13 @@ impl Render for Shell {
         let live = self.live.is_some();
         let body: AnyElement = match self.page {
             Page::Damage if live => self.real_damage_page(cx),
+            Page::Plugins if self.on_rust() => self.mods_page(window, cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
-            Page::Settings if !self.on_rust() && self.live.as_ref().is_some_and(|l| l.game_tab) => {
-                self.game_page(cx)
+            Page::Settings if self.on_rust() && self.live.as_ref().is_some_and(|l| l.game_tab) => {
+                self.rust_game_page(window, cx)
             }
+            Page::Settings if self.live.as_ref().is_some_and(|l| l.game_tab) => self.game_page(cx),
             Page::Settings if live => self.server_page(window, cx),
             Page::Map if self.deep().is_some_and(|d| d.picture.is_some()) => self.deep_page(cx),
             Page::Map => self.map_page(cx),
@@ -1557,10 +1589,7 @@ impl Render for Shell {
         self.frame(blurred, scene, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
-            .children(
-                (live && self.page == Page::Settings && !self.on_rust())
-                    .then(|| self.settings_tabs(cx)),
-            )
+            .children((live && self.page == Page::Settings).then(|| self.settings_tabs(cx)))
             .children(self.notice())
             .children(self.knock(cx))
             .child(self.corner(window, cx))

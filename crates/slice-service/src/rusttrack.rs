@@ -242,7 +242,7 @@ fn positions(text: &str) -> HashMap<String, Position> {
 
 /// SteamID64; komuta giren her kimlik önce buradan geçer.
 pub fn steam_id(text: &str) -> bool {
-    text.len() == 17 && text.starts_with("7656") && text.bytes().all(|b| b.is_ascii_digit())
+    text.len() == 17 && text.starts_with("7656119") && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `status` tablosu: ilk sütun SteamID, son sütun varlık kimliği. Aradaki adda boşluk olabilir.
@@ -281,7 +281,7 @@ impl Entity {
 }
 
 /// Oyunda z kuzeye, bizde güneye artar.
-fn position([x, y, z]: [f32; 3]) -> Position {
+pub fn position([x, y, z]: [f32; 3]) -> Position {
     Position {
         world: World::Overworld,
         x: x.into(),
@@ -291,7 +291,7 @@ fn position([x, y, z]: [f32; 3]) -> Position {
 }
 
 /// `(10.00, 20.00, -300.00)`
-fn triple(text: &str) -> Option<[f32; 3]> {
+pub fn triple(text: &str) -> Option<[f32; 3]> {
     let mut numbers = text.split(',').map(|n| n.trim().parse::<f32>().ok());
     let found = [numbers.next()??, numbers.next()??, numbers.next()??];
     (numbers.next().is_none() && found.iter().all(|n| n.is_finite())).then_some(found)
