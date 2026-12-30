@@ -1153,13 +1153,16 @@ impl Renderer {
     }
 
     /// Yakın parçanın altında kaldığı karo; parçanın karodaki yeri katman numarasına eklenir.
-    fn near_sheets(&self, place: Place) -> Vec4 {
+    fn near_sheets(&self, place: Place, draped: bool) -> Vec4 {
+        if !draped {
+            return Vec4::NEG_ONE;
+        }
         let count = FAR_SIDE / slice_proto::solid::SIDE;
         let mut row = self
             .drapes
             .row((place.0.div_euclid(count), place.1.div_euclid(count)));
         if row[0] < 0.0 {
-            return Vec4::NEG_ONE;
+            return Vec4::new(-1.0, 0.0, -1.0, 0.0);
         }
         let zone = place.1.rem_euclid(count) * count + place.0.rem_euclid(count);
         row[0] += (zone * 256) as f32;
@@ -1188,7 +1191,12 @@ impl Renderer {
             let shown = in_sight(planes, shot.view.eye, mesh.bounds(*place));
             let at = (far_corner(*place) - anchor).as_vec3();
             let first = draws.len();
-            let sheets = Vec4::from(self.drapes.row(*place));
+            // Giydirilmeyen dünyada (Minecraft) satır bütünüyle -1'dir; su da buna bakar.
+            let sheets = if mesh.ready.heights.draped {
+                Vec4::from(self.drapes.row(*place))
+            } else {
+                Vec4::NEG_ONE
+            };
             for (i, quads) in mesh.ready.zones.iter().enumerate() {
                 let i = i as i32;
                 let near = (place.0 * count + i % count, place.1 * count + i / count);
@@ -1428,7 +1436,7 @@ impl Renderer {
             };
             rows.push(Row {
                 at,
-                sheets: self.near_sheets(*place),
+                sheets: self.near_sheets(*place, mesh.ready.draped),
             });
         }
         let far = self.far_draws(shot, anchor, &planes, &mut rows);
