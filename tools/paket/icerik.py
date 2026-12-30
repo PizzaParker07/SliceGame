@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Paketin içinde oyunun dosyası (doku, ses, jar) olmadığını denetler: pakette yalnız beklenen
+"""Paketin içinde oyunların dosyası (doku, ses, jar, Rust'ın haritası ve paketleri, SteamCMD)
+olmadığını denetler: pakette yalnız beklenen
 dosyalar vardır ve programlara gömülü her resim ile ses depodakilerden biridir.
 
 Kullanım: python3 icerik.py <paket.zip>
@@ -59,6 +60,11 @@ def main() -> None:
         files = {name.split("/", 1)[1] for name in files if not name.endswith("/")}
         wanted = MAC if "Contents/Info.plist" in files else WINDOWS
         print("dosyalar:", *sorted(files))
+        # Beklenen liste bunları zaten dışarıda bırakır; liste değişirse de girmesinler.
+        for name in files:
+            low = name.lower()
+            if low.endswith((".map", ".bundle", ".sav", ".jar")) or "steam" in low or "rustdedicated" in low:
+                bad.append(f"oyunun dosyası: {name}")
         if files != wanted:
             bad.append(f"beklenmeyen ya da eksik dosya: {sorted(files ^ wanted)}")
         for name in package.namelist():
@@ -68,8 +74,8 @@ def main() -> None:
             print(f"{name}: {len(embedded)} gömülü resim ve ses, {len(alien)} yabancı")
             if alien:
                 bad.append(f"{name}: depoda olmayan resim ya da ses, {[len(a) for a in alien]} bayt")
-            # Ogg ses ya da jar/zip başı.
-            for mark in (b"OggS\0\2", b"PK\3\4\x14\0"):
+            # Ogg ses, jar/zip ya da Unity paketi (`.bundle`) başı.
+            for mark in (b"OggS\0\2", b"PK\3\4\x14\0", b"UnityFS\0"):
                 if mark in data:
                     bad.append(f"{name}: içinde {mark!r} var")
     sys.exit("HATA: " + "; ".join(bad) if bad else None)
