@@ -530,6 +530,11 @@ impl Shell {
                     deep.arrive((&server, world), (at, far), got, self.turn);
                 }
             }
+            News::Drape(server, at, got) => {
+                if let Some(deep) = &mut live.deep {
+                    deep.drape(&server, at, got, self.turn);
+                }
+            }
             News::Atlas(server, atlas) => {
                 if let Some(deep) = &mut live.deep {
                     match atlas {

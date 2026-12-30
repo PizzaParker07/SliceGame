@@ -23,6 +23,8 @@ use crate::{
 
 /// Aynı anda servisten istenen en çok parça.
 const ROAD: usize = 6;
+/// Aynı anda yolda olabilecek zemin karosu.
+const DRAPES: usize = 6;
 /// Gün saatleri: öğle, gün batımı, gece.
 const HOURS: [(f32, &str, &str); 3] = [
     (0.42, "sun", "Gündüz"),
@@ -43,6 +45,9 @@ pub struct Deep {
     road: HashSet<Spotted>,
     /// Alınamayanlar ve yeniden denenecekleri tur.
     failed: HashMap<Spotted, u32>,
+    /// Yoldaki zemin karoları ve alınamayanların yeniden isteneceği an.
+    drapes: HashSet<(i32, i32)>,
+    bare: HashMap<(i32, i32), u32>,
     /// Değişen ama ekranda duran parçalar.
     stale: Vec<Spotted>,
     hour: usize,
@@ -132,6 +137,27 @@ impl Deep {
         }
     }
 
+    pub fn drape(
+        &mut self,
+        server: &ServerId,
+        at: (i32, i32),
+        got: Result<Option<image::RgbaImage>, ()>,
+        turn: u32,
+    ) {
+        if *server != self.server || !self.drapes.remove(&at) {
+            return;
+        }
+        match got {
+            Ok(image) => {
+                self.bare.remove(&at);
+                self.viewer.put_drape(at.0, at.1, image.unwrap_or_default());
+            }
+            Err(()) => {
+                self.bare.insert(at, turn + 60);
+            }
+        }
+    }
+
     pub fn atlas(&mut self, server: &ServerId, atlas: image::RgbaImage) {
         if *server == self.server {
             self.waiting = false;
@@ -149,6 +175,7 @@ impl Deep {
 
     pub fn forget_asks(&mut self) {
         self.road.clear();
+        self.drapes.clear();
     }
 
     fn ask(&mut self, link: &Link, turn: u32) {
@@ -165,6 +192,16 @@ impl Deep {
         next.extend(near.into_iter().map(|at| (at, false)));
         if calm {
             next.extend(self.viewer.wanted_far().into_iter().map(|at| (at, true)));
+        }
+        // Zemin karoları; Minecraft'ta istenmez.
+        for at in self.viewer.wanted_drapes() {
+            if self.drapes.len() >= DRAPES {
+                break;
+            }
+            let late = self.bare.get(&at).is_some_and(|until| *until > turn);
+            if !late && self.drapes.insert(at) {
+                link.drape(self.server.clone(), at);
+            }
         }
         for at in next {
             if self.road.contains(&at) || self.failed.contains_key(&at) {
@@ -193,7 +230,11 @@ impl Shell {
             .into_iter()
             .map(|i| self.people[i].height)
             .next();
-        let ground = near.unwrap_or([70.0, 60.0, 62.0][dim]);
+        let ground = near.unwrap_or(if self.on_rust() {
+            20.0
+        } else {
+            [70.0, 60.0, 62.0][dim]
+        });
         let Some(live) = &mut self.live else { return };
         let Some(server) = live.current.clone() else {
             return;
@@ -222,6 +263,8 @@ impl Shell {
             world: WORLDS[dim],
             road: HashSet::new(),
             failed: HashMap::new(),
+            drapes: HashSet::new(),
+            bare: HashMap::new(),
             stale: Vec::new(),
             hour: 0,
             leaving: false,
