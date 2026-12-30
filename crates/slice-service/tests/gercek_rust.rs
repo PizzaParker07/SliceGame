@@ -67,6 +67,7 @@ async fn installed(service: &Service, events: &mut Receiver<Event>) -> ServerId 
         invite_only: false,
         seed: Some("12345".into()),
         world_size: Some(1000),
+        only_here: false,
     };
     let reply = service.answer(Ask::Create { server }).await.unwrap();
     let Reply::Created { server } = reply else {
@@ -114,6 +115,17 @@ async fn stop(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
 
 /// Kare hızı, sürüm, sohbet ve yasaklar.
 async fn talk(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
+    // Ağ izin vermiyorsa `Some(false)`: hata değil, ama bir dakikada mutlaka belli olmalı.
+    let end = std::time::Instant::now() + Duration::from_secs(70);
+    let steam = loop {
+        let server = service.servers().into_iter().find(|s| s.id == *id);
+        match server.unwrap().steam {
+            Some(steam) => break steam,
+            None => assert!(std::time::Instant::now() < end, "Steam durumu belli olmadı"),
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    println!("Steam'e bağlı: {steam}");
     const ALI: &str = "76561198000000001";
     let say = Ask::Console {
         server: id.clone(),
@@ -214,13 +226,17 @@ fn the_real_server_installs_opens_and_survives_a_crash_of_the_service() {
         };
         println!("{} yer, ilki {:?}", places.len(), places.first());
         assert!(!places.is_empty());
-        let no_build = service.maps().no_build(&TileRequest {
-            server: id.clone(),
-            folder: home().join("servers").join(&id.0),
-            world: World::Overworld,
-            zoom: 3,
-            x: 0,
-            z: -1,
+        // Hangi karede olduğu haritaya bağlı.
+        let tiles = (-4..4).flat_map(|x| (-4..4).map(move |z| (x, z)));
+        let no_build = tiles.into_iter().find_map(|(x, z)| {
+            service.maps().no_build(&TileRequest {
+                server: id.clone(),
+                folder: home().join("servers").join(&id.0),
+                world: World::Overworld,
+                zoom: 3,
+                x,
+                z,
+            })
         });
         std::fs::write(home().join("yasak.png"), no_build.expect("yasak yok")).unwrap();
         std::fs::write(home().join("karo.png"), png.expect("karo çizilmedi")).unwrap();
@@ -489,7 +505,7 @@ fn the_real_server_keeps_its_settings() {
     async fn read(service: &Service, id: &ServerId) -> RustSettings {
         let ask = Ask::RustSettings { server: id.clone() };
         match service.answer(ask).await.unwrap() {
-            Reply::RustSettings { settings } => settings,
+            Reply::RustSettings { settings, .. } => settings,
             other => panic!("{other:?}"),
         }
     }
@@ -498,6 +514,7 @@ fn the_real_server_keeps_its_settings() {
         let (service, mut events) = open();
         let id = service.servers()[0].id.clone();
         let wanted = RustSettings {
+            only_here: Some(true),
             description: Some("Birinci satır\nikinci 'tırnak' +server.maxplayers 77".into()),
             header_image: Some("https://ornek.com/a.png?b=1&c=%20d".into()),
             website: Some("https://ornek.com".into()),

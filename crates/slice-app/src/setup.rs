@@ -10,7 +10,7 @@ use crate::{
     game::SOFTWARE,
     game::{install_step, newer, suggested},
     icons::icon,
-    live::{MEMORY, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status, TRIAL},
+    live::{Live, MEMORY, NO_STEAM, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status, TRIAL},
     motion::{TIGHT, filled, rise},
     shell::{Field, Grab, Page, Shell},
     sound::Taps,
@@ -23,6 +23,70 @@ const RUST_NEEDS: &str = if TRIAL {
 } else {
     "Diskte yaklaşık 6 GB yer ve 12 GB boş bellek ister. Harita büyüdükçe bellek de artar."
 };
+/// Tıklayınca kopyalanan bilgi.
+fn copy_row(
+    name: &'static str,
+    text: String,
+    told: &'static str,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
+    let copy = text.clone();
+    div()
+        .id(name)
+        .relative()
+        .flex()
+        .justify_between()
+        .gap(px(12.))
+        .px(px(16.))
+        .py(px(11.))
+        .rounded(px(15.))
+        .bg(white(0.1))
+        .cursor_pointer()
+        .taps()
+        .hover(|s| s.bg(white(0.18)))
+        .tooltip(tip("Kopyala"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+            this.tell(told);
+            cx.notify();
+        }))
+        .child(bold(15., name).flex_none())
+        .child(soft(15., text).truncate())
+}
+
+/// Adı, açıklaması ve anahtarı olan satır.
+fn toggle(
+    name: &'static str,
+    about: &'static str,
+    on: bool,
+    set: fn(&mut Live, bool),
+    cx: &mut Context<Shell>,
+) -> Div {
+    let row = div()
+        .id(name)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .cursor_pointer()
+        .taps()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(live) = &mut this.live {
+                set(live, !on);
+            }
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(bold(16., name))
+                .child(soft(14., about)),
+        )
+        .child(switch((name, 0_usize), on, c(LIME)));
+    div().child(row)
+}
+
 const EULA: &str = "https://www.minecraft.net/eula";
 
 pub fn state_word(state: &State) -> &'static str {
@@ -279,34 +343,29 @@ impl Shell {
             .child(row(3, name))
             .child(row(4, self.drafts(rust, true, cx)))
             .when(rust, |d| d.child(row(5, note(RUST_NEEDS))))
+            .when(rust, |d| {
+                d.child(row(
+                    6,
+                    toggle(
+                        "Yalnız bu bilgisayar",
+                        "Açıkken başka bilgisayardan girilemez. Eklenti denerken uygundur.",
+                        live.draft_here,
+                        |live, on| live.draft_here = on,
+                        cx,
+                    ),
+                ))
+            })
             .when(rust && TRIAL, |d| {
-                let on = live.draft_wine;
-                let allow = div()
-                    .id("allow-wine")
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .cursor_pointer()
-                    .taps()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            live.draft_wine = !on;
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(bold(16., "Wine'ın inmesine izin veriyorum"))
-                            .child(soft(
-                                14.,
-                                "Gcenx'in GitHub'daki paketi. Apple'ın onayından geçmemiştir, SliceGame'in klasöründe durur.",
-                            )),
-                    )
-                    .child(switch(("allow-wine-on", 0_usize), on, c(LIME)));
-                d.child(row(6, div().child(allow)))
+                d.child(row(
+                    7,
+                    toggle(
+                        "Wine'ın inmesine izin veriyorum",
+                        "Gcenx'in GitHub'daki paketi. Apple'ın onayından geçmemiştir, SliceGame'in klasöründe durur.",
+                        live.draft_wine,
+                        |live, on| live.draft_wine = on,
+                        cx,
+                    ),
+                ))
             })
             .when(!rust, |d| {
                 d.child(row(
@@ -490,6 +549,29 @@ impl Shell {
             let place = div().absolute().left_0().right_0().bottom(px(146.));
             let place = place.flex().justify_center();
             return Some(place.child(rise(strip, "closed", 0)).into_any_element());
+        }
+        if self.charted() && server.steam == Some(false) {
+            let strip = self
+                .glass(24.)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .px(px(22.))
+                .py(px(13.))
+                .child(div().relative().child(icon("shield-warning", 26., c(AMBER))))
+                .child(
+                    div()
+                        .relative()
+                        .child(bold(16., NO_STEAM))
+                        .child(soft(
+                            14.,
+                            "İnternetini, antivirüsünü ve güvenlik duvarını denetle. Bağlanınca bu yazı kalkar.",
+                        )),
+                );
+            let place = div().absolute().left_0().right_0().bottom(px(146.));
+            let place = place.flex().justify_center();
+            return Some(place.child(rise(strip, "no-steam", 0)).into_any_element());
         }
         let accent = c(LIME);
         let card = self
@@ -728,6 +810,18 @@ impl Shell {
         // Rust'ta izin listesi eklenti ister.
         let guests = (server.game == Game::Minecraft)
             .then(|| self.guests_card(server.invite_only, window, cx));
+        let seed = server.seed.clone();
+        let seed = seed.map(|seed| copy_row("Tohum", seed, "Tohum kopyalandı", cx));
+        // Aynı bilgisayardaki oyundan girmek için.
+        let enter = (server.game == Game::Rust && running).then(|| {
+            let line = format!("connect localhost:{}", server.port);
+            copy_row(
+                "Oyunda F1",
+                line,
+                "Kopyalandı. Oyunda F1'e basıp yapıştır",
+                cx,
+            )
+        });
         let power = self
             .glass(30.)
             .relative()
@@ -745,30 +839,8 @@ impl Shell {
                     .child(title(25., state_word(&server.state)))
                     .child(soft(16., format!("Port {}", server.port))),
             )
-            .children(server.seed.clone().map(|seed| {
-                let copy = seed.clone();
-                div()
-                    .id("seed")
-                    .relative()
-                    .flex()
-                    .justify_between()
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .py(px(11.))
-                    .rounded(px(15.))
-                    .bg(white(0.1))
-                    .cursor_pointer()
-                    .taps()
-                    .hover(|s| s.bg(white(0.18)))
-                    .tooltip(tip("Kopyala"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
-                        this.tell("Tohum kopyalandı");
-                        cx.notify();
-                    }))
-                    .child(bold(15., "Tohum"))
-                    .child(soft(15., seed).truncate())
-            }))
+            .children(seed)
+            .children(enter)
             .when(running, |d| {
                 d.child(self.act(
                     calm("restart", "Yeniden başlat"),

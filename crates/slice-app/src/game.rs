@@ -271,6 +271,39 @@ impl Shell {
             )
     }
 
+    /// Yeniden başlatmayı bekleyen ayar varsa şeridi.
+    pub fn restart_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let live = self.live.as_ref()?;
+        let running = live
+            .server()
+            .is_some_and(|s| matches!(s.state, State::Running { .. }));
+        (live.game_restart && running).then(|| {
+            let button = pill("game-restart", "Yeniden başlat", c(LIME), c(0x10200A))
+                .h(px(44.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.order(|server| Ask::Restart { server });
+                    cx.notify();
+                }));
+            self.glass(22.)
+                .relative()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pl(px(24.))
+                .pr(px(10.))
+                .py(px(10.))
+                .child(
+                    bold(
+                        16.,
+                        "Bazı değişiklikler sunucu yeniden başlayınca geçerli olur",
+                    )
+                    .relative(),
+                )
+                .child(div().relative().child(button))
+        })
+    }
+
     pub fn game_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(live) = &self.live else {
             return div().into_any_element();
@@ -517,31 +550,7 @@ impl Shell {
             .flex_col()
             .gap(px(14.))
             .children(rows);
-        let restart = (live.game_restart && running).then(|| {
-            let button = pill("game-restart", "Yeniden başlat", c(LIME), c(0x10200A))
-                .h(px(44.))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.order(|server| Ask::Restart { server });
-                    cx.notify();
-                }));
-            self.glass(22.)
-                .relative()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pl(px(24.))
-                .pr(px(10.))
-                .py(px(10.))
-                .child(
-                    bold(
-                        16.,
-                        "Bazı değişiklikler sunucu yeniden başlayınca geçerli olur",
-                    )
-                    .relative(),
-                )
-                .child(div().relative().child(button))
-        });
+        let restart = self.restart_bar(cx);
         div()
             .absolute()
             .top(px(112.))

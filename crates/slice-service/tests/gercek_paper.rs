@@ -91,6 +91,7 @@ async fn play(service: Service) {
         invite_only: true,
         seed: None,
         world_size: None,
+        only_here: false,
     };
     let Ok(Reply::Created { server }) = service.answer(Ask::Create { server }).await else {
         panic!("oluşturulamadı")

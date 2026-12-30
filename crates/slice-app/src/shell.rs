@@ -25,7 +25,7 @@ use crate::{
     island::{Islands, Scene},
     keys::Paste,
     link,
-    live::{Live, MEMORY, RUST_SIZE, RUST_SLOTS, Status},
+    live::{Live, MEMORY, NO_STEAM, RUST_SIZE, RUST_SLOTS, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
     motion::{self, LIVELY},
     setup::state_word,
@@ -1068,7 +1068,10 @@ impl Shell {
                 Status::Trouble(_) => Some("Servisle bağlantı koptu, yeniden bağlanılıyor".into()),
                 _ => None,
             });
-        let text: SharedString = lost.or_else(|| self.notice.as_ref().map(|n| n.0.clone()))?;
+        // Haritadaki şerit aynısını söyler; üst üste binmesinler.
+        let said = |text: &SharedString| self.page == Page::Map && text.as_ref() == NO_STEAM;
+        let own = self.notice.as_ref().map(|n| n.0.clone());
+        let text: SharedString = lost.or(own.filter(|text| !said(text)))?;
         let card = self
             .glass(20.)
             .relative()

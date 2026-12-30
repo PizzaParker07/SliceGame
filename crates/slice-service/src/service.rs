@@ -62,6 +62,8 @@ pub struct Config {
     pub plugin_locked: fn(&Path) -> bool,
     /// Rust sunucusunun oyun portu da yalnız bu bilgisayara açılsın; testler için.
     pub local_only: bool,
+    /// Açılan Rust sunucusunun Steam'e bağlanması bu kadar beklenir.
+    pub steam_after: Duration,
     /// Sıfırlama duyurusundan sonra kapatmadan önce beklenen süre.
     pub wipe_notice: Duration,
     /// Rust sunucusu Mac'teki gibi bu Wine ile açılsın; Mac'i Linux'ta denemek için.
@@ -78,6 +80,7 @@ impl Config {
             free_space: |path| fs4::available_space(path).ok(),
             plugin_locked: |_| false,
             local_only: false,
+            steam_after: Duration::from_secs(60),
             wipe_notice: Duration::from_secs(15),
             rust_wine: None,
         }
@@ -168,6 +171,10 @@ pub struct Data {
     pub updating: bool,
     /// Rust: Steam'deki yapı kurulu olandan yeni mi?
     pub outdated: Option<bool>,
+    /// Rust: çalışan sunucunun Steam bağlantısı, bkz. [`Server::steam`].
+    pub steam: Option<bool>,
+    /// Rust: sunucu en son yalnız bu bilgisayara açılarak mı başlatıldı?
+    pub open_here: Option<bool>,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -373,6 +380,9 @@ impl Instance {
             wipe: record.wipe_plan.clone(),
             wipe_at_ms: record.wipe_at,
             outdated: data.outdated,
+            steam: data
+                .steam
+                .filter(|_| matches!(data.state, State::Running { .. })),
         }
     }
 
@@ -446,6 +456,18 @@ impl Instance {
         let mut data = self.lock();
         if matches!(data.state, State::Starting { .. }) {
             self.set(&mut data, State::Running { since_ms: now_ms() });
+        }
+    }
+
+    /// Steam bağlantısı kuruldu, koptu ya da henüz bilinmiyor.
+    pub fn show_steam(&self, steam: Option<bool>) {
+        let mut data = self.lock();
+        if data.steam != steam {
+            data.steam = steam;
+            if matches!(data.state, State::Running { .. }) {
+                let state = data.state.clone();
+                self.set(&mut data, state);
+            }
         }
     }
 
@@ -1001,7 +1023,10 @@ impl Service {
             wipe_plan: None,
             wipe_at: None,
             wipes: 0,
-            rust: Default::default(),
+            rust: slice_proto::RustSettings {
+                only_here: (land.is_some() && new.only_here).then_some(true),
+                ..Default::default()
+            },
             rust_seen: Default::default(),
         };
         let instance = Arc::new(Instance {
@@ -1677,6 +1702,8 @@ impl Data {
             looked: None,
             updating: false,
             outdated: None,
+            steam: None,
+            open_here: None,
             invite_only: false,
             tps: None,
             restart: false,
