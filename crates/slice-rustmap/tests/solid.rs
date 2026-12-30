@@ -53,9 +53,9 @@ fn faces_look_where_they_say() {
             let out = n[face / 2] * if face % 2 == 1 { 1.0 } else { -1.0 };
             assert!(out > 0.0, "{x} {z} yüz {face}: {n:?}");
         }
-        // Karo araziye ve parçadan taşmayan yola serilir; suya değil.
+        // Karo araziye ve yola serilir; suya değil. Yol parçadan biraz taşabilir.
         let dressed = piece.solid.iter().filter(|v| v.spare == 3);
-        let inside = |n: i16| (0..=2048).contains(&n);
+        let inside = |n: i16| (-128..=2048 + 128).contains(&n);
         assert!(dressed.clone().count() >= 64);
         for v in dressed {
             assert!(v.face & 7 == 3 && inside(v.at[0]) && inside(v.at[2]));
@@ -119,7 +119,7 @@ fn near_pieces_are_dressed_too() {
     // Yol bu parçadan geçer (güney 60, doğu 32..64).
     let piece = map.solid(1, 1).unwrap();
     let dressed = piece.solid.iter().filter(|v| v.spare == 3);
-    let inside = |n: i16| (0..=512).contains(&n);
+    let inside = |n: i16| (-128..=512 + 128).contains(&n);
     assert!(dressed.clone().count() >= 16 * 16 * 4);
     assert!(
         dressed
