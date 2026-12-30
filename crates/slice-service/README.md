@@ -216,6 +216,16 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 - `Ask::Map` gelince ve harita tazelenirken jar'ların zamanına ve boyutuna bakılır; değiştiyse karolar ve `Textures::Ready` yeniden duyurulur.
 - Jar içindeki jar'lara bakılmaz. Silinen modların klasörü kendiliğinden temizlenmez.
 
+## Rust sunucusu
+
+Dosyalar: `steam.rs` (SteamCMD), `facepunch.rs` (kurulum, istekler), `rustrun.rs` (açma, kapama, konsol), `rcon.rs`, `rusttrack.rs` (düzenli sorular), `rustsave.rs` (yedek, güncelleme), `rustmaps.rs` (harita). Bulgular ve gerekçeler docs/rust.md'de.
+
+Gerçek sunucuyla deneme elle çalıştırılır, 6 GB yer ister:
+
+```bash
+SLICE_RUST_EV=/bos/klasor cargo test -p slice-service --test gercek_rust -- --ignored --nocapture --test-threads 1
+```
+
 ## Testler
 
 ```bash

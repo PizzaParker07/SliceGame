@@ -22,6 +22,7 @@ use crate::{
     flood::Skipped,
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
+    rustmaps::data_folder,
     rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
     steam,
@@ -248,6 +249,8 @@ struct Watch<'a> {
     typed: HashMap<i64, Typed>,
     /// Servisin yanıtını beklediği komutlar.
     asks: HashMap<i64, (Instant, oneshot::Sender<String>)>,
+    /// Dünyanın yazılmasını bekleyenler.
+    saves: Vec<oneshot::Sender<()>>,
     tracker: Tracker,
     closing: Option<Closing>,
     /// Sunucunun kendi söylediği, kendiliğinden kapanmadığı ölümcül hata.
@@ -315,6 +318,7 @@ async fn supervise(
         next: FIRST,
         typed: HashMap::new(),
         asks: HashMap::new(),
+        saves: Vec::new(),
         tracker: Tracker::default(),
         closing: None,
         fatal: None,
@@ -345,6 +349,7 @@ async fn supervise(
             Some(message) = input.recv() => match message {
                 Input::Console(line) => watch.typed(line),
                 Input::Ask { command, reply } => watch.pass(&command, reply),
+                Input::Save { reply, .. } => watch.save(reply),
                 Input::Stop if deadline.is_none() => {
                     deadline = Some(Instant::now() + stop_after);
                     if watch.ready {
@@ -477,6 +482,9 @@ impl Watch<'_> {
             self.fatal = Some(reason);
             self.spoiled = spoiled;
         }
+        if line.starts_with("Couldn't load ") && line.ends_with("file doesn't exist") {
+            self.started_over();
+        }
         let failed = line.contains("Exception") && !line.starts_with(' ');
         if failed {
             self.note(&line);
@@ -513,6 +521,19 @@ impl Watch<'_> {
         }
     }
 
+    /// Kayıt yok, dünya baştan kuruluyor. Eskisi duruyorsa nedeni güncellemedir: kayıt biçiminin
+    /// numarası değişince oyun öncekini açmıyor (2636'dan 2638'e geçerken görüldü).
+    fn started_over(&self) {
+        let folder = data_folder(self.instance.folder());
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let old = entries.filter(|e| e.path().extension().is_some_and(|end| end == "sav"));
+        if old.count() > 0 {
+            let text = "Bu dünyanın kaydı oyunun şimdiki sürümüyle açılamıyor, sunucu yeni bir \
+                        dünya kuruyor. Eski dünya güncellemeden önceki yedekte duruyor.";
+            self.instance.say(LineKind::Warn, text.into());
+        }
+    }
+
     fn note(&mut self, line: &str) {
         self.errors.push_back(line.to_owned());
         if self.errors.len() > 20 {
@@ -530,6 +551,7 @@ impl Watch<'_> {
                 self.linked = false;
                 self.tracker.cut();
                 self.asks.clear();
+                self.saves.clear();
                 if let Some(Closing::Saving { asked }) = &mut self.closing {
                     *asked = false;
                 }
@@ -551,10 +573,13 @@ impl Watch<'_> {
                 }
             }
             SAVE_ID => {
-                if message.text.starts_with("Saving complete")
-                    && matches!(self.closing, Some(Closing::Saving { .. }))
-                {
-                    self.quit();
+                if message.text.starts_with("Saving complete") {
+                    for save in self.saves.drain(..) {
+                        let _ = save.send(());
+                    }
+                    if matches!(self.closing, Some(Closing::Saving { .. })) {
+                        self.quit();
+                    }
                 }
             }
             CHAT_ID if message.kind == "Chat" => {
@@ -601,6 +626,14 @@ impl Watch<'_> {
             if let Some((id, _)) = ROUTINE.iter().find(|(_, own)| *own == what) {
                 link.ask(*id, what.command());
             }
+        }
+    }
+
+    /// Dünyayı yazdırır. İletilemezse `reply` düşer.
+    fn save(&mut self, reply: oneshot::Sender<()>) {
+        let open = self.ready && self.linked && self.closing.is_none();
+        if open && (self.link.as_ref()).is_some_and(|link| link.ask(SAVE_ID, "server.save")) {
+            self.saves.push(reply);
         }
     }
 

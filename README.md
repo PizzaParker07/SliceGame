@@ -2,7 +2,7 @@
 
 Birden fazla oyunu destekleyen oyun sunucusu yöneticisi. Minecraft ve Rust. Arayüz native Rust ile, [GPUI](https://gpui.rs) üzerinde.
 
-> **Durum:** Geliştiriliyor. Minecraft sunucusu kurar, yönetir ve haritasını gösterir. Rust sunucusu kurar, açar, haritasını 2B ve 3B gösterir; yedek ve güncelleme henüz yok.
+> **Durum:** Geliştiriliyor. Minecraft sunucusu kurar, yönetir ve haritasını gösterir. Rust sunucusu kurar, açar, haritasını 2B ve 3B gösterir, yedekler ve günceller.
 
 ![Harita](docs/gorseller/harita.png)
 

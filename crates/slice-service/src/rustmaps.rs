@@ -177,6 +177,15 @@ impl Islands {
         }
     }
 
+    /// Klasör değişecek (geri dönüş): açık harita bırakılır, yenisi açılınca haber verilir.
+    pub fn put_away(&self, server: &ServerId) {
+        if let Some(island) = lock(&self.open).get(server) {
+            let mut island = lock(island);
+            (island.stamp, island.now) = (None, Now::Missing);
+            island.missed |= !island.shown.is_empty();
+        }
+    }
+
     pub fn forget(&self, server: &ServerId) {
         lock(&self.open).remove(server);
     }

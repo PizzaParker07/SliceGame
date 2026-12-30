@@ -137,7 +137,8 @@ impl Service {
                 self.0.steam.lock().await
             }
         };
-        let build = match steam::installed(self.home()) {
+        let refresh = std::mem::take(&mut instance.lock().refresh);
+        let build = match steam::installed(self.home()).filter(|_| !refresh) {
             Some(build) => build,
             None => {
                 self.shared_files_free()?;
@@ -161,7 +162,41 @@ impl Service {
             java: 0,
             loader: None,
         }));
-        instance.save(&data.record)
+        instance.save(&data.record)?;
+        drop(data);
+        if refresh {
+            self.forget_versions(build);
+        }
+        Ok(())
+    }
+
+    /// Ortak dosyalar yenilendi: öteki sunucuların bildiği sürüm eskidi, açılınca öğrenirler.
+    fn forget_versions(&self, build: u32) {
+        for other in self.all() {
+            let mut data = other.lock();
+            let Some(installed) = &mut data.record.installed else {
+                continue;
+            };
+            if other.game != Game::Rust || installed.build == build {
+                continue;
+            }
+            (installed.build, installed.version) = (build, String::new());
+            if let Err(e) = other.save(&data.record) {
+                eprintln!("{e}");
+            }
+            let state = data.state.clone();
+            other.set(&mut data, state);
+        }
+    }
+
+    /// Başka bir Rust sunucusu ortak dosyaları kuruyor mu?
+    pub(crate) fn game_files_busy(&self, own: &ServerId) -> bool {
+        let installing = |other: &Arc<Instance>| {
+            other.game == Game::Rust
+                && other.id != *own
+                && matches!(other.lock().state, State::Installing { .. })
+        };
+        self.all().iter().any(installing)
     }
 
     /// Ortak dosyalar değişirken hiçbir Rust sunucusu onları kullanıyor olmasın.
@@ -295,17 +330,6 @@ impl Service {
             })),
             Ask::SetGame { server, .. } if rust(server) => {
                 no("Rust sunucusunun oyun ayarları henüz değiştirilemiyor.")
-            }
-            Ask::BackUp { server }
-            | Ask::Restore { server, .. }
-            | Ask::PlanBackups { server, .. }
-                if rust(server) =>
-            {
-                no("Rust sunucularında yedek henüz yok.")
-            }
-            // Sözleşme güncellemeden önce yedek istiyor.
-            Ask::Update { server, .. } if rust(server) => {
-                no("Rust sunucuları henüz güncellenemiyor.")
             }
             Ask::Allowed { server } if rust(server) => {
                 Some(Ok(Reply::Allowed { names: Vec::new() }))

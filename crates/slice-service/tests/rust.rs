@@ -406,7 +406,6 @@ async fn wrong_requests_are_refused() {
 
     let id = b.create(new_server("Köy")).await.unwrap();
     for ask in [
-        Ask::BackUp { server: id.clone() },
         Ask::Plugins { server: id.clone() },
         Ask::AcceptEula { server: id.clone() },
     ] {
@@ -907,5 +906,198 @@ async fn players_are_followed_and_can_be_thrown_out() {
     b.service.answer(unban.clone()).await.unwrap();
     assert!(b.bans(&id).await.is_empty());
     assert!(b.service.answer(unban).await.is_err());
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+impl Bench {
+    async fn backups(&self, id: &ServerId) -> Vec<Backup> {
+        let ask = Ask::Backups { server: id.clone() };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::Backups { backups, .. } => backups,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Yedekleme işi bitene kadar bekler; hatasını verir.
+    async fn work_done(&mut self, id: &ServerId) -> Option<String> {
+        let wait = async {
+            loop {
+                match self.events.recv().await {
+                    Ok(Event::BackupWork {
+                        server,
+                        work: None,
+                        error,
+                    }) if server == *id => return error,
+                    _ => {}
+                }
+            }
+        };
+        timeout(Duration::from_secs(30), wait)
+            .await
+            .expect("iş bitmedi")
+    }
+}
+
+#[tokio::test]
+async fn an_open_server_is_backed_up_and_restored() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let data = b.folder(&id).join("server/dunya");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("proceduralmap.1024.1.291.map"),
+        synth::Synth::default().file(),
+    )
+    .unwrap();
+    // Oyunun yaptığı gibi: özel kilitli, son yazılanlar yalnız günlükte.
+    let game = rusqlite::Connection::open(data.join("player.db")).unwrap();
+    game.pragma_update(None, "locking_mode", "EXCLUSIVE")
+        .unwrap();
+    game.pragma_update(None, "journal_mode", "WAL").unwrap();
+    game.execute_batch("CREATE TABLE a (b); INSERT INTO a VALUES (7);")
+        .unwrap();
+
+    b.service
+        .answer(Ask::BackUp { server: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(
+        b.read(&id, "kayit.txt"),
+        "server.save\n",
+        "önce kaydedilmeli"
+    );
+    let backups = b.backups(&id).await;
+    assert_eq!(backups.len(), 1);
+    let shelf = b.home.0.join("backups").join(&id.0);
+    let left: Vec<_> = fs::read_dir(&shelf)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(
+        left.len(),
+        3,
+        "zip, bilgi ve resim dışında artık kaldı: {left:?}"
+    );
+    let zip = fs::File::open(shelf.join(format!("{}.zip", backups[0].id))).unwrap();
+    let zip = zip::ZipArchive::new(zip).unwrap();
+    let names: Vec<_> = zip.file_names().collect();
+    assert!(names.contains(&"server/dunya/x.sav"), "{names:?}");
+    for unwanted in ["Bundles", "slice-rcon", "-wal", "slice-harita"] {
+        assert!(
+            !names.iter().any(|name| name.contains(unwanted)),
+            "{unwanted}"
+        );
+    }
+
+    game.execute_batch("UPDATE a SET b = 8").unwrap();
+    drop(game);
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    fs::write(data.join("x.sav"), "bozuldu").unwrap();
+    let restore = Ask::Restore {
+        server: id.clone(),
+        backup: backups[0].id.clone(),
+    };
+    b.service.answer(restore).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(fs::read_to_string(data.join("x.sav")).unwrap(), "dünya");
+    let game = rusqlite::Connection::open(data.join("player.db")).unwrap();
+    let value: i64 = game
+        .query_row("SELECT b FROM a", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(value, 7);
+    drop(game);
+    assert!(bundles(&b.home.0, &id).join("Bundles").is_file());
+    assert_eq!(b.view(&id).state, State::Stopped);
+    // Öncekinin yedeği de alındı.
+    assert_eq!(b.backups(&id).await.len(), 2);
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+#[tokio::test]
+async fn updating_needs_every_server_closed_and_backed_up() {
+    let mut b = bench(|_| {}).await;
+    let first = b.installed("Bir", "").await;
+    let second = b.installed("İki", "").await;
+    for id in [&first, &second] {
+        assert!(matches!(b.start(id).await, State::Running { .. }));
+    }
+    assert_eq!(b.stop(&first).await, State::Stopped);
+    let update = Ask::Update {
+        server: first.clone(),
+        version: None,
+    };
+    let refused = b.service.answer(update.clone()).await.unwrap_err();
+    assert!(refused.contains("\"İki\""), "{refused}");
+    assert_eq!(b.stop(&second).await, State::Stopped);
+    let chosen = Ask::Update {
+        server: first.clone(),
+        version: Some("2600".into()),
+    };
+    assert!(b.service.answer(chosen).await.is_err());
+
+    // Zaten güncel: ne yedek ne indirme.
+    b.service.answer(update.clone()).await.unwrap();
+    assert_eq!(b.work_done(&first).await, None);
+    b.line(&first, "zaten güncel").await;
+    assert_eq!(b.installs(), 1);
+    assert!(b.backups(&first).await.is_empty());
+
+    fs::write(b.home.0.join("guncel.txt"), "27600000").unwrap();
+    b.service.answer(update.clone()).await.unwrap();
+    let start = Ask::Start {
+        server: second.clone(),
+    };
+    assert!(
+        b.service.answer(start).await.is_err(),
+        "güncellenirken açıldı"
+    );
+    assert_eq!(b.work_done(&first).await, None);
+    let states = b.until(&first, settled).await;
+    assert_eq!(states.last(), Some(&State::Stopped), "{states:?}");
+    assert_eq!(b.installs(), 2);
+    for id in [&first, &second] {
+        let backups = b.backups(id).await;
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].reason, BackupReason::BeforeUpdate);
+        assert_eq!(b.view(id).version, "Rust", "eski sürüm yazıyor");
+        // Güncelleme kaydı geçersiz kıldıysa söylenir.
+        fs::write(b.folder(id).join("sahte.txt"), "eski-kayit").unwrap();
+        assert!(matches!(b.start(id).await, State::Running { .. }));
+        b.line(id, "yeni bir dünya kuruyor").await;
+        assert_eq!(b.stop(id).await, State::Stopped);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_backup_stops_the_update() {
+    static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let free = |_: &Path| {
+        (!FULL.load(Ordering::SeqCst))
+            .then_some(100 << 30)
+            .or(Some(1))
+    };
+    let mut b = bench(|config| config.free_space = free).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    fs::write(b.home.0.join("guncel.txt"), "27600000").unwrap();
+    FULL.store(true, Ordering::SeqCst);
+    let update = Ask::Update {
+        server: id.clone(),
+        version: None,
+    };
+    b.service.answer(update).await.unwrap();
+    let error = b.work_done(&id).await.unwrap();
+    assert!(
+        error.contains("Güncellenmedi") && error.contains("Köy"),
+        "{error}"
+    );
+    assert_eq!(b.installs(), 1);
+    // Eski sürüm çalışmayı sürdürür.
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
     assert_eq!(b.stop(&id).await, State::Stopped);
 }
