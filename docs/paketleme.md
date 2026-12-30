@@ -38,6 +38,8 @@ xattr -dr com.apple.quarantine /Applications/SliceGame.app
 
 Sunucular ve yedekler `~/Library/Application Support/SliceGame` içindedir; uygulamayı silmek onları silmez.
 
+Rust oyununun sunucusu Mac'te çalışmaz: Steam'de Mac sürümü yoktur, uygulama kuruluma başlamadan bunu söyler. Minecraft sunucuları çalışır.
+
 Apple Silicon'da Minecraft 1.16.5 ve öncesi Java 8, 1.17 ise Java 16 ister. Bunların Apple Silicon sürümü yoktur, Intel sürümü Rosetta ile çalışır: `softwareupdate --install-rosetta`
 
 ## Windows'ta açmak
