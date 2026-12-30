@@ -85,6 +85,8 @@ build() { # crate, program, ek seçenekler
         --config "patch.crates-io.gpui_platform_apple.path='$apple'" "$@")
 }
 flags=(-C linker-flavor=ld64.lld -C link-arg=-platform_version -C link-arg=macos -C link-arg=12.0 -C link-arg=15.5)
+# Apple'ın bağlayıcısı Apple Silicon'da adres tablosunu yeni biçimde yazar; aynısı olsun.
+if [ "$arch" = arm64 ]; then flags+=(-C link-arg=-fixup_chains); fi
 for framework in ColorSync CoreServices; do
     extra+=(-C link-arg=-framework -C "link-arg=$framework")
 done

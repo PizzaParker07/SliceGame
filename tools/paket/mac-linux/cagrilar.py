@@ -121,6 +121,10 @@ def check(app: Path, arch: str) -> None:
         oldest = re.search(r"minos (\S+)", head)
         if not oldest or oldest[1] != OLDEST:
             bad.append(f"{name}: en eski macOS {oldest and oldest[1]}, {OLDEST} olmalı")
+        # Mac'te derlenmiş 0.1.2'deki gibi.
+        table = "LC_DYLD_CHAINED_FIXUPS" if arch == "arm64" else "LC_DYLD_INFO_ONLY"
+        if table not in head:
+            bad.append(f"{name}: adres tablosu {table} değil")
         if "LC_CODE_SIGNATURE" not in head:
             bad.append(f"{name}: imzasız")
         print(f"{name}: {len(wanted)} çağrı, {len(used)} kütüphane")
