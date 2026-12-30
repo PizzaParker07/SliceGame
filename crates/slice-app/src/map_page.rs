@@ -252,6 +252,7 @@ impl Shell {
 
     fn dims(&self, cx: &mut Context<Self>) -> impl IntoElement {
         const MIDDLE: [(f32, f32); 3] = [(0.43, 0.49), (0.42, 0.45), (0.43, 0.42)];
+        let short = self.area.1 < 780.;
         let accent = self.accent();
         let items = (0..3).map(|i| {
             let on = i == self.dim;
@@ -292,8 +293,9 @@ impl Shell {
         div()
             .absolute()
             .left(px(28.))
-            .top_0()
-            .bottom_0()
+            // Kısa pencerede başlıkla alttaki TPS kartının arasında kalır.
+            .top(px(if short { 88. } else { 0. }))
+            .bottom(px(if short { self.low() + 92. } else { 0. }))
             .flex()
             .items_center()
             .child(
