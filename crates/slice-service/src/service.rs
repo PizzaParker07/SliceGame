@@ -31,7 +31,7 @@ use crate::{
     java, leftover, level,
     map::{self, Maps},
     modrinth::{self, Modrinth},
-    oldest,
+    oldest::{self, LogConfig},
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
@@ -1146,6 +1146,7 @@ impl Service {
             data.loaded = None;
             data.tps = None;
             instance.read_invite_only(&mut data);
+            instance.read_seed(&mut data);
             instance.set(&mut data, state);
             std::mem::take(&mut data.restart)
         };
@@ -1214,19 +1215,26 @@ impl Service {
         if oldest::needs_log_flag(version) {
             args.push("-Dlog4j2.formatMsgNoLookups=true".to_owned());
         }
-        let files = &self.web().sources().mojang_files;
-        if let Some(file) = oldest::log_config(software, version, files) {
-            let path = instance.folder.join(&file.name);
-            if !file.is_at(&path) {
-                self.web()
-                    .download(&file, &path, |_| {})
-                    .await
-                    .map_err(|e| {
+        let source = &self.web().sources().mojang_files;
+        let name =
+            match oldest::log_config(software, version, source) {
+                None => return Ok(args),
+                Some(LogConfig::Own(text)) => {
+                    let name = "slice-log4j2.xml".to_owned();
+                    files::write_atomic(&instance.folder.join(&name), text.as_bytes())?;
+                    name
+                }
+                Some(LogConfig::Mojang(file)) => {
+                    let path = instance.folder.join(&file.name);
+                    if !file.is_at(&path) {
+                        self.web().download(&file, &path, |_| {}).await.map_err(|e| {
                         format!("Bu eski sürümün güvenlik ayarı indirilemedi, sunucu açılmadı. {e}")
                     })?;
-            }
-            args.push(format!("-Dlog4j.configurationFile={}", file.name));
-        }
+                    }
+                    file.name
+                }
+            };
+        args.push(format!("-Dlog4j.configurationFile={name}"));
         Ok(args)
     }
 

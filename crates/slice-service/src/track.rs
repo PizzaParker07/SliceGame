@@ -100,8 +100,17 @@ impl Tracker {
                 // 1.20.3'ten beri; eskilerde komut yoktur ve TPS bilinmez.
                 Software::Vanilla | Software::Fabric => Some("tick query"),
             },
+            // Olmayan komutu sorma: "Unknown command" yanıtı başka sorununkiyle karışabilir.
+            has_tps: (old && matches!(software, Software::Vanilla | Software::Fabric))
+                .then_some(false),
             ..Self::default()
         }
+    }
+
+    /// Sırada TPS sorusu varsa yazıldığı an.
+    pub fn tps_asked(&self) -> Option<Instant> {
+        let first = self.pending.front().filter(|p| p.what == What::Tps)?;
+        Some(first.asked)
     }
 
     pub fn uuid(&mut self, name: &str, uuid: &str) {

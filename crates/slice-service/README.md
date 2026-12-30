@@ -117,10 +117,10 @@ Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir disk
 
 `src/oldest.rs`. Metinler sunucu dosyalarının kendisinden okundu.
 
-- **Log4Shell:** 1.7 – 1.18 arası sunucu, Mojang'ın önlemi olmadan açılmaz. 1.7 – 1.16.5 için Mojang'ın log4j ayar dosyası sunucu klasörüne iner (SHA-1'i her açılışta denetlenir), 1.17 – 1.18 için `-Dlog4j2.formatMsgNoLookups=true` verilir. Paper 1.8.8'den beri düzeltilmiş log4j ile geldiği için kendi ayarını kullanır.
+- **Log4Shell:** 1.7 – 1.18 arası sunucu, Mojang'ın önlemi olmadan açılmaz. 1.7 – 1.16.5 için Mojang'ın log4j ayar dosyası sunucu klasörüne iner (SHA-1'i her açılışta denetlenir), 1.17 – 1.18 için `-Dlog4j2.formatMsgNoLookups=true` verilir. Paper 1.8.8'den beri düzeltilmiş log4j ile geldiği için kendi ayarını kullanır. Paper 1.7.10'un sınıfları başka adlarla paketlendiği için Mojang'ın dosyası onu susturur; aynı süzgeç, kendi konsol düzeniyle bizim dosyamızdadır (`src/log4j2_paper_1710.xml`).
 - **EULA:** 1.7.9 ve öncesi ile Paper 1.7.10 kendisi sormaz. Servis yine sorar, onaysız başlatmaz.
 - **Konsol:** 1.6 ve öncesi `2013-07-01 12:00:00 [INFO] ...` biçiminde, hata çıkışına yazar. 1.12 ve öncesinin yanıtları içeride bugünkü biçime çevrilir; kullanıcı satırı özgün hâliyle görür.
-- **Yok:** 1.12 ve öncesinde oyuncunun yeri, canı ve eşyaları sorulamaz (`None`). 1.4.2'den önce gamerule yoktur.
+- **Yok:** 1.12 ve öncesinde oyuncunun yeri, canı ve eşyaları sorulamaz (`None`). 1.4.2'den önce gamerule yoktur. 1.2.5'te zorluk komutu da yoktur, değişiklik sonraki açılışı bekler (`restart`). `tick query` 1.12 ve öncesine hiç sorulmaz.
 - **Dosyalar:** izin listesi 1.7.5'e kadar `white-list.txt`; oyun kipi ve zorluk 1.13'e kadar sayıyla yazılır; tohum 1.15'e kadar `RandomSeed`.
 - **Java:** kaynak söylemiyorsa (1.6) 8.
 

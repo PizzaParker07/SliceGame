@@ -3589,10 +3589,88 @@ async fn very_old_versions_speak_their_own_language() {
         names.any(|n| n.ends_with("r.0.0.mca")),
         "geç yazılan bölge de yedekte"
     );
+    let set = |change| Ask::SetGame {
+        server: id.clone(),
+        change,
+    };
+    c.done(set(GameSettings {
+        keep_inventory: Some(true),
+        difficulty: Some(Difficulty::Hard),
+        ..GameSettings::default()
+    }))
+    .await;
+    let ask = Ask::GameSettings { server: id.clone() };
+    let Ok(Reply::GameSettings { settings, .. }) = c.ask(ask).await else {
+        panic!()
+    };
+    let now = (
+        settings.keep_inventory,
+        settings.difficulty,
+        settings.growth,
+    );
+    assert_eq!(now, (Some(true), Some(Difficulty::Hard), None));
+    let growth = GameSettings {
+        growth: Some(5),
+        ..GameSettings::default()
+    };
+    let error = c.ask(set(growth)).await.unwrap_err();
+    assert!(error.contains("bu ayar yok"), "{error}");
     c.stop(&id).await;
     // Tanınmayan bir komut yazılsaydı sahte sunucu çökerdi.
     let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
-    assert!(log.contains("save-off\nsave-all\nsave-on\n"), "{log}");
+    assert!(log.contains("save-off\nsave-all\n"), "{log}");
+    assert!(!log.contains("tick query"), "olmayan komut sorulmaz");
+
+    // 1.2.5'te zorluk ve tohum komutu da yoktur.
+    fs::write(folder.join("1.2.5.txt"), "").unwrap();
+    let properties = folder.join("server.properties");
+    c.events.clear();
+    start(c, &id).await;
+    let peace = GameSettings {
+        difficulty: Some(Difficulty::Peaceful),
+        ..GameSettings::default()
+    };
+    c.done(set(peace)).await;
+    let ask = Ask::GameSettings { server: id.clone() };
+    let Ok(Reply::GameSettings {
+        settings, restart, ..
+    }) = c.ask(ask).await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (settings.difficulty, restart),
+        (Some(Difficulty::Peaceful), true)
+    );
+    c.stop(&id).await;
+    c.events.clear();
+    start(c, &id).await;
+    let text = fs::read_to_string(&properties).unwrap();
+    assert!(text.contains("difficulty=0"), "{text}");
+}
+
+/// `tick query`'nin "tanımıyorum" yanıtı, ayar sorusunun yanıtı sanılmamalı.
+#[tokio::test]
+async fn an_unknown_command_does_not_shift_the_answers() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let (id, _) = create(c, Software::Vanilla, Some("26.3")).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("tick-yok.txt"), "").unwrap();
+    accept(c, &id).await;
+    start(c, &id).await;
+    // Servis TPS'i açılıştan kısa süre sonra sorar; bu sırada ayarlar okunur.
+    for _ in 0..15 {
+        let ask = Ask::GameSettings { server: id.clone() };
+        let Ok(Reply::GameSettings { settings, .. }) = c.ask(ask).await else {
+            panic!()
+        };
+        assert_eq!(settings.keep_inventory, Some(false));
+        assert!(settings.difficulty.is_some());
+        tokio::time::sleep(Duration::from_millis(70)).await;
+    }
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    assert_eq!(log.matches("tick query").count(), 1, "bir kez sorulur");
 }
 
 /// Log4Shell ayarı inmeden sunucu açılmaz.
