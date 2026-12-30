@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::noise::{Blended, Fixed, Flat, Noise, Octaves, Simplex, lerp};
+use crate::noise::{self, Blended, Fixed, Flat, Noise, Octaves, Simplex, lerp};
 use crate::random::Named;
 use crate::rules::{Error, Result, Rules, full_name};
 
@@ -34,12 +34,14 @@ enum Op {
     /// Yüksekliğe bakmayan gürültü.
     Flat {
         noise: Arc<Flat>,
+        full: Arc<Noise>,
         scale: f64,
         shift: [Option<Id>; 2],
     },
     /// Kaydırma gürültüsü; `swap`, z yönündekidir.
     Shift {
         noise: Arc<Flat>,
+        full: Arc<Noise>,
         swap: bool,
     },
     /// Üç eksende kaydırma gürültüsü.
@@ -113,6 +115,8 @@ enum Map {
     Floor,
     Ceil,
     Round,
+    /// Oyunun bu adımı tek hassasiyetle yaptığını söyler; toplu yolda etkisizdir.
+    Single,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,6 +209,141 @@ impl Points {
     }
 }
 
+/// Tek noktada, oyunun hassasiyetiyle hesap.
+///
+/// Toplu yol tek hassasiyettedir ve son basamakta oyundan ayrılabilir. Bu, biyomu on binlerce
+/// hücrede bir değiştirir. Hücreleri sayarak yer seçen kaleler için o kadarı bile fazladır.
+pub struct Exact<'g> {
+    graph: &'g Graph,
+    single: bool,
+    at: [i32; 3],
+    known: Vec<Option<f64>>,
+}
+
+impl<'g> Exact<'g> {
+    /// `single`: sürüm 26.3 ya da sonrası mı?
+    pub fn new(graph: &'g Graph, single: bool) -> Self {
+        Self {
+            graph,
+            single,
+            at: [0; 3],
+            known: vec![None; graph.nodes.len()],
+        }
+    }
+
+    pub fn move_to(&mut self, at: [i32; 3]) {
+        self.at = at;
+        self.known.fill(None);
+    }
+
+    /// `None`: bu işlevin kesin yolu yok (iklimde kullanılmayanlar).
+    pub fn value(&mut self, id: Id) -> Option<f64> {
+        if let Some(value) = self.known[id] {
+            return Some(value);
+        }
+        let value = noise::round(self.compute(id)?, self.single);
+        self.known[id] = Some(value);
+        Some(value)
+    }
+
+    fn moved(&mut self, shift: Option<Id>) -> Option<f64> {
+        shift.map_or(Some(0.0), |id| self.value(id))
+    }
+
+    fn compute(&mut self, id: Id) -> Option<f64> {
+        let graph = self.graph;
+        let [x, y, z] = self.at.map(f64::from);
+        Some(match &graph.nodes[id].op {
+            Op::Const(value) => f64::from(*value),
+            Op::Gradient {
+                axis,
+                from,
+                low,
+                high,
+                value,
+                slope,
+            } => {
+                let along = self.at[*axis].clamp(*low, *high) - from;
+                f64::from(*value) + f64::from(along) * f64::from(*slope)
+            }
+            Op::Noise {
+                noise,
+                scale: [h, v],
+                shift,
+            } => {
+                let at = [
+                    x * h + self.moved(shift[0])?,
+                    y * v + self.moved(shift[1])?,
+                    z * h + self.moved(shift[2])?,
+                ];
+                noise.exact(at, self.single)
+            }
+            Op::Flat {
+                full, scale, shift, ..
+            } => {
+                let at = [
+                    x * scale + self.moved(shift[0])?,
+                    0.0,
+                    z * scale + self.moved(shift[1])?,
+                ];
+                full.exact(at, self.single)
+            }
+            Op::Shift { full, swap, .. } => {
+                let at = if *swap { [z, x, 0.0] } else { [x, 0.0, z] };
+                full.exact(at.map(|v| v * 0.25), self.single) * 4.0
+            }
+            Op::Shift3(noise) => noise.exact([x, y, z].map(|v| v * 0.25), self.single) * 4.0,
+            Op::Map(map, input) => {
+                let v = self.value(*input)?;
+                match map {
+                    Map::Single => f64::from(v as f32),
+                    Map::Abs => v.abs(),
+                    Map::Square => v * v,
+                    Map::Cube => noise::round(v * v, self.single) * v,
+                    Map::Leaky(factor) if v <= 0.0 => v * f64::from(*factor),
+                    Map::Leaky(_) => v,
+                    _ => return None,
+                }
+            }
+            Op::Clamp(input, low, high) => {
+                let v = self.value(*input)?;
+                v.max(f64::from(*low)).min(f64::from(*high))
+            }
+            Op::Pair(pair, left, right) => {
+                let (a, b) = (self.value(*left)?, self.value(*right)?);
+                match pair {
+                    Pair::Add => a + b,
+                    Pair::Sub => a - b,
+                    Pair::Mul => a * b,
+                    Pair::Min => a.min(b),
+                    Pair::Max => a.max(b),
+                    Pair::Div | Pair::Pow => return None,
+                }
+            }
+            Op::Choice {
+                input,
+                low,
+                high,
+                inside,
+                outside,
+            } => {
+                let v = self.value(*input)?;
+                let is_inside = v >= f64::from(*low) && v < f64::from(*high);
+                self.value(if is_inside { *inside } else { *outside })?
+            }
+            Op::Spline(spline) => {
+                let mut whole = true;
+                spline.inputs(&mut |id| whole &= self.value(id).is_some());
+                if !whole {
+                    return None;
+                }
+                f64::from(spline.get(&|id| self.known[id].map_or(0.0, |v| v as f32)))
+            }
+            _ => return None,
+        })
+    }
+}
+
 impl Graph {
     /// Düğümün bu noktalardaki değerleri.
     pub fn values<'p>(&self, points: &'p mut Points, id: Id) -> &'p [f32] {
@@ -268,6 +407,7 @@ impl Graph {
                 noise,
                 scale,
                 shift,
+                ..
             } => {
                 let mut out = points.fresh();
                 let mut axes = [&mut points.us, &mut points.vs].map(std::mem::take);
@@ -285,7 +425,7 @@ impl Graph {
                 [points.us, points.vs] = axes;
                 out
             }
-            Op::Shift { noise, swap } => {
+            Op::Shift { noise, swap, .. } => {
                 let mut out = points.fresh();
                 let quarter = |from: &[i32], to: &mut Vec<f64>| {
                     to.clear();
@@ -327,9 +467,20 @@ impl Graph {
                 noise.get(at.map(|v| f64::from(v) * 0.25)) * 4.0
             }),
             Op::Blended(noise) => self.each(points, |at| noise.get(at.map(f64::from))),
-            Op::EndIslands { noise, center } => self.each(points, |[x, _, z]| {
-                end_islands(noise, *center, x / 8, z / 8)
-            }),
+            Op::EndIslands { noise, center } => {
+                let mut out = points.fresh();
+                let square = |i: usize| [points.xs[i] / 8, points.zs[i] / 8];
+                noise.islands((0..out.len()).map(square), &mut out);
+                for (i, out) in out.iter_mut().enumerate() {
+                    if *center {
+                        let [x, z] = square(i).map(|v| v as f32);
+                        let main = 100.0 - (x * x + z * z).sqrt() * 8.0;
+                        *out = out.max(main.clamp(-100.0, 80.0));
+                    }
+                    *out = (*out - 8.0) / 128.0;
+                }
+                out
+            }
             Op::DistanceTo(to, metric) => self.each(points, |at| {
                 let [x, y, z] = [0, 1, 2].map(|i| (to[i] - at[i]) as f32);
                 match metric {
@@ -407,7 +558,8 @@ impl Graph {
                 spline.inputs(&mut |id| self.fill(points, id));
                 let mut out = points.fresh();
                 for (i, out) in out.iter_mut().enumerate() {
-                    *out = spline.get(&points.values, i);
+                    let input = |id: Id| points.values[id].as_ref().map_or(0.0, |v| v[i]);
+                    *out = spline.get(&input);
                 }
                 out
             }
@@ -478,33 +630,35 @@ impl Graph {
     }
 
     fn cells(&self, points: &Points, input: Id, size: [i32; 3]) -> Vec<f32> {
-        let count = points.xs.len();
-        let mut out = vec![0.0; count];
-        for corner in 0..8 {
-            let side = [corner & 1, corner >> 1 & 1, corner >> 2];
-            let mut moved = Points::new(Vec::new(), Vec::new(), 0);
-            let mut weights = vec![1.0_f32; count];
-            let axes = [
-                (&points.xs, &mut moved.xs),
-                (&points.ys, &mut moved.ys),
-                (&points.zs, &mut moved.zs),
-            ];
-            for (k, (from, to)) in axes.into_iter().enumerate() {
-                to.extend(
-                    from.iter()
-                        .map(|v| (v.div_euclid(size[k]) + side[k]) * size[k]),
-                );
-                for (weight, v) in weights.iter_mut().zip(from) {
-                    let part = v.rem_euclid(size[k]) as f32 / size[k] as f32;
-                    *weight *= if side[k] == 0 { 1.0 - part } else { part };
+        // Aynı hücredeki noktalar köşeleri paylaşır; her köşe bir kez hesaplanır.
+        let mut known: HashMap<[i32; 3], usize> = HashMap::new();
+        let mut moved = Points::new(Vec::new(), Vec::new(), 0);
+        let mut parts = Vec::with_capacity(points.xs.len() * 8);
+        for i in 0..points.xs.len() {
+            let at = points.at(i);
+            for corner in 0..8 {
+                let mut weight = 1.0;
+                let place = std::array::from_fn(|k| {
+                    let side = corner >> k & 1;
+                    let part = at[k].rem_euclid(size[k]) as f32 / size[k] as f32;
+                    weight *= if side == 0 { 1.0 - part } else { part };
+                    (at[k].div_euclid(size[k]) + side) * size[k]
+                });
+                if weight > 0.0 {
+                    let index = *known.entry(place).or_insert_with(|| {
+                        moved.xs.push(place[0]);
+                        moved.ys.push(place[1]);
+                        moved.zs.push(place[2]);
+                        moved.xs.len() - 1
+                    });
+                    parts.push((i, index, weight));
                 }
             }
-            if weights.iter().any(|w| *w != 0.0) {
-                let values = self.values(&mut moved, input);
-                for ((out, weight), value) in out.iter_mut().zip(&weights).zip(values) {
-                    *out += weight * value;
-                }
-            }
+        }
+        let values = self.values(&mut moved, input);
+        let mut out = vec![0.0; points.xs.len()];
+        for (i, index, weight) in parts {
+            out[i] += weight * values[index];
         }
         out
     }
@@ -523,7 +677,7 @@ impl Graph {
     fn peel(&self, mut id: Id) -> Id {
         loop {
             id = match &self.nodes[id].op {
-                Op::Map(Map::Leaky(_) | Map::Squeeze | Map::Cube, input) => *input,
+                Op::Map(Map::Leaky(_) | Map::Squeeze | Map::Cube | Map::Single, input) => *input,
                 Op::Pair(Pair::Mul, left, right) if self.least(*right) > 0.0 => *left,
                 Op::Pair(Pair::Mul, left, right) if self.least(*left) > 0.0 => *right,
                 _ => return id,
@@ -536,6 +690,7 @@ impl Graph {
         match &self.nodes[id].op {
             Op::Const(value) => *value,
             Op::Spline(spline) => spline.least(),
+            Op::Map(Map::Single, input) => self.least(*input),
             Op::Pair(Pair::Add, left, right) => self.least(*left) + self.least(*right),
             _ => f32::MIN,
         }
@@ -586,6 +741,7 @@ impl Map {
             Self::Floor => each(f32::floor),
             Self::Ceil => each(f32::ceil),
             Self::Round => each(f32::round),
+            Self::Single => {}
         }
     }
 }
@@ -599,28 +755,6 @@ fn rarity(value: f32, flat: bool) -> f64 {
     let last = if flat { 3.0 } else { 2.0 };
     let found = steps.iter().find(|(limit, _)| value < *limit);
     found.map_or(last, |(_, rarity)| *rarity)
-}
-
-/// `x`, `z`: 8 blokluk kareler.
-fn end_islands(noise: &Simplex, center: bool, x: i32, z: i32) -> f32 {
-    let (cx, cz, sx, sz) = (x / 2, z / 2, x % 2, z % 2);
-    let mut best = -100.0_f32;
-    if center {
-        let far = (x as f32 * x as f32 + z as f32 * z as f32).sqrt();
-        best = (100.0 - far * 8.0).clamp(-100.0, 80.0);
-    }
-    for dx in -12..=12 {
-        for dz in -12..=12 {
-            let (px, pz) = (i64::from(cx + dx), i64::from(cz + dz));
-            if px * px + pz * pz > 4096 && noise.get(px as f64, pz as f64) < -0.9 {
-                let size = ((px as f32).abs() * 3439.0 + (pz as f32).abs() * 147.0) % 13.0 + 9.0;
-                let (ox, oz) = ((sx - dx * 2) as f32, (sz - dz * 2) as f32);
-                let height = 100.0 - (ox * ox + oz * oz).sqrt() * size;
-                best = best.max(height.clamp(-100.0, 80.0));
-            }
-        }
-    }
-    (best - 8.0) / 128.0
 }
 
 impl Spline {
@@ -640,7 +774,8 @@ impl Spline {
         }
     }
 
-    fn get(&self, nodes: &[Option<Vec<f32>>], i: usize) -> f32 {
+    /// Oyun, eğriyi her sürümde tek hassasiyetle hesaplar.
+    fn get(&self, input_at: &impl Fn(Id) -> f32) -> f32 {
         let (input, at, slopes, values) = match self {
             Self::Const(value) => return *value,
             Self::Points {
@@ -650,9 +785,9 @@ impl Spline {
                 values,
             } => (input, at, slopes, values),
         };
-        let x = nodes[*input].as_ref().map_or(0.0, |v| v[i]);
+        let x = input_at(*input);
         let next = at.iter().take_while(|at| **at <= x).count();
-        let edge = |k: usize| values[k].get(nodes, i) + slopes[k] * (x - at[k]);
+        let edge = |k: usize| values[k].get(input_at) + slopes[k] * (x - at[k]);
         if next == 0 {
             return edge(0);
         }
@@ -662,7 +797,7 @@ impl Spline {
         let k = next - 1;
         let width = at[next] - at[k];
         let t = (x - at[k]) / width;
-        let (a, b) = (values[k].get(nodes, i), values[next].get(nodes, i));
+        let (a, b) = (values[k].get(input_at), values[next].get(input_at));
         let (p, q) = (slopes[k] * width - (b - a), (b - a) - slopes[next] * width);
         lerp(t, a, b) + t * (1.0 - t) * lerp(t, p, q)
     }
@@ -702,6 +837,11 @@ impl<'r> Builder<'r> {
             noises: HashMap::new(),
             smooth: false,
         }
+    }
+
+    /// End biyomlarının baktığı ada yüksekliği. 1.19'a kadar iklim ayarında yazmaz.
+    pub fn end_islands(&mut self) -> Result<Id> {
+        self.build(&serde_json::json!({ "type": "end_islands" }), 0)
     }
 
     pub fn router(&mut self, name: &str) -> Result<Id> {
@@ -973,10 +1113,12 @@ impl<'r> Builder<'r> {
                 let op = match kind {
                     "shift_a" => Op::Shift {
                         noise: Arc::new(Flat::new(&noise, Fixed::Y)),
+                        full: noise,
                         swap: false,
                     },
                     "shift_b" => Op::Shift {
                         noise: Arc::new(Flat::new(&noise, Fixed::Z)),
+                        full: noise,
                         swap: true,
                     },
                     _ => Op::Shift3(noise),
@@ -1033,7 +1175,8 @@ impl<'r> Builder<'r> {
                 let spline = self.push_spline(spline);
                 // Bu sabit sonraki sürümlerde JSON'a yazıldı.
                 let base = self.number(if which == "offset" { -0.503_75 } else { 0.0 });
-                Ok(self.pair(Pair::Add, spline, base))
+                let sum = self.pair(Pair::Add, spline, base);
+                Ok(self.map(Map::Single, sum))
             }
             "interpolated" => {
                 let input = input(self, ONE)?;
@@ -1127,7 +1270,8 @@ impl<'r> Builder<'r> {
     }
 
     fn cells(&mut self, input: Id, size: [i32; 3]) -> Id {
-        if self.graph.constant(input).is_some() {
+        // Ucuz yüzeyde keskin bir şey kalmaz; ara değerlemenin farkı bir bloğu bulmaz.
+        if self.smooth || self.graph.constant(input).is_some() {
             return input;
         }
         self.push(format!("cells {input} {size:?}"), Op::Cells { input, size })
@@ -1155,6 +1299,7 @@ impl<'r> Builder<'r> {
         let op = if scale[1] == 0.0 && shift[1].is_none() {
             Op::Flat {
                 noise: Arc::new(Flat::new(&noise, Fixed::Y)),
+                full: noise,
                 scale: scale[0],
                 shift: [shift[0], shift[2]],
             }

@@ -6,6 +6,7 @@ mod climate;
 mod graph;
 mod modern;
 mod noise;
+mod places;
 mod random;
 mod rules;
 
@@ -16,6 +17,8 @@ pub use rules::{Error, Result, Rules};
 pub use slice_proto::World as Dimension;
 
 use modern::Modern;
+use places::{Land, Places};
+use slice_proto::Place;
 
 /// Yayın sürümü. `1.21` ile `1.21.0` aynıdır.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,14 +50,22 @@ pub enum Preset {
 pub struct Sample {
     /// [`World::biomes`] içindeki yeri.
     pub biome: u16,
-    /// En üstteki katı bloğun yaklaşık yüksekliği.
+    /// En üstteki katı bloğun yaklaşık yüksekliği. End'in boşluğunda [`Sample::NO_GROUND`],
+    /// Nether'da ise hep lav denizinin yüksekliğidir.
     pub height: i16,
     /// Üstü deniz ya da ırmak suyuyla mı kaplı?
     pub water: bool,
 }
 
+impl Sample {
+    pub const NO_GROUND: i16 = i16::MIN;
+}
+
 /// Tek boyutun hesaplayıcısı. İş parçacıkları aynı anda kullanabilir.
-pub struct World(Modern);
+pub struct World {
+    land: Modern,
+    places: Places,
+}
 
 impl World {
     /// `rules`, 1.18 ve sonrasında gereklidir.
@@ -73,17 +84,19 @@ impl World {
             )));
         }
         let rules = rules.ok_or_else(|| Error::new("kural dosyaları gerekli"))?;
-        Modern::new(parsed, seed, dimension, preset, rules).map(Self)
+        let land = Modern::new(parsed, seed, dimension, preset, rules)?;
+        let places = Places::new(rules, seed, land.biomes(), parsed >= Version(1, 19, 3));
+        Ok(Self { land, places })
     }
 
     /// Bu boyutta çıkabilecek biyomların adları.
     pub fn biomes(&self) -> &[String] {
-        self.0.biomes()
+        self.land.biomes()
     }
 
     /// Bloğun içinde olduğu dört blokluk hücrenin biyomu; dünya dosyasında yazan değerdir.
     pub fn biome(&self, x: i32, y: i32, z: i32) -> &str {
-        &self.0.biomes()[usize::from(self.0.biome(x, y, z))]
+        &self.land.biomes()[usize::from(self.land.biome(x, y, z))]
     }
 
     /// `(x0, z0)`dan başlayan `n`×`n` örnek, `step` blok aralıkla ve satır satır (önce x artar).
@@ -96,7 +109,16 @@ impl World {
         n: usize,
         stop: &AtomicBool,
     ) -> Option<Vec<Sample>> {
-        self.0.surface([x0, z0], step.max(1), n, stop)
+        self.land.surface([x0, z0], step.max(1), n, stop)
+    }
+}
+
+impl World {
+    /// `[x0, z0, x1, z1)` bloklarındaki yapılar. `dense`, maden ocağı ve gömülü hazine gibi çok
+    /// sık çıkanları da ister. `stop` yakılırsa `None` döner. Kalelerin yeri ilk çağrıda bir kez
+    /// hesaplanır.
+    pub fn places(&self, area: [i32; 4], dense: bool, stop: &AtomicBool) -> Option<Vec<Place>> {
+        self.places.find(&self.land, area, dense, stop)
     }
 }
 
