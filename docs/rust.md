@@ -44,6 +44,16 @@ Denenen yollar:
 - `-logfile -` ile satırlar Linux'ta da Windows'ta da (Wine) boruya gelir. RCON'a da aynı satırlar düzeyiyle (`Generic`, `Warning`, `Error`) gelir; bağlantı varken konsol oradan beslenir. RCON, dünya kurulmaya başlamadan (~11. saniye) bağlanır.
 - `[2.5s] Terrain Erosion` satırı **biten** aşamayı ve süresini söyler.
 
+- Aşamalar `State::Starting { step }` ile Türkçe ve yüzdesiz gider (`rustrun.rs`, `step_after`).
+
+## Harita dosyası ve servis
+
+`src/rustmaps.rs`. `servers/<id>/server/dunya/` altında en son yazılan `proceduralmap.*.map` açılır, karolar `servers/<id>/slice-harita/` altında saklanır.
+
+- Karo ve uzak 3B parça adresleri Minecraft'ınkiyle aynıdır, dünya hep `overworld`. `nether` ve `end` boştur.
+- Dosya yokken `Map` boş alan döner; dosya oluşunca ya da değişince (temizlik) bütün karolar `Event::Tiles` ile duyurulur, arayüz `Map`'i yeniden sormalıdır. Yarım yazılmış dosya beklenir.
+- Beş dakika bakılmayan harita bellekten çıkar, istenince yeniden açılır.
+
 Portlar:
 
 | Port | Açık olduğu yer | Not |

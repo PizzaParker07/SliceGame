@@ -27,6 +27,7 @@ mod process;
 mod rcon;
 pub mod replace;
 pub mod rules;
+mod rustmaps;
 mod rustrun;
 mod seedmap;
 mod service;

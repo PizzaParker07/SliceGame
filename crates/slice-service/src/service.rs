@@ -35,6 +35,7 @@ use crate::{
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
+    rustmaps,
     seedmap::SeedMaps,
     software::{self, Release},
     steam, textures,
@@ -384,6 +385,17 @@ impl Instance {
         }
     }
 
+    /// Açılışın aşaması.
+    pub fn show_step(&self, step: &str) {
+        let mut data = self.lock();
+        if let State::Starting { step: old } = &data.state
+            && old.as_deref() != Some(step)
+        {
+            let step = Some(step.to_owned());
+            self.set(&mut data, State::Starting { step });
+        }
+    }
+
     fn eula_accepted(&self) -> bool {
         fs::read_to_string(self.folder.join("eula.txt")).is_ok_and(|text| {
             text.lines()
@@ -613,6 +625,13 @@ impl Service {
     async fn map(&self, id: ServerId, world: World) -> Result<MapInfo> {
         let folder = self.map_folder(&id).ok_or("Böyle bir sunucu yok.")?;
         let maps = self.maps();
+        if self.instance(&id)?.game == Game::Rust {
+            if world != World::Overworld {
+                return Ok(rustmaps::nothing());
+            }
+            let info = tokio::task::spawn_blocking(move || maps.island_info(&id, &folder));
+            return info.await.map_err(|_| "Harita okunamadı.".into());
+        }
         let (drawer, server, place) = (maps.clone(), id.clone(), folder.clone());
         let seeded = self.seeded(&self.instance(&id)?, world);
         let info = tokio::task::spawn_blocking(move || maps.info(&id, &folder, world))
@@ -643,6 +662,12 @@ impl Service {
             }
             for instance in self.all() {
                 if instance.game == Game::Rust {
+                    let maps = self.maps();
+                    let look = move || {
+                        let watched = instance.map_watched();
+                        maps.refresh_island(&instance.id, &instance.folder, watched);
+                    };
+                    let _ = tokio::task::spawn_blocking(look).await;
                     continue;
                 }
                 let open = matches!(
@@ -821,7 +846,9 @@ impl Service {
         if seed.is_some_and(|s| s.chars().count() > 100 || s.chars().any(char::is_control)) {
             return Err("Tohum en çok 100 karakterlik tek satır olabilir.".into());
         }
-        check_limits(new.port, new.slots, new.memory_mb)?;
+        // Rust sunucusuna bellek sınırı verilemiyor.
+        let memory = land.is_none().then_some(new.memory_mb);
+        check_limits(new.port, new.slots, memory)?;
         let mut servers = self
             .0
             .servers
@@ -906,7 +933,8 @@ impl Service {
         record.port = change.port.unwrap_or(record.port);
         record.slots = change.slots.unwrap_or(record.slots);
         record.memory_mb = change.memory_mb.unwrap_or(record.memory_mb);
-        check_limits(record.port, record.slots, record.memory_mb)?;
+        let memory = (instance.game == Game::Minecraft).then_some(record.memory_mb);
+        check_limits(record.port, record.slots, memory)?;
         check_port(&servers, id, record.port)?;
         let mut data = instance.lock();
         not_restoring(&data)?;
@@ -1623,13 +1651,16 @@ fn checked_name(name: &str) -> Result<String> {
     Ok(name.into())
 }
 
-fn check_limits(port: u16, slots: u32, memory_mb: u32) -> Result<()> {
+fn check_limits(port: u16, slots: u32, memory_mb: Option<u32>) -> Result<()> {
     if port < 1024 {
         return Err("Port 1024 ile 65535 arasında olmalı.".into());
     }
     if !(1..=10_000).contains(&slots) {
         return Err("Oyuncu sayısı 1 ile 10000 arasında olmalı.".into());
     }
+    let Some(memory_mb) = memory_mb else {
+        return Ok(());
+    };
     if memory_mb < 512 {
         return Err("Bellek en az 512 MB olmalı.".into());
     }

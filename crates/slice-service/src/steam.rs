@@ -380,9 +380,11 @@ async fn run(
     #[cfg(unix)]
     command.process_group(0);
     report("SteamCMD hazırlanıyor", 0.02);
-    let mut child = command
-        .spawn()
-        .map_err(|e| Trouble::last(format!("SteamCMD başlatılamadı: {e}")))?;
+    let mut child = command.spawn().map_err(|e| Trouble {
+        // Az önce yazdığımız dosyayı, o anda açılan başka bir süreç kısa süre elinde tutabilir.
+        again: e.kind() == std::io::ErrorKind::ExecutableFileBusy,
+        text: format!("SteamCMD başlatılamadı: {e}"),
+    })?;
     let tree = Tree {
         pid: child.id(),
         marker: marker.to_owned(),

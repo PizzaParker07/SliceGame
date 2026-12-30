@@ -7,7 +7,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use slice_proto::*;
-use slice_service::{Config, Service};
+use slice_service::{Config, Service, TileRequest, TileSource};
 use tokio::{sync::broadcast::Receiver, time::timeout};
 
 async fn until(
@@ -96,7 +96,7 @@ async fn installed(service: &Service, events: &mut Receiver<Event>) -> ServerId 
 async fn start(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
     let start = Ask::Start { server: id.clone() };
     service.answer(start).await.unwrap();
-    let state = until(events, id, |s| !matches!(s, State::Starting)).await;
+    let state = until(events, id, |s| !matches!(s, State::Starting { .. })).await;
     assert!(matches!(state, State::Running { .. }), "{state:?}");
 }
 
@@ -131,6 +131,24 @@ fn the_real_server_installs_opens_and_survives_a_crash_of_the_service() {
         start(&service, &mut events, &id).await;
         stop(&service, &mut events, &id).await;
         assert!(saved(&id).is_some(), "dünya kaydedilmedi");
+        // Oyunun yazdığı gerçek harita çizilir.
+        let ask = Ask::Map {
+            server: id.clone(),
+            world: World::Overworld,
+        };
+        let Ok(Reply::Map { map }) = service.answer(ask).await else {
+            panic!("harita yok");
+        };
+        println!("{map:?}");
+        let png = service.maps().tile(&TileRequest {
+            server: id.clone(),
+            folder: home().join("servers").join(&id.0),
+            world: World::Overworld,
+            zoom: map.max_zoom,
+            x: 0,
+            z: 0,
+        });
+        std::fs::write(home().join("karo.png"), png.expect("karo çizilmedi")).unwrap();
         start(&service, &mut events, &id).await;
         id
     });

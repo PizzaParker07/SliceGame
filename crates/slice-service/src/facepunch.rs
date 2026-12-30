@@ -6,7 +6,7 @@
 
 use std::{fs, path::Path, sync::Arc};
 
-use slice_proto::{Ask, Game, GameSettings, MapInfo, Reply, ServerId, State, Textures};
+use slice_proto::{Ask, Game, GameSettings, Reply, ServerId, State, Textures};
 
 use crate::{
     Result,
@@ -189,15 +189,6 @@ impl Service {
             Ask::GetTextures { server } if rust(server) => {
                 no("Özgün dokular yalnızca Minecraft içindir.")
             }
-            // Rust haritası ayrı yazılıyor.
-            Ask::Map { server, .. } if rust(server) => Some(Ok(Reply::Map {
-                map: MapInfo {
-                    max_zoom: 0,
-                    area: None,
-                    spawn: None,
-                    seeded: false,
-                },
-            })),
             Ask::Places { server, .. } if rust(server) => {
                 Some(Ok(Reply::Places { places: Vec::new() }))
             }
