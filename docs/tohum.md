@@ -41,3 +41,9 @@ Kaynaklarda gerçekten olanlar (30 Aralık 2026): Vanilla sunucusu 1.2.5'ten ba�
 sunucu dosyası vermiyor), Paper 1.7.10 ve 1.8.8'den, Forge 1.1'den (kurucusu çalışanlar), Fabric 1.14'ten,
 NeoForge 1.20.1'den. Liste kaynaktan gelir; açılamayacağı bilinen sürüm gösterilmez.
 1.12.2 ve öncesi chunk'lar sayısal blok kimliği kullanır (`Blocks`, `Data`, `Add`).
+
+## Doğruluk verisi
+
+`crates/slice-seed/tests/veri/<sürüm>.csv`: gerçek sunucuların ürettiği dünyalardan örneklenmiş
+hücreler (4 blokluk x, y, z ve biyom adı; 1.16.5'te sayısal kimlik). İlk satırda tohum. 1.21.1 NeoForge,
+1.20.1 Paper, 26.3 Paper, 26.4.1 ve 26.1.2 Vanilla, 1.16.5 Forge dünyasıdır.
