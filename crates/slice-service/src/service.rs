@@ -35,7 +35,7 @@ use crate::{
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
-    rustmaps, rustreport,
+    rustdeath, rustmaps, rustreport,
     seedmap::SeedMaps,
     software::{self, Release},
     steam, textures, wipe,
@@ -871,6 +871,9 @@ impl Service {
                 self.set_staff(&server, &player, name.as_deref(), role)
                     .await
             }
+            Ask::Deaths { server } => Ok(Reply::Deaths {
+                deaths: rustdeath::list(self.rust_only(&server)?.folder()),
+            }),
             Ask::Reports { server } => Ok(Reply::Reports {
                 reports: rustreport::list(self.rust_only(&server)?.folder()),
             }),

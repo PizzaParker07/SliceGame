@@ -98,7 +98,7 @@ Portlar:
 | Dosya (`server/dunya/`) | Ne tutar | Sıfırlamada |
 |---|---|---|
 | `proceduralmap.*`, `*.sav*` | harita, yapılar, eşyalar, takımlar | silinir |
-| `player.states`, `player.deaths`, `relationship`, `sv.files` | oyuncu durumu, ölümler, takım sayacı, tabela resimleri | silinir |
+| `player.states`, `player.deaths`, `relationship`, `sv.files` | oyuncu durumu, ölümler (bizim ölüm listemiz de), takım sayacı, tabela resimleri | silinir |
 | `player.blueprints` | öğrenilen planlar | yalnızca istenirse |
 | `clans`, `player.identities`, `player.tokens`, `sv.ugc_moderation`, `cfg/` | klanlar, adlar, Rust+ eşleşmeleri, yasaklar | durur |
 
@@ -155,18 +155,20 @@ Portlar:
 - **Biçim gerçek ihbarla doğrulanmadı.** [Belge](https://wiki.facepunch.com/rust/receiving-reports) yalnızca `server.printreportstoconsole` açıkken konsola özet yazıldığını söylüyor. İki yol da dinlenir: içinde `reported` ve SteamID geçen satır, RCON'un `Type: "Report"` iletisi. İkisi birden gelirse birleştirilir, okunamayan alan boş kalır, satırın aslı saklanır.
 - Belgeye göre oyuncu ihbarları konsola, hata ve öneri bildirimleri `server.reportsserverendpoint` adresine gidiyor. İkincisi dinlenmiyor.
 
-## Ölümler (araştırma)
+## Ölümler
 
-Konsola kendiliğinden düşüyor, ayar gerekmiyor. Oyuncu varlığı öldürülerek görülenler:
+`src/rustdeath.rs`, `Event::Death`, `Ask::Deaths`. Sunucu ölümleri konsola kendiliğinden yazar, ayar gerekmez. Son 500 ölüm `slice-olumler.json` dosyasındadır; yerler eski haritaya ait olacağı için sıfırlamada silinir. Kurbanın numarası SteamID64 değilse (bot, NPC) alınmaz.
 
-```
-65[65] was killed by Scientist[64] at (42.00, 40.00, 40.00)
-61[61] was killed by Suicide at (5.00, 60.00, -9.00)
-```
+| Satır | Neden | Görüldü mü |
+|---|---|---|
+| `65[65] was killed by Scientist[64] at (42.00, 40.00, 40.00)` | `Npc` | **evet**, konsoldan üretilen oyuncu varlığıyla |
+| `61[61] was killed by Suicide at (5.00, 60.00, -9.00)` | `Suicide` | **evet**, `killplayer` komutuyla |
+| `Ali[7656...] was killed by Can[7656...] at (...)` | `Player` | hayır; `ad[SteamID] was killed by ad[SteamID]` yayımlanmış örneklerde var |
+| `... was killed by fall at (...)` | `Fall` | hayır; parça oyunun içinde var |
+| `... died (Hunger)` | `Other` | hayır; yalnız ` died (` parçası var |
 
-- Köşeli ayraçta gerçek oyuncuda SteamID64 beklenir (yayımlanmış örnekler öyle), burada botun numarası var. Oyunun içinde ` was killed by fall at ` ve ` died (` parçaları da var; bu biçimler görülmedi.
-- Satırda silah ve uzaklık yok.
-- `player.deaths` veritabanı her ölümün ayrıntısını tutuyor (`born`, `died`, protobuf), ama sunucu açıkken kilitli ve biçimi belgesiz.
+- Gerçek oyuncunun ölümü hiç görülmedi. Tanınmayan neden `Other` olur, satırın aslı `raw` alanındadır.
+- Silah ve uzaklık yazmaz. `player.deaths` veritabanı ayrıntı tutuyor ama açıkken kilitli ve biçimi belgesiz.
 
 ## Steam adı ve yüzü: yapılmadı
 

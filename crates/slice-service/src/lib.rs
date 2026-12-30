@@ -28,6 +28,7 @@ mod process;
 mod rcon;
 pub mod replace;
 pub mod rules;
+mod rustdeath;
 mod rustmaps;
 mod rustreport;
 mod rustrun;

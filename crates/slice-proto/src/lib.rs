@@ -618,6 +618,34 @@ pub struct Report {
     pub raw: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeathCause {
+    Player,
+    /// Bilim insanı, hayvan, taret gibi oyunun kendi varlığı.
+    Npc,
+    Suicide,
+    Fall,
+    Other,
+}
+
+/// Rust: bir oyuncunun ölümü. Kurbanı bot olanlar yoktur.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Death {
+    pub at_ms: u64,
+    /// SteamID64
+    pub victim: String,
+    pub victim_name: Option<String>,
+    /// Öldüren oyuncu, SteamID64.
+    pub by: Option<String>,
+    /// Öldürenin adı; `Other`'da oyunun söylediği neden, örneğin "Hunger".
+    pub by_name: Option<String>,
+    pub cause: DeathCause,
+    pub position: Option<Position>,
+    /// Sunucunun yazdığı satır.
+    pub raw: String,
+}
+
 /// Rust haritasında yeri değişebilen ya da oyuncunun kurduğu şey: araç, helikopter, dolap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Thing {
@@ -778,6 +806,10 @@ pub enum Ask {
         #[serde(default)]
         name: Option<String>,
         role: Option<Role>,
+    },
+    /// Rust: son 500 oyuncu ölümü, eskiden yeniye. Sıfırlamada silinir.
+    Deaths {
+        server: ServerId,
     },
     /// Rust: son 100 ihbar, eskiden yeniye.
     Reports {
@@ -1021,6 +1053,9 @@ pub enum Reply {
     Reports {
         reports: Vec<Report>,
     },
+    Deaths {
+        deaths: Vec<Death>,
+    },
     Things {
         things: Vec<Thing>,
     },
@@ -1121,6 +1156,10 @@ pub enum Event {
     Report {
         server: ServerId,
         report: Report,
+    },
+    Death {
+        server: ServerId,
+        death: Death,
     },
     /// İzin listesinin son hâli.
     Allowed {
