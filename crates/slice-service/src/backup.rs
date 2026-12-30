@@ -22,7 +22,7 @@ const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Sunucu klasörünün kökünde yedeklenmeyenler: yeniden indirilen ya da üretilenler.
 /// Geri dönüşte eski klasörden yenisine geçerler.
-pub const REMADE: [&str; 9] = [
+pub const REMADE: [&str; 15] = [
     ".fabric",
     "libraries",
     "versions",
@@ -33,6 +33,14 @@ pub const REMADE: [&str; 9] = [
     ".console_history",
     // Rust: ortak oyun dosyalarına giden bağ.
     "Bundles",
+    // Rust: Carbon'un kendisi yeniden iner; eklentiler ve ayarları yedektedir.
+    "carbon/managed",
+    "carbon/native",
+    "carbon/libdoorstop.so",
+    "carbon/temp",
+    "carbon/logs",
+    // İndirilmiş resimlerin önbelleği; açıkken durmadan yazılır, yedeği durdururdu.
+    "carbon/modules/ImageDatabase/data.db",
 ];
 /// Yedekten hiçbir zaman geri yazılmayanlar.
 const OWN: [&str; 5] = [
@@ -47,7 +55,12 @@ fn skipped(parts: &[&str]) -> bool {
     let Some(last) = parts.last() else {
         return true;
     };
-    let root = REMADE.contains(&parts[0]) || OWN.contains(&parts[0]) || is_runtime(parts[0]);
+    let remade = |path: &&str| {
+        path.split('/')
+            .enumerate()
+            .all(|(i, p)| parts.get(i) == Some(&p))
+    };
+    let root = REMADE.iter().any(remade) || OWN.contains(&parts[0]) || is_runtime(parts[0]);
     // `session.lock` Windows'ta okunamaz; `.paper-remapped` eklentilerin üretilen kopyasıdır.
     root || *last == "session.lock"
         // Rust: ortak dosyalara giden öteki bağ.

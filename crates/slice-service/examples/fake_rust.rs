@@ -228,6 +228,15 @@ impl Game {
                     message(id, "Generic", ""),
                 ]
             }
+            "derle" => {
+                BROKEN.iter().for_each(|line| self.log("Error", line));
+                Vec::new()
+            }
+            // Gerçeği de yeniden yüklemenin satırlarını yanıt olarak verir.
+            _ if command.starts_with("c.reload ") => {
+                fs::write("yeniden.txt", command).unwrap();
+                one("Loaded plugin Köy Meydanı v1.1.0 by Ayşe [66ms]")
+            }
             "uzun" => one(&"satır\n".repeat(2000)),
             "version" => one("Protocol: 2638.291.1\nBranch: release"),
             _ => Vec::new(),
@@ -235,8 +244,17 @@ impl Game {
     }
 }
 
+/// Carbon'un gerçek satırları.
+const BROKEN: [&str; 3] = [
+    "Failed compiling 'KoyMeydani.cs':",
+    "  1. Cannot implicitly convert type 'string' to 'int' [CS0029]",
+    "     (KoyMeydani 121 line 7)",
+];
+
 async fn game(args: Vec<String>) {
     fs::write("args.txt", args.join("\n")).unwrap();
+    let hook = std::env::var("DOORSTOP_TARGET_ASSEMBLY").unwrap_or_default();
+    fs::write("kanca.txt", hook).unwrap();
     assert!(Path::new("Bundles/Bundles").is_file());
     assert!(Path::new("cfg/ai/bot").is_file());
     let order = fs::read_to_string("sahte.txt").unwrap_or_default();
@@ -256,6 +274,9 @@ async fn game(args: Vec<String>) {
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
         .await
         .unwrap();
+    if order == "derlenmez" {
+        BROKEN.iter().for_each(|line| println!("{line}"));
+    }
     println!("WebSocket RCON Started on 127.0.0.1:{port}");
     let game = Arc::new(Game {
         settings: Default::default(),

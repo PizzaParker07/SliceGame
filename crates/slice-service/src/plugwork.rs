@@ -19,7 +19,7 @@ use crate::{
 const OFFERS: usize = 64;
 
 /// Eklenti değiştirilebilecek bir an mı? Sunucu açıksa `true`.
-fn changeable(data: &Data) -> Result<bool> {
+pub(crate) fn changeable(data: &Data) -> Result<bool> {
     match data.state {
         State::Installing { .. } => Err("Kurulum sürüyor. Bitmesini bekleyin.".into()),
         State::Starting { .. } => Err("Sunucu açılıyor. Açılınca yeniden deneyin.".into()),
@@ -122,6 +122,9 @@ impl Service {
     pub(crate) async fn publish_plugins(&self, instance: &Arc<Instance>) {
         if instance.shown_plugins().is_none() {
             return;
+        }
+        if instance.game == slice_proto::Game::Rust {
+            return self.publish_carbon(instance).await;
         }
         if let Ok(list) = self.scan(instance).await {
             let plugins: Vec<Plugin> = list.into_iter().map(|f| f.plugin).collect();
@@ -369,7 +372,7 @@ impl Service {
         result.map(|()| Reply::Done)
     }
 
-    fn plugin_job<F>(
+    pub(crate) fn plugin_job<F>(
         &self,
         server: &ServerId,
         step: &str,

@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{Result, files};
@@ -23,12 +24,28 @@ const OFF: &str = ".kapali";
 const MOST: u64 = 2 * 1024 * 1024;
 const MOST_SETTINGS: u64 = 4 * 1024 * 1024;
 
-/// Kurulumda yazılan ayar: kendini güncellemez, istatistik göndermez.
-pub const SETTINGS: &str = r#"{
-  "SelfUpdating": { "Enabled": false, "HookUpdates": false },
-  "Analytics": { "Enabled": false }
+/// Carbon'un kendisi; silinince geriye eklentiler ve ayarlar kalır. Yedeğe girmezler, bkz.
+/// `backup::REMADE`.
+const PROGRAM: [&str; 5] = ["managed", "native", "libdoorstop.so", "temp", "logs"];
+/// Programın içinde: onunla gelir, onunla gider.
+const VERSION: &str = "managed/slice-surum.json";
+const ENTRY: &str = "managed/Carbon.Preloader.dll";
+/// Yalnızca Windows: oyunun yanında, ortak klasörde durmak zorunda.
+const HOOK: [&str; 2] = ["winhttp.dll", "doorstop_config.ini"];
+/// Kendiliğinden hiçbir sunucuda açılmaz; açan sunucu komut satırında söyler.
+const HOOK_SETTINGS: &str = "[General]\r\nenabled = false\r\nignore_disable_switch=false\r\n\
+                             target_assembly = yok.dll\r\n";
+
+/// Paketin açılmışı 55 MB dolayındadır.
+const MOST_UNPACKED: u64 = 400 * 1024 * 1024;
+const MOST_FILES: usize = 5000;
+
+/// Kurulu sürüm ve hangi dosyadan geldiği.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub version: String,
+    pub sha256: String,
 }
-"#;
 
 /// Eklentinin kaynağından, çalıştırmadan okunanlar.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,7 +258,128 @@ impl Carbon {
     }
 
     pub fn is_installed(&self) -> bool {
-        self.root.join("managed/Carbon.Preloader.dll").is_file()
+        self.root.join(ENTRY).is_file()
+    }
+
+    pub fn version(&self) -> Option<Version> {
+        if !self.is_installed() {
+            return None;
+        }
+        let text = fs::read(self.root.join(VERSION)).ok()?;
+        serde_json::from_slice(&text).ok()
+    }
+
+    /// Doğrulanmış paketi açar ve programı yerine koyar; eklentilere ve ayarlara dokunmaz. Sunucu
+    /// kapalıyken çağrılır. `game`: ortak oyun klasörü.
+    pub fn install(&self, archive: &Path, version: &Version, game: &Path) -> Result<()> {
+        let fail = |e: std::io::Error| format!("Carbon kurulamadı: {e}");
+        if fs::symlink_metadata(&self.root).is_ok_and(|data| !data.is_dir()) {
+            return Err("Sunucunun `carbon` klasörü bir bağ, dokunulmadı.".into());
+        }
+        fs::create_dir_all(&self.root).map_err(fail)?;
+        let staged = files::Temporary(self.root.join("kurulum.yeni"));
+        let _ = fs::remove_dir_all(&staged.0);
+        fs::create_dir(&staged.0).map_err(fail)?;
+        unpack(archive, &staged.0)?;
+        let hook = if cfg!(windows) {
+            HOOK[0]
+        } else {
+            "libdoorstop.so"
+        };
+        for needed in [ENTRY, hook] {
+            if !staged.0.join(needed).is_file() {
+                return Err("Carbon paketi beklenen biçimde değil, kurulmadı.".into());
+            }
+        }
+        let text = serde_json::to_vec_pretty(version).map_err(|e| e.to_string())?;
+        files::write_atomic(&staged.0.join(VERSION), &text)?;
+        if cfg!(windows) {
+            place_hook(&staged.0.join(HOOK[0]), game)?;
+        }
+        self.quiet(true)?;
+        // Yarıda kesilirse giriş dosyası yoktur: sunucu sade açılır, kurulum yinelenir.
+        self.remove_program()?;
+        for part in ["native", "libdoorstop.so", "managed"] {
+            let from = staged.0.join(part);
+            if from.exists() {
+                fs::rename(from, self.root.join(part)).map_err(fail)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Eklentiler, ayarları ve verileri durur. Windows'taki ortak dosya da durur: kapalıdır, başka
+    /// sunucu kullanıyor olabilir.
+    pub fn remove_program(&self) -> Result<()> {
+        // Önce giriş dosyası: yarıda kesilirse sunucu sade açılır.
+        for part in [ENTRY].iter().chain(&PROGRAM) {
+            let path = self.root.join(part);
+            let removed = match fs::symlink_metadata(&path) {
+                Ok(data) if data.is_dir() => fs::remove_dir_all(&path),
+                Ok(_) => fs::remove_file(&path),
+                Err(_) => continue,
+            };
+            removed.map_err(|e| format!("Carbon kaldırılamadı: {}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Carbon'un ayarları: kendini güncellemez (inen dosyanın özetini biz doğrularız), istatistik
+    /// göndermez. İlk kurulumda (`fresh`) dışarıdan resim çeken yönetici paneli de kapatılır; onu
+    /// kullanıcı açabilir. Her açılıştan önce de çağrılır.
+    pub fn quiet(&self, fresh: bool) -> Result<()> {
+        self.set(
+            "config.json",
+            &[
+                (&["SelfUpdating", "Enabled"], false),
+                (&["SelfUpdating", "HookUpdates"], false),
+                (&["Analytics", "Enabled"], false),
+            ],
+        )?;
+        if fresh && !self.root.join("modules").exists() {
+            // `Config` hiç yoksa panel açılışta hata veriyor; değer Carbon'un kendi varsayılanı.
+            self.set(
+                "modules/Admin/config.json",
+                &[(&["Enabled"], false), (&["Config", "HideConsole"], false)],
+            )?;
+            self.set(
+                "modules/ImageDatabase/config.json",
+                &[
+                    (&["Enabled"], true),
+                    (&["Config", "LoadDefaultImagesOnStartup"], false),
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// JSON dosyasındaki anahtarları değiştirir, gerisini bırakır. Okunamayan dosya yenilenir.
+    fn set(&self, file: &str, values: &[(&[&str], bool)]) -> Result<()> {
+        let path = self.root.join(file);
+        let old = small_file(&path, MOST_SETTINGS).ok();
+        let old = old.and_then(|bytes| {
+            let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+            serde_json::from_slice::<serde_json::Value>(text).ok()
+        });
+        let mut json = old.clone().filter(|v| v.is_object());
+        let json = json.get_or_insert_with(|| serde_json::json!({}));
+        for (keys, value) in values {
+            let mut at = &mut *json;
+            for key in *keys {
+                if !at.is_object() {
+                    *at = serde_json::json!({});
+                }
+                at = &mut at[*key];
+            }
+            *at = (*value).into();
+        }
+        if old.as_ref() == Some(&*json) {
+            return Ok(());
+        }
+        let folder = path.parent().unwrap_or(&self.root);
+        fs::create_dir_all(folder).map_err(|e| format!("Klasör açılamadı: {e}"))?;
+        let text = serde_json::to_vec_pretty(json).map_err(|e| e.to_string())?;
+        files::write_atomic(&path, &text)
     }
 
     /// Oyunun açılışına eklenecekler. Carbon kurulu değilse boştur, oyun sade açılır.
@@ -250,7 +388,7 @@ impl Carbon {
         if !self.is_installed() {
             return launch;
         }
-        let entry = self.root.join("managed/Carbon.Preloader.dll");
+        let entry = self.root.join(ENTRY);
         launch.args = [
             "-carbon.rootdir".into(),
             self.root.clone().into(),
@@ -425,6 +563,86 @@ impl Carbon {
 pub struct Launch {
     pub args: Vec<OsString>,
     pub env: Vec<(&'static str, OsString)>,
+}
+
+/// Kurulacak dosyaların hedefi. Paketteki öteki her şey (başlatma betiği, boş klasörler) alınmaz.
+fn wanted(name: &str) -> Option<PathBuf> {
+    let name = name.trim_start_matches("./");
+    let kept = name
+        .strip_prefix("carbon/")
+        .filter(|rest| rest.starts_with("managed/") || rest.starts_with("native/"));
+    let hook = ["libdoorstop.so", HOOK[0]].contains(&name).then_some(name);
+    let path = kept.or(hook)?;
+    // Klasörün dışına çıkan, sürücü ya da akış belirten yol yok.
+    let plain = |part: &str| {
+        !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', ':', '\0'])
+    };
+    path.split('/').all(plain).then(|| path.into())
+}
+
+/// `.zip` ya da `.tar.gz`; içeriğinden anlaşılır.
+fn unpack(archive: &Path, to: &Path) -> Result<()> {
+    let broken = |e: &dyn std::fmt::Display| format!("Carbon paketi açılamadı: {e}");
+    let mut left = MOST_UNPACKED;
+    let mut count = 0;
+    let mut put = |name: &str, from: &mut dyn Read| -> Result<()> {
+        let Some(path) = wanted(name) else {
+            return Ok(());
+        };
+        count += 1;
+        let path = to.join(path);
+        let folder = path.parent().unwrap_or(to);
+        fs::create_dir_all(folder).map_err(|e| broken(&e))?;
+        let mut file = File::create_new(&path).map_err(|e| broken(&e))?;
+        let size = std::io::copy(&mut from.take(left + 1), &mut file).map_err(|e| broken(&e))?;
+        if size > left || count > MOST_FILES {
+            return Err("Carbon paketi beklenenden büyük, kurulmadı.".into());
+        }
+        left -= size;
+        Ok(())
+    };
+    let open = || File::open(archive).map_err(|e| broken(&e));
+    let mut magic = [0; 2];
+    open()?.read_exact(&mut magic).map_err(|e| broken(&e))?;
+    if magic == *b"PK" {
+        let mut zip = zip::ZipArchive::new(open()?).map_err(|e| broken(&e))?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).map_err(|e| broken(&e))?;
+            if entry.is_file() {
+                let name = entry.name().replace('\\', "/");
+                put(&name, &mut entry)?;
+            }
+        }
+        return Ok(());
+    }
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(open()?));
+    for entry in tar.entries().map_err(|e| broken(&e))? {
+        let mut entry = entry.map_err(|e| broken(&e))?;
+        // Bağlar ve aygıtlar alınmaz.
+        if entry.header().entry_type().is_file() {
+            let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+            put(&name, &mut entry)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ortak klasöre araya giren DLL'i kapalı ayarla koyar. Aynısı duruyorsa dokunmaz: açık bir sunucu
+/// tutuyor olabilir.
+fn place_hook(from: &Path, game: &Path) -> Result<()> {
+    let settings = game.join(HOOK[1]);
+    // Önce ayar: DLL ayarsız kalırsa kendi varsayılanı açıktır.
+    if fs::read(&settings).ok().as_deref() != Some(HOOK_SETTINGS.as_bytes()) {
+        files::write_atomic(&settings, HOOK_SETTINGS.as_bytes())?;
+    }
+    let to = game.join(HOOK[0]);
+    let new = fs::read(from).map_err(|e| format!("Carbon kurulamadı: {e}"))?;
+    if fs::read(&to).is_ok_and(|old| old == new) {
+        return Ok(());
+    }
+    files::write_atomic(&to, &new).map_err(|e| {
+        format!("Oyun klasöründeki dosya değiştirilemedi. Bütün Rust sunucularını kapatıp yeniden deneyin. {e}")
+    })
 }
 
 /// Konsol satırlarından eklentilerin son hatası. Yalnızca Carbon'un yazdığı biçimler tanınır.
@@ -691,7 +909,100 @@ namespace Oxide.Plugins
         );
         fs::remove_file(place.0.join("carbon/managed/Carbon.Preloader.dll")).unwrap();
         assert_eq!(carbon.launch(Path::new("/oyun")), Launch::default());
-        serde_json::from_str::<serde_json::Value>(SETTINGS).unwrap();
+    }
+
+    fn package(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        for (name, text) in entries {
+            let mut header = tar::Header::new_old();
+            // Kötü adları kütüphane kendisi reddeder; başlığa elle yazılır.
+            header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append(&header, text.as_bytes()).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn carbon_comes_and_goes_without_touching_plugins() {
+        let place = Place::new();
+        let game = place.0.join("oyun");
+        fs::create_dir(&game).unwrap();
+        let carbon = Carbon::new(&place.0);
+        let one = Candidate::read(&place.outside("ev.cs", GOOD)).unwrap();
+        carbon.add(&one, &one.sha256).unwrap();
+        place.outside(
+            "carbon/config.json",
+            "{\"Rcon\": true, \"SelfUpdating\": {\"Enabled\": true}}",
+        );
+        let package = package(&[
+            ("carbon.sh", "betik"),
+            ("libdoorstop.so", "kanca"),
+            ("winhttp.dll", "kanca"),
+            ("carbon/managed/Carbon.Preloader.dll", "giriş"),
+            ("carbon/managed/lib/a.dll", "a"),
+            ("carbon/managed/../../../kacak", "x"),
+            ("carbon/plugins/Gizli.cs", GOOD),
+        ]);
+        let archive = place.outside("paket.tar.gz", package);
+        let version = Version {
+            version: "2.0.274".into(),
+            sha256: "ab".into(),
+        };
+        carbon.install(&archive, &version, &game).unwrap();
+        assert_eq!(carbon.version(), Some(version));
+        assert!(place.0.join("carbon/managed/lib/a.dll").is_file());
+        assert!(!place.0.join("kacak").exists() && !place.0.join("carbon/carbon.sh").exists());
+        // Paketle gelen eklenti kurulmaz, kullanıcınınki durur.
+        assert_eq!(carbon.list().len(), 1);
+        let text = fs::read(place.0.join("carbon/config.json")).unwrap();
+        let settings: serde_json::Value = serde_json::from_slice(&text).unwrap();
+        assert_eq!(settings["SelfUpdating"]["Enabled"], false);
+        assert_eq!(
+            (&settings["Analytics"]["Enabled"], &settings["Rcon"]),
+            (&false.into(), &true.into())
+        );
+        // Sade sunucular açık oyun klasöründe yalnızca Windows'ta dosya görür, o da kapalıdır.
+        assert_eq!(game.join(HOOK[0]).exists(), cfg!(windows));
+        carbon.remove_program().unwrap();
+        assert!(!carbon.is_installed() && carbon.version().is_none());
+        assert_eq!(carbon.list().len(), 1);
+        assert!(place.0.join("carbon/config.json").is_file());
+    }
+
+    #[test]
+    fn a_strange_package_changes_nothing() {
+        let place = Place::new();
+        let carbon = Carbon::new(&place.0);
+        let version = Version {
+            version: "1".into(),
+            sha256: "1".into(),
+        };
+        for package in [
+            package(&[("libdoorstop.so", "kanca"), ("winhttp.dll", "kanca")]),
+            b"PKbozuk".to_vec(),
+            b"x".to_vec(),
+        ] {
+            let archive = place.outside("paket", package);
+            assert!(carbon.install(&archive, &version, &place.0).is_err());
+            assert!(carbon.is_installed());
+        }
+    }
+
+    #[test]
+    fn the_shared_hook_is_off_by_default() {
+        let place = Place::new();
+        let dll = place.outside("yeni.dll", "kanca");
+        place_hook(&dll, &place.0).unwrap();
+        place_hook(&dll, &place.0).unwrap();
+        let settings = fs::read_to_string(place.0.join(HOOK[1])).unwrap();
+        assert!(settings.contains("enabled = false"));
+        assert!(place.0.join(HOOK[0]).is_file());
     }
 
     /// Satırlar gerçek Carbon 2.0.274'ün yazdıklarıdır.
