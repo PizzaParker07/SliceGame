@@ -43,6 +43,15 @@ fn close_up(color: vec3<f32>, p: vec2<f32>, pixel: f32) -> vec3<f32> {
     return out;
 }
 
+fn balanced(c: vec3<f32>) -> vec3<f32> {
+    // Karonun kendi gölgesi 2B haritaya göredir; üstüne gök ışığı da gelince fazla kararır.
+    let l = luma(c);
+    var color = mix(vec3(l), c, 0.85 + 0.15 * smoothstep(0.02, 0.10, l)) * (1.0 + 0.75 * (1.0 - smoothstep(0.0, 0.14, l)));
+    // Kar tam beyazdır; güneşte patlayıp yamacı silmesin.
+    color *= 1.0 - 0.42 * smoothstep(0.30, 0.85, l);
+    return color;
+}
+
 // `at`: karonun köşesinden yer, karo pikseli. `slots`: yarı ve tam boyun katmanı ile belirişi.
 fn draped(tint: vec3<f32>, at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, slots: vec4<f32>, p: vec2<f32>) -> vec3<f32> {
     let pixel = max(length(dx), length(dy)) * 128.0 / SHEET;
@@ -55,16 +64,69 @@ fn draped(tint: vec3<f32>, at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, slots: v
         uv += (warp * 0.55 + fine * 0.22) * bend / 128.0;
     }
     var color = tint;
-    if slots.x >= 0.0 && slots.w < 1.0 {
+    // Parçadan taşan yol şeridinin karo dışındaki yeri kendi renginde kalır.
+    let inside = all(at >= vec2(0.0)) && all(at <= vec2(SHEET));
+    if inside && slots.x >= 0.0 && slots.w < 1.0 {
         color = mix(color, textureSampleGrad(half_sheets, sheet_sampler, uv, i32(slots.x), dx / SHEET, dy / SHEET).rgb, slots.y);
     }
-    if slots.z >= 0.0 {
+    if inside && slots.z >= 0.0 {
         color = mix(color, textureSampleGrad(sharp_sheets, sheet_sampler, uv, i32(slots.z), dx / SHEET, dy / SHEET).rgb, slots.w);
     }
-    // Karonun kendi gölgesi 2B haritaya göredir; üstüne gök ışığı da gelince fazla kararır.
-    let l = luma(color);
-    color = mix(vec3(l), color, 0.85 + 0.15 * smoothstep(0.02, 0.10, l)) * (1.0 + 0.75 * (1.0 - smoothstep(0.0, 0.14, l)));
-    // Kar tam beyazdır; güneşte patlayıp yamacı silmesin.
-    color *= 1.0 - 0.42 * smoothstep(0.30, 0.85, l);
-    return close_up(color, p, pixel);
+    return close_up(balanced(color), p, pixel);
+}
+
+// Üç eksenli izdüşüm: yüz hangi eksene bakıyorsa desen o düzlemden gelir, dik yüzde uzamaz.
+fn around(p: vec3<f32>, side: vec3<f32>, per_block: f32) -> f32 {
+    var sum = 0.0;
+    if side.x > 0.02 {
+        sum += side.x * ground_noise(p.zy, per_block);
+    }
+    if side.y > 0.02 {
+        sum += side.y * ground_noise(p.xz + 19.0, per_block);
+    }
+    if side.z > 0.02 {
+        sum += side.z * ground_noise(p.xy + 43.0, per_block);
+    }
+    return sum;
+}
+
+fn sides(n: vec3<f32>) -> vec3<f32> {
+    let w = pow(abs(n), vec3(4.0));
+    return w / max(w.x + w.y + w.z, 0.0001);
+}
+
+// Kaya: iri kırıklar, damarlar, kum gibi pürüz; tepede yosun ya da kar.
+fn stone(tint: vec3<f32>, p: vec3<f32>, n: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let side = sides(n);
+    let big = around(p, side, 0.5);
+    let middle = mix(0.5, around(p + 7.0, side, 2.0), kept(2.0, pixel));
+    let small = mix(0.5, around(p, side, 7.0), kept(7.0, pixel));
+    let grain = mix(0.5, around(p, side, 26.0), kept(26.0, pixel));
+    let mixed = big * 0.35 + middle * 0.35 + small * 0.30;
+    // Damar: iki gürültünün orta değerinin izi.
+    let vein = 1.0 - smoothstep(0.0, 0.055 + pixel * 0.5, abs(around(p + 90.0, side, 1.0) * 0.6 + middle * 0.4 - 0.5));
+
+    let l = luma(tint);
+    let white = smoothstep(0.30, 0.62, l) * (1.0 - smoothstep(0.12, 0.35, (max(tint.r, max(tint.g, tint.b)) - min(tint.r, min(tint.g, tint.b))) / max(l, 0.01)));
+    // Köşe renginin yumuşak kar geçişi pürüzü izleyen bir sınıra döner.
+    let frost = smoothstep(0.38, 0.62, white + (mixed - 0.5) * 1.1);
+    let bare = mix(tint, tint * 0.42 / max(l, 0.42), white);
+    var color = bare * (0.62 + 0.42 * big + 0.34 * middle);
+    color *= 1.0 + (small - 0.5) * 0.55 + (grain - 0.5) * 0.45 - vein * 0.20 * kept(1.5, pixel);
+    // Yosun düz ve üste bakan yerlerde, öbek öbek.
+    let up = smoothstep(0.45, 0.9, n.y + (mixed - 0.5) * 0.9);
+    let moss = up * smoothstep(0.46, 0.64, around(p + 55.0, side, 0.75) * 0.6 + small * 0.4) * (1.0 - white);
+    color = mix(color, vec3(0.085, 0.105, 0.032) * (0.7 + 0.6 * grain) * (0.5 + l * 3.0), moss * 0.48);
+    let snow = tint * (0.94 + 0.08 * small + 0.06 * grain) / max(l, 0.75) * 0.75;
+    return balanced(mix(color, max(snow, tint), frost));
+}
+
+// Yaprak: öbekler ve aralarındaki koyuluk; çok hafif.
+fn leaves(tint: vec3<f32>, p: vec3<f32>, n: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let side = sides(n);
+    let clump = (around(p, side, 1.5) - 0.5) * kept(1.5, pixel);
+    let leaf = (around(p + 5.0, side, 6.0) - 0.5) * kept(6.0, pixel);
+    let tip = (around(p, side, 17.0) - 0.5) * kept(17.0, pixel);
+    let shade = clump * 0.45 + leaf * 0.55 + tip * 0.40;
+    return tint * max(1.0 + shade, 0.3) * vec3(1.0 + 0.22 * shade, 1.0, 1.0 - 0.25 * shade);
 }

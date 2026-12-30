@@ -3,6 +3,9 @@
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var atlas_sampler: sampler;
 
+const STONE: u32 = 4u;
+const LEAVES: u32 = 5u;
+
 struct SolidOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) at: vec3<f32>,
@@ -35,6 +38,10 @@ fn vs_solid(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>, @locati
     out.face = c.face;
     out.fade = piece.w;
     out.kind = c.kind;
+    // Giydirilen dünyada düz renkli yüzün malzemesi `uv`dedir: 2 kaya, 4 yaprak.
+    if c.kind == 0u && sheets.y >= 0.0 {
+        out.kind = select(select(0u, LEAVES, c.uv.x == 4.0), STONE, c.uv.x == 2.0);
+    }
     return out;
 }
 
@@ -66,6 +73,8 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let sheet = v.kind == 3u;
     let dx = dpdx(v.uv);
     let dy = dpdy(v.uv);
+    let ax = dpdx(v.at);
+    let ay = dpdy(v.at);
     let texel = select(textureSampleBias(atlas, atlas_sampler, v.uv / size, -0.6), vec4(1.0), sheet);
     if texel.a < 0.5 || v.at.y > g.offset.w || dissolved(v.fade, v.clip.xy) {
         discard;
@@ -73,6 +82,17 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var albedo = texel.rgb * v.tint;
     if sheet {
         albedo = draped(albedo, v.uv, dx, dy, v.sheets, v.at.xz + g.offset.xz);
+    } else if v.kind >= STONE {
+        let place = v.at + g.offset.xyz;
+        let pixel = max(length(ax), length(ay));
+        // Bu yüzler eğiktir; gerçek yönü ekrandaki eğiminden bulunur, hep kameraya bakar.
+        var way = normalize(cross(ay, ax) + vec3(0.0, 1.0e-9, 0.0));
+        way *= select(-1.0, 1.0, dot(way, g.eye.xyz - v.at) >= 0.0);
+        if v.kind == STONE {
+            albedo = stone(albedo, place, way, pixel);
+        } else {
+            albedo = leaves(albedo, place, way, pixel);
+        }
     }
     let n = normal_of(v.face);
     let sky = v.light.x * v.light.x * (0.4 + 0.6 * v.light.x);
