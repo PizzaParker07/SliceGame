@@ -47,7 +47,9 @@ def main() -> None:
         after = wait_for("yeni servisin geçmesi", replaced)
         service = after["pid"]
         print(f"yeni servis ({time.time() - start:.1f} sn):", after)
-        assert after["protocol"] > before["protocol"], "protokol yenilenmedi"
+        # Protokol aynı kalabilir; yalnız sürümü yeni olan da yerine geçmelidir.
+        assert after["version"] != before["version"], "sürüm yenilenmedi"
+        assert after["protocol"] >= before["protocol"], "protokol geriledi"
         wait_for("eski sürecin bitmesi", lambda: old.poll() is not None, 10)
         line = Line(after["port"])
         line.ask(0, ask="hello", protocol=after["protocol"], token=(home / "token").read_text().strip())
