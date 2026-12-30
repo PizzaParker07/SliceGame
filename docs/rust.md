@@ -19,9 +19,10 @@ Denenen yollar:
 | Yol | Sonuç |
 |---|---|
 | Çalışma dizini sunucunun klasörü, bağ yok | Açılmıyor: `Bundles/Bundles` çalışma dizininde aranıyor |
-| **Aynısı, klasörde yalnızca `Bundles` bağı** | **Çalışıyor, seçilen bu.** Kayıt, harita, `server.backup` hep sunucunun klasöründe |
+| **Aynısı, klasörde `Bundles` ve `cfg/ai` bağları** | **Çalışıyor, seçilen bu.** Kayıt, harita, `server.backup` hep sunucunun klasöründe |
 | Ortak klasörde çalış, `+server.identity ../../servers/<id>` | Açılıyor ama `server.backup` yedeği ortak klasörde yanlış yere yazıyor |
 
+- `cfg/ai` botların davranışlarıdır. Bağ yokken sunucu açılıyor ama bir dakika kadar sonra konsola yüzlerce `... failed to load AI design!` düşüyor.
 - Bağ Linux'ta sembolik bağ, Windows'ta klasör kavşağıdır (`mklink /J`, yönetici izni istemez). Her açılışta denetlenir; veri klasörü taşındıysa yenilenir. Sunucu silinince yalnızca bağ kalkar.
 - Windows sürümü Wine 9'da bu düzenle `Server startup complete` satırına kadar açıldı. Kavşağı Wine kuramadığı için o denemede sembolik bağ kullanıldı: **kavşak gerçek Windows'ta denenmedi.** exFAT diskte kavşak kurulamaz, hata söylenir.
 

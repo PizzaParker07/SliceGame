@@ -163,6 +163,7 @@ impl Game {
 async fn game(args: Vec<String>) {
     fs::write("args.txt", args.join("\n")).unwrap();
     assert!(Path::new("Bundles/Bundles").is_file());
+    assert!(Path::new("cfg/ai/bot").is_file());
     let order = fs::read_to_string("sahte.txt").unwrap_or_default();
     let order = order.trim().to_owned();
     println!("[UnityMemory] motorun ayrıntısı");
@@ -320,6 +321,8 @@ fn steam(args: &[String]) {
     fs::create_dir_all(folder.join("Bundles")).unwrap();
     fs::create_dir_all(folder.join("steamapps")).unwrap();
     fs::write(folder.join("Bundles/Bundles"), "sahte").unwrap();
+    fs::create_dir_all(folder.join("cfg/ai")).unwrap();
+    fs::write(folder.join("cfg/ai/bot"), "sahte").unwrap();
     // Güncellerken eskisinin yerine geçer.
     let _ = fs::remove_file(folder.join(GAME));
     fs::copy(std::env::current_exe().unwrap(), folder.join(GAME)).unwrap();

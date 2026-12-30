@@ -1007,7 +1007,7 @@ async fn an_open_server_is_backed_up_and_restored() {
     let zip = zip::ZipArchive::new(zip).unwrap();
     let names: Vec<_> = zip.file_names().collect();
     assert!(names.contains(&"server/dunya/x.sav"), "{names:?}");
-    for unwanted in ["Bundles", "slice-rcon", "-wal", "slice-harita"] {
+    for unwanted in ["Bundles", "cfg/ai", "slice-rcon", "-wal", "slice-harita"] {
         assert!(
             !names.iter().any(|name| name.contains(unwanted)),
             "{unwanted}"
