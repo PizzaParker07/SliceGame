@@ -19,4 +19,5 @@ Sunucuların ve yedeklerin yeri: %LOCALAPPDATA%\SliceGame
 kart yetersizse uygulama söyler, harita yine çalışır.
 
 Mojang ya da Microsoft ile bağlantısı yoktur; dokular Mojang'a aittir ve
-isteyince onun adresinden iner.
+isteyince onun adresinden iner. Kullanılan açık kaynak parçaların lisansları
+LISANSLAR.txt dosyasındadır.

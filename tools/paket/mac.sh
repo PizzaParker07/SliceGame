@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Derlenmiş iki programdan imzasız (ad-hoc) SliceGame.app ve zip yapar.
 # Kullanım: tools/paket/mac.sh <programların klasörü> <zip adı>
+# Öncesinde: tools/paket/lisanslar.py <hedef> target/LISANSLAR.txt
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 from=$1 name=$2
@@ -10,6 +11,7 @@ rm -rf target/paket
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 sed "s/@SURUM@/$version/" tools/paket/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
+cp target/LISANSLAR.txt "$app/Contents/Resources/"
 cp tools/paket/simge/slicegame.icns "$app/Contents/Resources/"
 cp "$from/slicegame" "$from/slice-service" "$app/Contents/MacOS/"
 # Önce içteki program, sonra bütün paket imzalanır.

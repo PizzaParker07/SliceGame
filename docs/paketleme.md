@@ -44,6 +44,10 @@ cargo build --release -p slice-app -p slice-service
 ```
 
 ```bash
+python3 tools/paket/lisanslar.py "$(rustc -vV | sed -n 's/^host: //p')" target/LISANSLAR.txt
+```
+
+```bash
 tools/paket/mac.sh target/release SliceGame-mac
 ```
 
@@ -65,9 +69,15 @@ cargo build --release -p slice-app -p slice-service
 python3 tools/paket/duman.py target/release/slicegame goruntu.png
 ```
 
-`tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta, protokol 2 konuşan ilk sürümle yapar.
+`tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta protokol 2 konuşan ilk sürümle ve 0.1.1 ile yapar. 0.1.1 ile bir de sunucu açıkken denenir; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
 
 `tools/paket/icerik.py`, pakette yalnız beklenen dosyalar olduğunu ve programlara gömülü her resim ile sesin depodan geldiğini denetler. Oyunun dosyası pakete giremez.
+
+`tools/paket/tohum.py`, tohumu yazılı bir Paper sunucusunu yalnız kurar ve hiç açılmadan tohum haritasının geldiğini dener. EULA onaylanmaz.
+
+## Lisanslar
+
+`tools/paket/lisanslar.py <hedef> target/LISANSLAR.txt`, o hedefte programlara derlenen crate'lerin, tohum haritasının (cubiomes), simgelerin ve yazı tiplerinin lisans metinlerini toplar; paket bu dosyayı içerir (Mac'te `Contents/Resources`). İzin verilen listede olmayan lisans (GPL, AGPL, bilinmeyen) derlemeyi düşürür. Metnini paketine koymamış crate'ler için lisansın bilinen metni, yazarlarının adıyla yazılır.
 
 ## Simge
 
