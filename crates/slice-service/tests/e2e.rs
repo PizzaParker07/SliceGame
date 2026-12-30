@@ -3624,6 +3624,17 @@ async fn very_old_versions_speak_their_own_language() {
     assert!(log.contains("save-off\nsave-all\n"), "{log}");
     assert!(!log.contains("tick query"), "olmayan komut sorulmaz");
 
+    // Kuralları kodda: tohum haritası hazırlıksız açılır.
+    let ask = Ask::Map {
+        server: id.clone(),
+        world: World::Overworld,
+    };
+    let Ok(Reply::Map { map }) = c.ask(ask).await else {
+        panic!()
+    };
+    assert!(map.seeded);
+    assert!(!w.home.0.join("kurallar").exists());
+
     // 1.2.5'te zorluk ve tohum komutu da yoktur.
     fs::write(folder.join("1.2.5.txt"), "").unwrap();
     let properties = folder.join("server.properties");
@@ -3808,6 +3819,16 @@ async fn unexplored_land_is_drawn_from_the_seed() {
         }
     };
     let area = [-2000, -2000, 2000, 2000];
+    // 3B: dünya klasörü daha yok, parçalar yine de var.
+    let piece = async |path: &str| {
+        let answer = get(path, TOKEN).await;
+        assert_eq!(answer.status(), 200, "{path}");
+        slice_proto::solid::Piece::read(&answer.bytes().await.unwrap()).unwrap()
+    };
+    for path in ["overworld/solid/0/0.bin", "overworld/far/0/0.bin"] {
+        assert!(!piece(path).await.solid.is_empty(), "{path}");
+    }
+    assert_eq!(get("nether/solid/0/0.bin", TOKEN).await.status(), 404);
     let guessed = places(c, area).await;
     assert!(
         guessed.len() > 10 && guessed.iter().all(|p| p.guess),
@@ -3830,6 +3851,11 @@ async fn unexplored_land_is_drawn_from_the_seed() {
     let real: Vec<_> = found.iter().filter(|p| !p.guess).collect();
     assert!(real.len() == 1 && real[0].x == x + 5, "{real:?}");
     assert!(!found.contains(&first));
+    // Kayıtlı chunk'ın çevresi tahminle dolar.
+    let (px, pz) = (x.div_euclid(32), z.div_euclid(32));
+    let mixed = piece(&format!("overworld/solid/{px}/{pz}.bin")).await;
+    assert!(!mixed.solid.is_empty());
+    assert!(!piece("overworld/solid/0/0.bin").await.solid.is_empty());
     // Düz dünya tohumdan hesaplanmaz.
     let properties = w
         .home

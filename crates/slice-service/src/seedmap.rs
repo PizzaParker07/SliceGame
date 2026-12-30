@@ -8,6 +8,7 @@
 use std::{
     collections::HashMap,
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{Seek, Write},
     path::{Path, PathBuf},
     process::Stdio,
@@ -40,6 +41,8 @@ const REST: Duration = Duration::from_secs(10 * 60);
 const LONGEST: Duration = Duration::from_secs(10 * 60);
 /// Bellekte hazır tutulan dünya.
 const WORLDS: usize = 4;
+/// Karoların görünüşü değişince artırılır, eskileri yeniden çizilir.
+const DRAWING: u32 = 2;
 /// Deniz yüzeyi, blok.
 const SEA: i16 = 62;
 /// Yapıları hesaplanan alanın en uzun kenarı, blok.
@@ -86,9 +89,25 @@ pub struct SeedMaps {
 
 /// Bu sürüm hesaplanabiliyor mu?
 fn supported(version: &str, world: World) -> bool {
-    // Nether ve End'in kuralları 1.18.2'de dosyaya çıktı.
-    let first = if world == World::Overworld { 0 } else { 2 };
-    numbers(version).is_some_and(|v| v >= [1, 18, first])
+    // Nether ve End'in kuralları 1.18.2'de dosyaya çıktı; 1.17 ve öncesinde koddadır.
+    let hidden = [1, 18, 0]..[1, 18, 2];
+    numbers(version).is_some_and(|v| world == World::Overworld || !hidden.contains(&v))
+}
+
+/// 1.18'den beri kurallar oyunun dosyalarından okunur, öncesini `slice-seed` kendi bilir.
+fn needs_rules(version: &str) -> bool {
+    numbers(version).is_none_or(|v| v >= [1, 18, 0])
+}
+
+/// 1.17 ve öncesinin biyom adlarından bazıları bugün başkadır; harita bugünküleri tanır.
+fn modern_name(number: i32, name: &str) -> &str {
+    match number {
+        3 | 20 | 131 | 162 => "windswept_hills",
+        18 => "forest",
+        34 => "windswept_forest",
+        140 => "snowy_ice_spikes",
+        _ => name,
+    }
 }
 
 /// `level-type`; düz, tek biyomlu ve veri paketinden gelen türler hesaplanmaz.
@@ -132,17 +151,30 @@ impl Recipe {
 
     /// Aynı görünen karoların klasörü. Hesap ya da çizim değişince (yeni sürümümüz) değişir.
     fn key(&self, look: &[PathBuf]) -> String {
-        let text = format!(
-            "{self:?} {look:?} {} {}",
-            env!("CARGO_PKG_VERSION"),
-            slice_mcmap::MAX_ZOOM
-        );
+        let text = format!("{self:?} {look:?} {} {DRAWING}", env!("CARGO_PKG_VERSION"));
         files::hex(&Sha1::digest(text))[..20].to_owned()
     }
 }
 
+/// Bir sunucunun hesaplanan ana dünyası; 3B parçaların gezilmemiş yerlerini doldurur.
+#[derive(Clone)]
+pub struct Guessed {
+    /// Tohum, sürüm ve dünya türü.
+    pub key: u64,
+    land: Arc<slice_seed::World>,
+}
+
+impl Guessed {
+    pub fn land(&self, stop: Arc<AtomicBool>) -> Land {
+        Land {
+            world: self.land.clone(),
+            stop,
+        }
+    }
+}
+
 /// Hesabı çizimin beklediği biçime çevirir.
-struct Land {
+pub struct Land {
     world: Arc<slice_seed::World>,
     stop: Arc<AtomicBool>,
 }
@@ -150,6 +182,11 @@ struct Land {
 impl Guess for Land {
     fn surface(&self, x0: i32, z0: i32, step: u32, n: u32) -> Vec<GuessColumn<'_>> {
         let names = self.world.biomes();
+        let numbers = self.world.numbers();
+        let name = |biome: usize| match numbers {
+            Some(numbers) => modern_name(numbers[biome], &names[biome]),
+            None => names[biome].as_str(),
+        };
         let found = self
             .world
             .surface(x0, z0, step as i32, n as usize, &self.stop);
@@ -157,7 +194,7 @@ impl Guess for Land {
         let found = found.unwrap_or_default().into_iter();
         found
             .map(|s| GuessColumn {
-                biome: &names[usize::from(s.biome)],
+                biome: name(usize::from(s.biome)),
                 ground: s.height,
                 water: s.water.then_some(SEA),
             })
@@ -166,7 +203,8 @@ impl Guess for Land {
 }
 
 /// İstek yarıda kesilirse çizimi de durdurur.
-struct StopOnDrop(Arc<AtomicBool>);
+#[derive(Default)]
+pub struct StopOnDrop(pub Arc<AtomicBool>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -199,7 +237,7 @@ impl SeedMaps {
     }
 
     fn ready(&self, version: &str) -> bool {
-        self.rules.join(version).join(JAR).is_file()
+        !needs_rules(version) || self.rules.join(version).join(JAR).is_file()
     }
 
     /// Arayüz kalmadı: kurallar ve dünyalar bellekte durmasın.
@@ -217,14 +255,15 @@ impl SeedMaps {
             return Ok(world.clone());
         }
         let rules = match known.rules.get(&recipe.version) {
-            Some(rules) => rules.clone(),
+            _ if !needs_rules(&recipe.version) => None,
+            Some(rules) => Some(rules.clone()),
             None => {
                 let folder = self.rules.join(&recipe.version);
                 let rules = Rules::load(&folder.join(JAR), &folder.join("reports"));
                 let rules = Arc::new(rules.map_err(|e| e.to_string())?);
                 known.rules.clear();
                 known.rules.insert(recipe.version.clone(), rules.clone());
-                rules
+                Some(rules)
             }
         };
         let preset = match recipe.kind {
@@ -237,7 +276,7 @@ impl SeedMaps {
             recipe.seed,
             recipe.world,
             preset,
-            Some(&rules),
+            rules.as_deref(),
         );
         let world = Arc::new(world.map_err(|e| e.to_string())?);
         if known.worlds.len() == WORLDS {
@@ -433,6 +472,23 @@ impl Service {
         found
     }
 
+    /// 3B parçalar için; hazır değilse ya da Nether ve End'se `None`. Beklemelidir.
+    pub(crate) fn guessed(&self, id: &slice_proto::ServerId, world: World) -> Option<Guessed> {
+        if world != World::Overworld {
+            return None;
+        }
+        let recipe = Recipe::of(&*self.instance(id).ok()?, world)?;
+        let maps = self.seed_maps();
+        if !maps.ready(&recipe.version) {
+            return None;
+        }
+        let land = maps.world(&recipe).ok()?;
+        let mut hash = DefaultHasher::new();
+        (&recipe, DRAWING).hash(&mut hash);
+        let key = hash.finish();
+        Some(Guessed { key, land })
+    }
+
     fn draw_seed(
         &self,
         recipe: &Recipe,
@@ -466,7 +522,7 @@ fn same(a: &Place, b: &Place) -> bool {
 /// Sırası gelince, düşük öncelikli bir iş parçacığında çalıştırır. Bekleyen vazgeçerse işin
 /// aldığı bayrak yanar. Havuzdaki iş parçacığının önceliği düşük kalırdı, bu yüzden kendi
 /// parçacığında.
-async fn quietly<T: Send + 'static>(
+pub async fn quietly<T: Send + 'static>(
     turns: &Arc<Semaphore>,
     work: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
 ) -> Option<T> {
@@ -580,8 +636,11 @@ mod tests {
     #[test]
     fn only_known_worlds_are_guessed() {
         assert!(supported("1.18", World::Overworld) && supported("26.4.1", World::Overworld));
-        assert!(!supported("1.17.1", World::Overworld) && !supported("1.18.1", World::Nether));
+        assert!(!supported("1.18.1", World::Nether) && supported("1.2.5", World::End));
         assert!(supported("1.18.2", World::Nether) && supported("26.3", World::End));
+        assert!(needs_rules("1.18") && !needs_rules("1.17.1"));
+        assert_eq!(modern_name(3, "mountains"), "windswept_hills");
+        assert_eq!(modern_name(1, "plains"), "plains");
         let place = |kind: &str, x| Place {
             kind: kind.into(),
             x,

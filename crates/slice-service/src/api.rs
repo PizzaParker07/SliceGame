@@ -1,6 +1,10 @@
 //! `ws://127.0.0.1:<port>/v1` ve harita karosu yolu.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -17,7 +21,10 @@ use axum::{
 use slice_proto::{Ask, PROTOCOL, Reply, ServerId, ToClient, ToService, World};
 use tokio::sync::{Semaphore, broadcast::error::RecvError, mpsc};
 
-use crate::Service;
+use crate::{
+    Service,
+    seedmap::{Guessed, quietly},
+};
 
 pub struct TileRequest {
     pub server: ServerId,
@@ -36,6 +43,10 @@ pub struct PieceRequest {
     pub folder: PathBuf,
     pub world: World,
     pub far: bool,
+    /// Gezilmemiş yerleri dolduran hesap.
+    pub(crate) guess: Option<Guessed>,
+    /// İstemci vazgeçince yanar.
+    pub(crate) stop: Arc<AtomicBool>,
     pub x: i32,
     pub z: i32,
 }
@@ -418,6 +429,8 @@ fn piece_request(api: &Api, spot: Spot, ending: &str) -> Option<PieceRequest> {
         server,
         world: serde_json::from_value(world.into()).ok()?,
         far: false,
+        guess: None,
+        stop: Arc::default(),
         x,
         z: file.strip_suffix(ending)?.parse().ok()?,
     })
@@ -438,10 +451,30 @@ async fn solid(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot, far:
     let Some(request) = piece_request(&api, spot, ".bin") else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let request = PieceRequest { far, ..request };
+    let (server, world) = (request.server.clone(), request.world);
+    let service = api.service.clone();
+    let guess = tokio::task::spawn_blocking(move || service.guessed(&server, world));
+    let guess = guess.await.ok().flatten();
     let tiles = api.tiles.clone();
     let kind = "application/octet-stream";
-    in_turn(&api.pieces, kind, move || tiles.piece(&request)).await
+    if guess.is_none() {
+        let request = PieceRequest { far, ..request };
+        return in_turn(&api.pieces, kind, move || tiles.piece(&request)).await;
+    }
+    // Tahmin işlemciyi yorar: düşük öncelikle, istemci vazgeçerse yarıda bırakarak.
+    let work = move |stop| {
+        let request = PieceRequest {
+            far,
+            guess,
+            stop,
+            ..request
+        };
+        tiles.piece(&request)
+    };
+    match quietly(&api.pieces, work).await.flatten() {
+        Some(body) => ([(header::CONTENT_TYPE, kind)], body).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn close(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> Response {

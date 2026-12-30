@@ -78,9 +78,10 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 `src/seedmap.rs`, `/v1/servers/{server}/worlds/{world}/seed/{zoom}/{x}/{z}.png` (`Bearer`). Gezilmemiş yerler sürüm ve tohumdan hesaplanır, sunucu kapalıyken de. Gerekçe: [`docs/tohum.md`](../../docs/tohum.md).
 
-- `MapInfo.seeded` hazır olunca `true` olur. Ana dünya 1.18'den, Nether ve End 1.18.2'den beri; `level-type` normal, geniş biyom ya da amplified. Hiç açılmamış sunucuda `level-seed` yazılıysa o kullanılır.
-- **Kurallar:** ilk `Ask::Map`'te, oyunun veri üreticisi (`net.minecraft.data.Main`) en düşük öncelikle bir kez çalıştırılır; sunucu açılmaz, EULA gerekmez. Mojang'ın jar'ı bir sunucuda varsa ondan alınır, yoksa iner ve sonra silinir. Kalan `kurallar/<sürüm>/` 4–9 MB'tır. Burada yaklaşık 20 sn sürdü. Olmazsa on dakika yeniden denenmez.
+- `MapInfo.seeded` hazır olunca `true` olur. Bütün sürümlerde üç boyut da vardır, yalnızca 1.18 ve 1.18.1'in Nether ve End'i eksiktir; `level-type` normal, geniş biyom ya da amplified. Hiç açılmamış sunucuda `level-seed` yazılıysa o kullanılır.
+- **Kurallar** 1.17 ve öncesinde kodumuzdadır, hazırlık gerekmez. 1.18'den beri ilk `Ask::Map`'te, oyunun veri üreticisi (`net.minecraft.data.Main`) en düşük öncelikle bir kez çalıştırılır; sunucu açılmaz, EULA gerekmez. Mojang'ın jar'ı bir sunucuda varsa ondan alınır, yoksa iner ve sonra silinir. Kalan `kurallar/<sürüm>/` 4–9 MB'tır. Burada yaklaşık 20 sn sürdü. Olmazsa on dakika yeniden denenmez.
 - **Karolar** yalnızca istenince, en düşük öncelikli en çok iki iş parçacığında çizilir (burada 0,06–0,15 sn). İstek kesilirse çizim de durur. `tohum/` altında saklanır, 256 MB aşılınca en eskiler silinir. Sürümümüz, tohum ya da dokular değişince yeniden çizilir.
+- **3B:** ana dünyada hazırsa `solid` ve `far` adresleri gezilmemiş yerleri de doldurur; kayıtlı chunk'lar gerçektir, kalanı tahmindir (burada yakın 11 ms, uzak 30 ms). Böyle yerde artık 404 yerine parça gelir. Bu parçalar düşük öncelikle örülür, istek kesilirse yarıda bırakılır ve saklanmaz. Nether ve End'de yalnızca gerçek parça vardır.
 - `Ask::Places` hesaplanan yapıları da verir (`guess: true`); aynı türden kayıtlı bir yapıya 3 chunk'tan yakın olan elenir. Kenarı 16.384 bloğu geçen alanda ya da 20 sn'yi aşınca yalnızca kayıtlılar gelir. 16.000 blokluk alan burada ilk seferde 3 sn sürdü.
 - Mod ve veri paketinin değiştirdiği arazi hesaba katılmaz.
 
