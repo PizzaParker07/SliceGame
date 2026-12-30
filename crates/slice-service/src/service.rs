@@ -134,6 +134,8 @@ pub struct Data {
     pub backup_tried: Option<Instant>,
     /// Süreç varken dolu: başlarken yüklediği eklentiler.
     pub loaded: Option<Loaded>,
+    /// Rust: sonraki kurulum, dosyalar tamam olsa da en yenisini alsın.
+    pub refresh: bool,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -1203,6 +1205,8 @@ impl Service {
 
     fn start(&self, instance: &Arc<Instance>) -> Result<Reply> {
         self.not_closing()?;
+        // Kendi kilidinden önce: iki sunucu birbirini beklemesin.
+        let replacing = instance.game == Game::Rust && self.game_files_busy(&instance.id);
         let mut data = instance.lock();
         match data.state {
             State::Stopped | State::Crashed { .. } | State::Failed { .. } | State::NeedsEula => {}
@@ -1226,6 +1230,11 @@ impl Service {
             // Yarım kalan kurulum baştan yapılır.
             self.begin_install(instance, &mut data, None);
             return Ok(Reply::Done);
+        }
+        if replacing {
+            return Err(
+                "Rust'ın ortak dosyaları kuruluyor ya da güncelleniyor. Bitmesini bekleyin.".into(),
+            );
         }
         if instance.game == Game::Minecraft && !instance.eula_accepted() {
             if data.state != State::NeedsEula {
@@ -1547,6 +1556,7 @@ impl Data {
             busy: None,
             backup_tried: None,
             loaded: None,
+            refresh: false,
             invite_only: false,
             tps: None,
             restart: false,

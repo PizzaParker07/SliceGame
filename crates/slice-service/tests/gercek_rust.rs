@@ -104,7 +104,8 @@ async fn stop(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
     let asked = std::time::Instant::now();
     let stop = Ask::Stop { server: id.clone() };
     service.answer(stop).await.unwrap();
-    let state = until(events, id, |s| !matches!(s, State::Stopping)).await;
+    let ended = |s: &State| matches!(s, State::Stopped | State::Crashed { .. });
+    let state = until(events, id, ended).await;
     assert_eq!(state, State::Stopped);
     println!("{:?} içinde kapandı", asked.elapsed());
 }
@@ -234,5 +235,108 @@ fn the_real_server_installs_opens_and_survives_a_crash_of_the_service() {
         assert!(matches!(server.state, State::Crashed { .. }));
         stop(&service, &mut events, &id).await;
         assert!(saved(&id) > before, "arkada kalan dünya kaydedilmedi");
+    });
+}
+
+/// Önce ilk denemeyi çalıştırın. Ortak dosyalar eskiyse (SteamCMD: `-beta last-month`) gerçek
+/// güncelleme de denenir.
+#[test]
+#[ignore = "gerçek sunucuyu açar"]
+fn the_real_world_survives_a_backup_a_restore_and_an_update() {
+    const CUPBOARD: &str = "entity.find_entity cupboard.tool.deployed";
+    async fn cupboards(service: &Service, id: &ServerId) -> usize {
+        let ask = |line: &str| Ask::Console {
+            server: id.clone(),
+            line: line.into(),
+        };
+        service.answer(ask("say sayim")).await.unwrap();
+        service.answer(ask(CUPBOARD)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let ask = Ask::History {
+            server: id.clone(),
+            limit: 2000,
+        };
+        let Ok(Reply::History { lines }) = service.answer(ask).await else {
+            panic!("geçmiş yok");
+        };
+        let from = lines
+            .iter()
+            .rposition(|line| line.text == CUPBOARD)
+            .unwrap();
+        let rows = lines[from..].iter();
+        rows.filter(|line| line.text.starts_with("sv ")).count()
+    }
+    async fn done(events: &mut Receiver<Event>) {
+        let wait = async {
+            loop {
+                match events.recv().await {
+                    Ok(Event::BackupWork {
+                        work: Some(work), ..
+                    }) => println!("{work:?}"),
+                    Ok(Event::BackupWork { error, .. }) => return assert_eq!(error, None),
+                    _ => {}
+                }
+            }
+        };
+        timeout(Duration::from_secs(300), wait).await.unwrap();
+    }
+    async fn latest(service: &Service, id: &ServerId) -> String {
+        let ask = Ask::Backups { server: id.clone() };
+        let Ok(Reply::Backups { backups, .. }) = service.answer(ask).await else {
+            panic!("yedekler yok");
+        };
+        println!("{:?}", backups.last());
+        backups.last().unwrap().id.clone()
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        start(&service, &mut events, &id).await;
+        println!("{}", service.servers()[0].version);
+        let before = cupboards(&service, &id).await;
+        let spawn = Ask::Console {
+            server: id.clone(),
+            line: "entity.spawn cupboard.tool.deployed 10,60,10".into(),
+        };
+        service.answer(spawn.clone()).await.unwrap();
+        assert_eq!(cupboards(&service, &id).await, before + 1);
+        let back_up = Ask::BackUp { server: id.clone() };
+        service.answer(back_up).await.unwrap();
+        done(&mut events).await;
+        let backup = latest(&service, &id).await;
+        // Yedekten sonrası geri dönüşte kaybolmalı.
+        service.answer(spawn).await.unwrap();
+        assert_eq!(cupboards(&service, &id).await, before + 2);
+        stop(&service, &mut events, &id).await;
+        let restore = Ask::Restore {
+            server: id.clone(),
+            backup,
+        };
+        service.answer(restore).await.unwrap();
+        done(&mut events).await;
+        start(&service, &mut events, &id).await;
+        assert_eq!(cupboards(&service, &id).await, before + 1);
+        stop(&service, &mut events, &id).await;
+
+        let update = Ask::Update {
+            server: id.clone(),
+            version: None,
+        };
+        service.answer(update).await.unwrap();
+        done(&mut events).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if matches!(service.servers()[0].state, State::Installing { .. }) {
+            let settled = |s: &State| !matches!(s, State::Installing { .. });
+            assert_eq!(until(&mut events, &id, settled).await, State::Stopped);
+        }
+        start(&service, &mut events, &id).await;
+        println!("{}", service.servers()[0].version);
+        println!(
+            "güncellemeden sonra dolap: {}",
+            cupboards(&service, &id).await
+        );
+        println!("{}", service.servers()[0].version);
+        stop(&service, &mut events, &id).await;
     });
 }

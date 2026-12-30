@@ -74,6 +74,22 @@ Portlar:
 - Servis çöküp borunun öbür ucu kapansa da sunucu çalışmayı sürdürür.
 - Açılırken komut dinlemez; o sırada durdurulursa doğrudan kapatılır.
 
+## Yedek
+
+`src/rustsave.rs`; liste, plan ve geri dönüş Minecraft'ınkiyle aynı altyapıdır.
+
+- Oyunda "kaydı durdur" komutu yok. Açık sunucuda `server.save` bitince klasör yana kopyalanır, zip oradan yapılır; bunun için iki kat boş yer istenir.
+- Oyun `.sav` dosyasını yerinde yeniden yazar, SQLite dosyalarını özel kilitle tutar (dışarıdan açılamaz, `database is locked`). Bu yüzden her dosya kopyalanırken değişip değişmediğine bakılır, değiştiyse yinelenir; veritabanı kopyaları `quick_check` ile sınanır. Son yazılanlar `-wal` dosyasında olabilir, birlikte kopyalanır.
+- `Bundles` bağı, harita önbelleği ve RCON parolası yedeğe girmez. Geri dönüşte oyunun sürümü değişmez, dosyalar ortaktır.
+- Denendi: gerçek sunucuda dolap kur, açıkken yedekle, bir dolap daha kur, kapat, geri dön: ilk dolap duruyor, ikincisi yok.
+
+## Güncelleme
+
+- Steam'deki en yeni yapı `+app_info_update 1 +app_info_print 258550` ile öğrenilir (`branches` → `public` → `buildid`), 4 saniye sürer. Valve'ın `UpToDateCheck` adresi işe yaramıyor: eski sürüme de "güncel" diyor.
+- `Update` bütün Rust sunucuları kapalıyken çalışır, önce her birinin yedeğini alır, biri alınamazsa güncellemez.
+- Altı saatte bir bakılır, yeni sürüm varsa bütün Rust sunucularının konsoluna uyarı yazılır. Kendiliğinden güncellenmez.
+- **Güncelleme dünyayı sıfırlayabilir.** 2636'dan 2638'e geçerken kayıt biçiminin numarası 290'dan 291'e çıktı; oyun `...290.sav`'ı açmadı, yeni dünya kurdu. Dosya ve yedek duruyor ama yeni sürüm onları açamaz. Olunca konsola uyarı yazılır; öncesinden bilinemiyor.
+
 ## WebRCON
 
 `ws://127.0.0.1:<port>/<parola>`, `{"Identifier":n,"Message":"komut","Name":"SliceGame"}`.

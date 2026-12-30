@@ -26,6 +26,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--bekle") {
         std::thread::sleep(Duration::from_secs(60));
+    } else if args.iter().any(|arg| arg == "+app_info_print") {
+        // Çalışma dizini `<veri klasörü>/steam/komut`.
+        let build = latest(Path::new("../.."));
+        println!("\"branches\"\n{{\n\"public\"\n{{\n\"buildid\"\t\t\"{build}\"\n}}\n}}");
     } else if args.iter().any(|arg| arg == "+app_update") {
         steam(&args);
     } else {
@@ -66,6 +70,8 @@ impl Game {
                     .open("kayit.txt")
                     .unwrap();
                 writeln!(file, "{command}").unwrap();
+                fs::create_dir_all("server/dunya").unwrap();
+                fs::write("server/dunya/x.sav", "dünya").unwrap();
                 ["Saved 987 ents", "Saving complete", ""]
                     .map(|text| message(id, "Generic", text))
                     .into()
@@ -188,6 +194,12 @@ async fn game(args: Vec<String>) {
         }
         _ => {}
     }
+    if game.order == "eski-kayit" {
+        game.log(
+            "Warning",
+            "Couldn't load server/dunya/y.sav - file doesn't exist",
+        );
+    }
     game.log("Warning", "Missing EnvSync - creating");
     game.log("Generic", "Server startup complete");
     game.ready.send_replace(true);
@@ -241,6 +253,11 @@ async fn client(game: Arc<Game>, socket: tokio::net::TcpStream, password: String
     }
 }
 
+/// Steam'deki güncel yapı; testler `guncel.txt` ile yükseltir.
+fn latest(home: &Path) -> String {
+    fs::read_to_string(home.join("guncel.txt")).unwrap_or_else(|_| "27502668".into())
+}
+
 fn after<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let at = args.iter().position(|arg| arg == name)?;
     args.get(at + 1).map(String::as_str)
@@ -288,11 +305,16 @@ fn steam(args: &[String]) {
     fs::create_dir_all(folder.join("Bundles")).unwrap();
     fs::create_dir_all(folder.join("steamapps")).unwrap();
     fs::write(folder.join("Bundles/Bundles"), "sahte").unwrap();
+    // Güncellerken eskisinin yerine geçer.
+    let _ = fs::remove_file(folder.join(GAME));
     fs::copy(std::env::current_exe().unwrap(), folder.join(GAME)).unwrap();
     println!("\u{1b}[0m Update state (0x81) verifying update, progress: 50.00 (1 / 2)");
     fs::write(
         folder.join("steamapps/appmanifest_258550.acf"),
-        "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n\t\"buildid\"\t\t\"27502668\"\n}\n",
+        format!(
+            "\"AppState\"\n{{\n\t\"StateFlags\"\t\t\"4\"\n\t\"buildid\"\t\t\"{}\"\n}}\n",
+            latest(beside)
+        ),
     )
     .unwrap();
     let count = fs::read_to_string(beside.join("kurulum.txt")).unwrap_or_default();
