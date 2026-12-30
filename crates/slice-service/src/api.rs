@@ -256,6 +256,8 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Bans { .. }
                             | Ask::Things { .. }
                             | Ask::PlanWipe { .. }
+                            | Ask::RustSettings { .. }
+                            | Ask::SetRust { .. }
                             | Ask::Delete { .. }
                             | Ask::Allow { .. }
                             | Ask::Harms { .. }

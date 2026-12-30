@@ -23,6 +23,7 @@ use crate::{
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
     rustmaps::data_folder,
+    rustset,
     rustthings::Things,
     rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
@@ -71,7 +72,7 @@ impl Ports {
 
 /// Oyun bütün komut satırını kendisi böler ve `"` işaretini ayraç sayar: adın içindeki tırnak
 /// başka ayarları değiştirebiliyor (gerçek sunucuda denendi).
-fn quiet_name(name: &str) -> String {
+pub fn quiet_name(name: &str) -> String {
     let name = name.replace('"', "'");
     let name = name
         .trim_start_matches(['+', '-', ' '])
@@ -106,6 +107,12 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
     }
     if let Some(size) = record.world_size {
         set("server.worldsize", size.to_string());
+    }
+    for (name, value) in rustset::values(&record.rust) {
+        // Boş: kullanıcı sildi, oyunun varsayılanı kalsın.
+        if !value.is_empty() {
+            set(name, value);
+        }
     }
     if let (Some(plan), Some(at)) = (&record.wipe_plan, record.wipe_at) {
         // Oyuncular oyunun kendi sayacında ve sunucu listesinde görsün.
@@ -253,6 +260,8 @@ struct Watch<'a> {
     booted: bool,
     early: VecDeque<String>,
     ready: bool,
+    /// Ayarlar açılıştan sonra konsoldan da verildi; bazısı komut satırından alınmıyor.
+    applied: bool,
     /// Kendi isteğiyle kapanıyor.
     left: bool,
     next: i64,
@@ -281,6 +290,8 @@ struct Typed {
 const CHAT_ID: i64 = -1;
 const SAVE_ID: i64 = 1;
 const THINGS_ID: i64 = 3;
+/// Yanıtına bakılmayanlar.
+const SET_ID: i64 = 4;
 const QUIT_ID: i64 = 2;
 /// Düzenli sorular; her türden aynı anda tek soru olduğu için numaraları sabittir.
 const ROUTINE: [(i64, What); 6] = [
@@ -328,6 +339,7 @@ async fn supervise(
         booted: false,
         early: VecDeque::new(),
         ready: false,
+        applied: false,
         left: false,
         next: FIRST,
         typed: HashMap::new(),
@@ -651,6 +663,12 @@ impl Watch<'_> {
             return;
         }
         let Some(link) = &self.link else { return };
+        if !std::mem::replace(&mut self.applied, true) {
+            let settings = self.instance.lock().record.rust.clone();
+            for (name, value) in rustset::values(&settings) {
+                link.ask(SET_ID, &format!("{name} \"{value}\""));
+            }
+        }
         for what in (self.tracker).questions(Instant::now(), self.instance.watched()) {
             if let Some((id, _)) = ROUTINE.iter().find(|(_, own)| *own == what) {
                 link.ask(*id, what.command());

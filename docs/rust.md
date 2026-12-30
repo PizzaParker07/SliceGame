@@ -118,6 +118,26 @@ Portlar:
 - Yedeğe dönmek takvimi değiştirmez: yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
 - Oyunun kendi sayacına da söylenir (`wipetimer.wipeunixtimestampoverride`, `server.tags`). Değeri alıyor ama `printwipe` "WipeTimer not found!" dedi; oyunda göründüğü doğrulanmadı.
 
+## Ayarlar
+
+`src/rustset.rs`, `Ask::RustSettings` ve `Ask::SetRust`. 2638 sürümünde sınandı:
+
+- Konsoldan verilen ayar hemen işler ama yeniden başlatınca unutulur, `server.writecfg` de saklamaz. Bizde `slice.json`'da saklanır, her açılışta yeniden verilir.
+- Komut satırı `server.cfg`'den üstündür (wiki tersini yazıyor).
+- **`env.daylength` komut satırında sessizce yok sayılıyor.** Bu yüzden açılış bitince bütün ayarlar konsoldan da yazılır.
+- Açıklamada satır sonu `\n` diye yazılır, `"` işareti `'` olur.
+- Toplama oranı ayarı yok (yalnız Softcore kipinde), eklenti ister. Gece ve gündüzün uzunluğu ayrı ayarlanamıyor. `server.globalchat` artık yok.
+
+| Alan | Oyundaki adı | Varsayılan |
+|---|---|---|
+| `description`, `header_image`, `website` | `server.description`, `server.headerimage`, `server.url` | boş |
+| `pve` | `server.pve` | kapalı |
+| `day_minutes`, `time_passes` | `env.daylength`, `env.progresstime` | 80, açık |
+| `decay`, `upkeep` | `decay.scale`, `decay.upkeep` | 1, açık |
+| `radiation`, `events` | `server.radiation`, `server.events` | açık |
+| `idle_kick_minutes` | `server.idlekick` | 30 |
+| `max_team` | `relationshipmanager.maxteamsize` | 8 |
+
 ## WebRCON
 
 `ws://127.0.0.1:<port>/<parola>`, `{"Identifier":n,"Message":"komut","Name":"SliceGame"}`.

@@ -30,6 +30,7 @@ pub mod rules;
 mod rustmaps;
 mod rustrun;
 mod rustsave;
+mod rustset;
 mod rustthings;
 mod rusttrack;
 mod seedmap;
