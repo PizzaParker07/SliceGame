@@ -803,6 +803,27 @@ impl Shell {
                         })),
                     )
             });
+        let refresh = (server.game == Game::Rust && closed).then(|| {
+            self.glass(30.)
+                .relative()
+                .p(px(30.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(title(25., "Oyunu güncelle"))
+                .child(note(
+                    "Rust güncellenince oyuncular eski sunucuya giremez. Bütün Rust sunucuların kapalı olmalı; önce hepsinin yedeği alınır.",
+                ))
+                .child(
+                    calm("refresh", "Steam'den güncelle").on_click(cx.listener(|this, _, _, cx| {
+                        this.order(|server| Ask::Update {
+                            server,
+                            version: None,
+                        });
+                        cx.notify();
+                    })),
+                )
+        });
         let typed = self.text(Field::Erase) == server.name;
         let erase = self
             .glass(30.)
@@ -874,7 +895,7 @@ impl Shell {
                     .flex()
                     .items_start()
                     .gap(px(16.))
-                    .child(column().child(power).children(move_up))
+                    .child(column().child(power).children(move_up).children(refresh))
                     .child(column().child(left))
                     .child(column().children(guests).child(erase)),
             )

@@ -902,13 +902,10 @@ impl Shell {
         live.ask(Ask::Players { server: id }, Wait::Players);
         let rust = live.server().is_some_and(|s| s.game == Game::Rust);
         live.tiles.sea = rust;
+        if let Some(server) = live.current.clone() {
+            live.ask(Ask::Backups { server }, Wait::Backups);
+        }
         if let Some(server) = live.current.clone().filter(|_| !rust) {
-            live.ask(
-                Ask::Backups {
-                    server: server.clone(),
-                },
-                Wait::Backups,
-            );
             live.ask(
                 Ask::Plugins {
                     server: server.clone(),

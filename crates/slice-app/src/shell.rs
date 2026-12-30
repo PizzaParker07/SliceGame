@@ -51,11 +51,7 @@ pub enum Page {
 
 /// Rust sunucusunda da olan sayfalar.
 pub fn for_rust(page: Page) -> bool {
-    // Yedekler, servis Rust dünyasını yedekleyebilince açılacak.
-    !matches!(
-        page,
-        Page::Damage | Page::Plugins | Page::Worlds | Page::Backups
-    )
+    !matches!(page, Page::Damage | Page::Plugins | Page::Worlds)
 }
 
 const DOCK: [(Page, &str, u32, &str); 9] = [
