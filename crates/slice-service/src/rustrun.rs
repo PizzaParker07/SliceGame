@@ -30,7 +30,9 @@ use crate::{
     rustthings::Things,
     rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
-    steam, wipe, wipeplan,
+    steam,
+    wine::Wine,
+    wipe, wipeplan,
 };
 
 /// Oyunun verisi `server/<IDENTITY>/` altındadır.
@@ -132,23 +134,37 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
     args
 }
 
+/// `wine`: Mac'te Windows sunucusunu açan program.
 fn spawn(
     folder: &Path,
     game: &Path,
     args: &[OsString],
     carbon: Launch,
+    wine: Option<&Wine>,
 ) -> Result<tokio::process::Child> {
-    let mut command = Command::new(game.join(steam::GAME));
+    let program = steam::program(game);
+    let (mut command, extra) = match wine {
+        Some(wine) => {
+            // Carbon'un argümanlarındaki yollar da Wine'ın gördüğü gibi olmalı.
+            let seen = |arg: OsString| match Path::new(&arg).is_absolute() {
+                true => wine.path(Path::new(&arg)),
+                false => Ok(arg),
+            };
+            let extra: Result<Vec<_>> = carbon.args.into_iter().map(seen).collect();
+            (wine.open(&program)?, extra?)
+        }
+        None => (Command::new(program), carbon.args),
+    };
     command
         .args(args)
-        .args(carbon.args)
+        .args(extra)
         .envs(carbon.env)
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(target_os = "linux")]
-    {
+    if wine.is_none() {
         // Oyunun kendi `runds.sh` dosyasındaki gibi.
         let plugins = game.join("RustDedicated_Data/Plugins");
         let mut paths = vec![game.to_owned(), plugins.clone(), plugins.join("x86_64")];
@@ -175,9 +191,9 @@ impl Service {
             Ok(launched) => launched,
             Err(reason) => return State::Crashed { reason },
         };
-        instance.remember(child.id());
         let end = supervise(instance, child, input, &access, self.config().stop_after).await;
         instance.forget();
+        self.rest_wine().await;
         if end.spoiled {
             steam::mark_spoiled(self.home());
         }
@@ -223,8 +239,50 @@ impl Service {
                 ports.game, ports.query
             ),
         );
+        self.warn_about_memory(instance);
+        let wine = self.wine();
+        let _one = self.0.wine.lock().await;
+        if let Some(wine) = &wine {
+            // Kurulumda hazırlandı; silinmiş ya da eskimişse burada tamamlanır.
+            let mut show = |step: &str, _: f32| instance.show_step(step);
+            wine.prepare(self.web(), &mut show).await?;
+        }
         instance.show_step("Oyun dosyaları yükleniyor");
-        Ok((spawn(instance.folder(), &game, &args, carbon)?, access))
+        let child = spawn(instance.folder(), &game, &args, carbon, wine.as_ref())?;
+        // Kilit bırakılmadan: kapanan başka sunucu Wine'ı bunun altından kapatmasın.
+        instance.remember(child.id());
+        Ok((child, access))
+    }
+
+    /// Son Rust sunucusu da kapandıysa Wine'ın arkada kalan süreçlerini kapatır.
+    async fn rest_wine(&self) {
+        let Some(wine) = self.wine() else { return };
+        let _one = self.0.wine.lock().await;
+        let open = |instance: &Arc<Instance>| {
+            let data = instance.lock();
+            instance.game == slice_proto::Game::Rust
+                && (instance.is_remembered() || data.orphan.is_some_and(Running::alive))
+        };
+        if !self.all().iter().any(open) {
+            wine.rest().await;
+        }
+    }
+
+    /// Sınır koymaz: takas alanıyla da açılabilir, ama yavaşlığın nedeni bilinsin.
+    fn warn_about_memory(&self, instance: &Instance) {
+        const LOW: u64 = 4 << 30;
+        let free = sysinfo::System::new().ok().map(|mut system| {
+            system.refresh_memory();
+            system.available_memory()
+        });
+        if let Some(free) = free.filter(|free| *free > 0 && *free < LOW) {
+            let text = format!(
+                "Boş bellek az: {} MB. Rust sunucusu 3000 metrelik haritada birkaç GB ister, \
+                 yavaş açılabilir ya da kapanabilir.",
+                free >> 20
+            );
+            instance.say(LineKind::Warn, text);
+        }
     }
 
     /// Servis çökünce arkada kalan süreç. Rust, SIGTERM gelince dünyayı kaydetmeden çıkar; önce
@@ -240,7 +298,9 @@ impl Service {
             if orphan.alive() {
                 instance.say(LineKind::Warn, LOST.into());
             }
-            return orphan.close(Duration::from_secs(5).min(patience)).await;
+            orphan.close(Duration::from_secs(5).min(patience)).await;
+            instance.forget();
+            return self.rest_wine().await;
         }
         orphan.close(patience).await;
     }
@@ -277,6 +337,9 @@ struct Watch<'a> {
     applied: bool,
     /// Kendi isteğiyle kapanıyor.
     left: bool,
+    /// Kullanıcı konsoldan kapattı. Windows sürümü kapanışı ayrı satırla söylemiyor.
+    asked: Option<Instant>,
+    last: String,
     next: i64,
     /// Kullanıcının yanıtı beklenen komutları.
     typed: HashMap<i64, Typed>,
@@ -354,6 +417,8 @@ async fn supervise(
         ready: false,
         applied: false,
         left: false,
+        asked: None,
+        last: String::new(),
         next: FIRST,
         typed: HashMap::new(),
         asks: HashMap::new(),
@@ -454,7 +519,7 @@ async fn supervise(
         State::Stopped
     } else if let Some(reason) = watch.fatal {
         State::Crashed { reason }
-    } else if watch.left || watch.ready && status.is_some_and(|status| status.success()) {
+    } else if watch.left() || watch.ready && status.is_some_and(|status| status.success()) {
         // Konsoldan `quit` ya da `restart` yazılmış. Oyun kaydettikten sonra kendini SIGKILL ile
         // kapatıyor, çıkış koduna bakılmaz.
         State::Stopped
@@ -533,6 +598,7 @@ impl Watch<'_> {
         if let Some(death) = rustdeath::read(&line, now_ms()) {
             self.death(death);
         }
+        self.last.clone_from(&line);
         let failed = line.contains("Exception") && !line.starts_with(' ');
         if failed {
             self.note(&line);
@@ -754,7 +820,20 @@ impl Watch<'_> {
         }
     }
 
+    /// Çökmedi, istenerek kapandı.
+    fn left(&self) -> bool {
+        const CLOSING: Duration = Duration::from_secs(120);
+        self.left
+            || self.asked.is_some_and(|at| at.elapsed() < CLOSING)
+            // Kapanırken yazdığı son satır; oyun içinden kapatılınca da budur.
+            || self.ready && self.last == "Config Saved"
+    }
+
     fn typed(&mut self, command: String) {
+        let word = command.split(' ').next().unwrap_or("");
+        if matches!(word, "quit" | "global.quit" | "restart" | "global.restart") {
+            self.asked = Some(Instant::now());
+        }
         self.instance.say(LineKind::Command, command.clone());
         let warn = |text: &str| self.instance.say(LineKind::Warn, text.into());
         if !self.ready {

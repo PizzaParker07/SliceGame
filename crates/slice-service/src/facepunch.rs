@@ -18,6 +18,7 @@ use crate::{
     rusttrack::{self, quoted, steam_id},
     service::{Installed, Instance, Service},
     steam,
+    wine::{self, Wine},
 };
 
 const PLACES: &str = "slice-yerler.json";
@@ -158,7 +159,14 @@ impl Service {
             None => {
                 self.shared_files_free()?;
                 let free = self.config().free_space;
-                steam::install(self.web(), self.home(), free, &mut *report).await?
+                let wine = self.wine();
+                if let Some(wine) = &wine {
+                    crate::backup::check_space(free(self.home()), wine::NEEDED)?;
+                    let _one = self.0.wine.lock().await;
+                    wine.prepare(self.web(), &mut *report).await?;
+                }
+                let foreign = wine.is_some();
+                steam::install(self.web(), self.home(), free, foreign, &mut *report).await?
             }
         };
         drop(turn);
@@ -213,6 +221,16 @@ impl Service {
                 && matches!(other.lock().state, State::Installing { .. })
         };
         self.all().iter().any(installing)
+    }
+
+    /// Sunucuyu açan Wine; gerekmiyorsa `None`.
+    pub(crate) fn wine(&self) -> Option<Wine> {
+        Wine::of(self.home(), self.config().rust_wine.as_deref())
+    }
+
+    /// Oyun dosyaları Windows'un mu? Carbon'un paketi de ona göredir.
+    pub(crate) fn rust_is_windows(&self) -> bool {
+        self.wine().is_some() || steam::is_windows_game(&steam::game_folder(self.home()))
     }
 
     /// Ortak dosyalar değişirken hiçbir Rust sunucusu onları kullanıyor olmasın.

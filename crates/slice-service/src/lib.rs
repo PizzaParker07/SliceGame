@@ -47,6 +47,7 @@ pub mod software;
 mod steam;
 mod textures;
 pub mod track;
+mod wine;
 mod wipe;
 mod wipeplan;
 mod work;

@@ -64,6 +64,8 @@ pub struct Config {
     pub local_only: bool,
     /// Sıfırlama duyurusundan sonra kapatmadan önce beklenen süre.
     pub wipe_notice: Duration,
+    /// Rust sunucusu Mac'teki gibi bu Wine ile açılsın; Mac'i Linux'ta denemek için.
+    pub rust_wine: Option<PathBuf>,
 }
 
 impl Config {
@@ -77,6 +79,7 @@ impl Config {
             plugin_locked: |_| false,
             local_only: false,
             wipe_notice: Duration::from_secs(15),
+            rust_wine: None,
         }
     }
 }
@@ -292,6 +295,13 @@ impl Instance {
         }
     }
 
+    /// Kaydı yazılmış süreç hâlâ yaşıyor mu?
+    pub fn is_remembered(&self) -> bool {
+        let text = fs::read(self.folder.join(RUNNING)).ok();
+        let running = text.and_then(|text| serde_json::from_slice::<Running>(&text).ok());
+        running.is_some_and(Running::alive)
+    }
+
     pub fn forget(&self) {
         let _ = fs::remove_file(self.folder.join(RUNNING));
     }
@@ -482,6 +492,8 @@ pub struct Inner {
     java: tokio::sync::Mutex<()>,
     /// Rust sunucularının ortak dosyalarına aynı anda tek SteamCMD dokunsun.
     pub(crate) steam: tokio::sync::Mutex<()>,
+    /// Wine öneki hazırlanırken ya da kapatılırken sunucu açılmasın.
+    pub(crate) wine: tokio::sync::Mutex<()>,
     /// Steam'de son görülen yapı; 0: bakılmadı.
     pub(crate) rust_latest: AtomicU32,
     closing: AtomicBool,
@@ -551,6 +563,7 @@ impl Service {
             events,
             java: tokio::sync::Mutex::new(()),
             steam: tokio::sync::Mutex::new(()),
+            wine: tokio::sync::Mutex::new(()),
             rust_latest: AtomicU32::new(0),
             closing: AtomicBool::new(false),
             retired: tokio::sync::Notify::new(),

@@ -41,6 +41,8 @@ fn home() -> PathBuf {
 fn open() -> (Service, Receiver<Event>) {
     let service = Service::open(Config {
         local_only: true,
+        // Mac'teki yolu Linux'ta denemek için: `SLICE_RUST_WINE=/usr/bin/wine`.
+        rust_wine: std::env::var_os("SLICE_RUST_WINE").map(Into::into),
         ..Config::new(home())
     })
     .unwrap();

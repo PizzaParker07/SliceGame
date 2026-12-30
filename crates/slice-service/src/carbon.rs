@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{Result, files};
+use crate::{Result, files, steam};
 
 pub const FOLDER: &str = "carbon";
 const OFF: &str = ".kapali";
@@ -298,11 +298,8 @@ impl Carbon {
         let _ = fs::remove_dir_all(&staged.0);
         fs::create_dir(&staged.0).map_err(fail)?;
         unpack(archive, &staged.0)?;
-        let hook = if cfg!(windows) {
-            HOOK[0]
-        } else {
-            "libdoorstop.so"
-        };
+        let windows = steam::is_windows_game(game);
+        let hook = if windows { HOOK[0] } else { "libdoorstop.so" };
         for needed in [ENTRY, hook] {
             if !staged.0.join(needed).is_file() {
                 return Err("Carbon paketi beklenen biçimde değil, kurulmadı.".into());
@@ -310,7 +307,7 @@ impl Carbon {
         }
         let text = serde_json::to_vec_pretty(version).map_err(|e| e.to_string())?;
         files::write_atomic(&staged.0.join(VERSION), &text)?;
-        if cfg!(windows) {
+        if windows {
             place_hook(&staged.0.join(HOOK[0]), game)?;
         }
         self.quiet(true)?;
@@ -495,7 +492,7 @@ impl Carbon {
             game.into(),
         ]
         .into();
-        if cfg!(windows) {
+        if steam::is_windows_game(game) {
             // Araya giren DLL ortak klasördedir ve orada kapalıdır; yalnızca bu sunucu açar.
             launch.args.extend([
                 "--doorstop-enabled".into(),
