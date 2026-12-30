@@ -4,6 +4,8 @@
 //! SteamCMD iken davranışını kurulum klasörünün yanındaki `sahte-steam.txt` belirler, sonra o
 //! klasöre kendisini `RustDedicated` adıyla kopyalar.
 //!
+//! Windows dosyaları istenirse (Mac'teki gibi Wine ile) adı `RustDedicated.exe` olur.
+//!
 //! Sunucu iken davranışını çalışma dizinindeki `sahte.txt` belirler; argümanlarını `args.txt`,
 //! kaydettiğini `kayit.txt` dosyasına yazar.
 
@@ -462,9 +464,11 @@ fn steam(args: &[String]) {
     fs::write(folder.join("Bundles/Bundles"), "sahte").unwrap();
     fs::create_dir_all(folder.join("cfg/ai")).unwrap();
     fs::write(folder.join("cfg/ai/bot"), "sahte").unwrap();
+    let foreign = after(args, "+@sSteamCmdForcePlatformType") == Some("windows");
+    let game = if foreign { "RustDedicated.exe" } else { GAME };
     // Güncellerken eskisinin yerine geçer.
-    let _ = fs::remove_file(folder.join(GAME));
-    fs::copy(std::env::current_exe().unwrap(), folder.join(GAME)).unwrap();
+    let _ = fs::remove_file(folder.join(game));
+    fs::copy(std::env::current_exe().unwrap(), folder.join(game)).unwrap();
     println!("\u{1b}[0m Update state (0x81) verifying update, progress: 50.00 (1 / 2)");
     fs::write(
         folder.join("steamapps/appmanifest_258550.acf"),

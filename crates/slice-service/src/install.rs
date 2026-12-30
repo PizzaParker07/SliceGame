@@ -36,6 +36,8 @@ pub struct Sources {
     pub items: String,
     /// SteamCMD'nin paketleri.
     pub steam: String,
+    /// Mac için Wine.
+    pub wine: String,
     /// Carbon'un sürüm listesi.
     pub carbon_builds: String,
     /// Kararlı yapının dosyaları ve özetleri.
@@ -65,6 +67,7 @@ impl Default for Sources {
             neoforge: "https://maven.neoforged.net/releases".into(),
             items: "https://mcitemgallery.com".into(),
             steam: "https://steamcdn-a.akamaihd.net/client/installer".into(),
+            wine: "https://github.com/Gcenx/macOS_Wine_builds/releases/download".into(),
             carbon_builds: "https://api.carbonmod.gg/releases".into(),
             carbon_release:
                 "https://api.github.com/repos/CarbonCommunity/Carbon/releases/tags/production_build"

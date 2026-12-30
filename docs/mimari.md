@@ -21,6 +21,7 @@ slice-app (GPUI arayüzü)  ⇄  slice-service (arka plan servisi)  →  oyun su
 - Minecraft EULA'sını hiçbir kod kullanıcının yerine onaylamaz. `eula.txt` yalnızca `AcceptEula` iletisiyle yazılır.
 - İndirilen dosyanın özeti (hash) kaynağın verdiğiyle karşılaştırılır; tutmazsa dosya silinir.
 - Rust sunucularının oyun dosyaları tek kopyadır (`rust/`), sunucunun klasöründe yalnızca oraya giden bir bağ durur (bkz. docs/rust.md).
+- Mac'te Rust sunucusu Wine ile açılır. Wine bizim pakete girmez, kullanıcı kurunca `wine/` altına iner (bkz. docs/rust.md, "Mac").
 - Bilinmeyen değer `None` olur, uydurulmaz.
 - `slice-proto` değişikliği iki tarafı da etkiler: önce ana sohbette konuşulur.
 

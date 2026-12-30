@@ -29,11 +29,8 @@ const NAME: &str = "Carbon";
 const PAGE: &str = "https://carbonmod.gg";
 /// Kararlı yapının adı. Aynı ad altında yenilenir; bu yüzden özet her seferinde sorulur.
 const BUILD: &str = "production_build";
-const PACKAGE: &str = if cfg!(windows) {
-    "Carbon.Windows.Release.zip"
-} else {
-    "Carbon.Linux.Release.tar.gz"
-};
+const WINDOWS: &str = "Carbon.Windows.Release.zip";
+const LINUX: &str = "Carbon.Linux.Release.tar.gz";
 /// GitHub anahtarsız saatte 60 soruya izin verir.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
@@ -70,12 +67,15 @@ struct Asset {
 }
 
 /// `files`: paketin inebileceği tek adres.
-fn offer(builds: Vec<Build>, release: Release, files: &str) -> Result<Offer> {
+fn offer(builds: Vec<Build>, release: Release, files: &str, windows: bool) -> Result<Offer> {
     let version = builds.into_iter().find(|build| build.name == BUILD);
     let version = version
         .ok_or("Carbon'un kararlı sürümü bulunamadı.")?
         .version;
-    let asset = release.assets.into_iter().find(|a| a.name == PACKAGE);
+    let asset = release
+        .assets
+        .into_iter()
+        .find(|a| a.name == if windows { WINDOWS } else { LINUX });
     let asset = asset.ok_or("Carbon'un bu bilgisayara uyan paketi bulunamadı.")?;
     let sha256 = asset
         .digest
@@ -95,7 +95,8 @@ fn offer(builds: Vec<Build>, release: Release, files: &str) -> Result<Offer> {
 }
 
 impl Web {
-    async fn carbon(&self) -> Result<Offer> {
+    /// `windows`: oyunun kurulu olduğu sistem; hizmet süresince değişmez.
+    async fn carbon(&self, windows: bool) -> Result<Offer> {
         let kept = || self.carbon.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((at, offer)) = &*kept()
             && at.elapsed() < FRESH
@@ -107,7 +108,7 @@ impl Web {
             self.json(&sources.carbon_builds),
             self.json(&sources.carbon_release),
         )?;
-        let offer = offer(builds, release, &sources.carbon_files)?;
+        let offer = offer(builds, release, &sources.carbon_files, windows)?;
         *kept() = Some((Instant::now(), offer.clone()));
         Ok(offer)
     }
@@ -462,7 +463,8 @@ impl Service {
     /// açılışa yetişir. Kurarken yeniden sorulduğu için eski bilgi yanlış paket kurdurmaz.
     async fn carbon_offer(&self) -> Option<Offer> {
         let service = self.clone();
-        let asked = tokio::spawn(async move { service.web().carbon().await });
+        let asked =
+            tokio::spawn(async move { service.web().carbon(service.rust_is_windows()).await });
         if let Ok(Ok(Ok(offer))) = tokio::time::timeout(PATIENCE, asked).await {
             return Some(offer);
         }
@@ -472,7 +474,7 @@ impl Service {
     }
 
     async fn install_carbon(&self, job: &Arc<Job>, version: &str) -> Result<()> {
-        let offer = self.web().carbon().await?;
+        let offer = self.web().carbon(self.rust_is_windows()).await?;
         if offer.version != version {
             return Err("Carbon'un yeni sürümü çıktı. Ekranı yenileyip yeniden deneyin.".into());
         }
@@ -581,7 +583,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({"assets": [
             {"name": "Carbon.Linux.Debug.tar.gz", "size": 1, "digest": "sha256:yanlis",
              "browser_download_url": url},
-            {"name": PACKAGE, "size": 7, "digest": digest, "browser_download_url": url},
+            {"name": LINUX, "size": 7, "digest": digest, "browser_download_url": url},
         ]}))
         .unwrap()
     }
@@ -598,21 +600,22 @@ mod tests {
         };
         let good = "https://github.com/CarbonCommunity/Carbon/releases/download/x";
         let from = "https://github.com/CarbonCommunity/Carbon/releases/download/";
-        let found = offer(builds(), release(Some("sha256:ab"), good), from).unwrap();
+        let found = offer(builds(), release(Some("sha256:ab"), good), from, false).unwrap();
         assert_eq!(
             (found.version.as_str(), found.sha256.as_str()),
             ("2.0.274", "ab")
         );
-        assert!(offer(builds(), release(None, good), from).is_err());
-        assert!(offer(builds(), release(Some("md5:ab"), good), from).is_err());
+        assert!(offer(builds(), release(None, good), from, false).is_err());
+        assert!(offer(builds(), release(Some("md5:ab"), good), from, false).is_err());
         assert!(
             offer(
                 builds(),
                 release(Some("sha256:ab"), "https://baska.net/x"),
-                from
+                from,
+                false
             )
             .is_err()
         );
-        assert!(offer(Vec::new(), release(Some("sha256:ab"), good), from).is_err());
+        assert!(offer(Vec::new(), release(Some("sha256:ab"), good), from, false).is_err());
     }
 }

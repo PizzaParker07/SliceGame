@@ -6,7 +6,7 @@ Yanıtların aslı: `crates/slice-service/tests/veri-rust/*.jsonl`. Burada yazma
 ## Kurulum
 
 - SteamCMD, `+force_install_dir <klasör> +login anonymous +app_update 258550 validate +quit`. İndirme 1,4 GB, disk 5,3 GB. Hesap gerekmez. SteamCMD Valve'ın adresinden iner, pakete konmaz. Linux'ta 32 bit kütüphane ister (`lib32gcc-s1`).
-- Windows ve Linux'ta var. **Mac'te yok** (Steam'deki Mac deposu boş): Mac'te kurulum başlamadan açıkça söylenir.
+- Facepunch sunucuyu Windows ve Linux için yayımlıyor, Mac deposu boş. Mac'te Windows sunucusu Wine ile açılır, bkz. [Mac](#mac).
 - Dosyalar bütün Rust sunucularında aynıdır; bir kez iner. Sunucunun kendi verisi `server/<identity>/` altındadır.
 - Facepunch 12 GB boş bellek önerir. 1500 metrelik boş dünya 2,6 GB tuttu; ilk açılış ~100 sn, dünya kayıtlıyken 22 sn.
 
@@ -320,3 +320,57 @@ Oyun, botların davranışını da **çalışma dizininden** okuyor: `cfg/ai/` (
 3. **Arayüz**: ana sohbet.
 
 Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, izin listesi, Rust+ portunu isteyene açmak. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.
+
+## Mac
+
+`src/wine.rs`. Mac'te Facepunch'ın **Windows** sunucusu [Wine](https://www.winehq.org) ile açılır. Kurulum, konsol, yedek, sıfırlama, harita ve eklentiler aynı koddur; Wine yalnızca açılışta ve kapanışta araya girer.
+
+### Nasıl çalışır
+
+- Wine ayrı bir programdır, lisansı LGPL. **Bizim pakete girmez.** Yalnızca Mac'te Rust sunucusu kurulurken Gcenx'in derlemesinden iner (`wine-stable` 11.0_1); sürüm ve özet kodda sabittir, özet tutmazsa kurulmaz.
+- Her şeyi `<veri klasörü>/wine/` altındadır: `program/` Wine'ın kendisi, `onek/` sanal Windows, `ev/` boş ev klasörü. `/Applications`'a yazılmaz, yönetici parolası istenmez.
+- Oyunu SteamCMD'nin Mac sürümü indirir, `+@sSteamCmdForcePlatformType windows` ile.
+- Apple işlemcide Rosetta gerekir. **Biz kurmayız:** lisansını kullanıcı onaylamalı. Yoksa kurulum başlamadan `softwareupdate --install-rosetta` komutu söylenir.
+- Wine'ın `Z:` (bütün disk) sürücüsü kaldırılır; yalnız `C:` (önek) ve `S:` (veri klasörü) kalır. Bu yanlışlıkla erişimi önler, güvenlik duvarı değildir: Wine içindeki program isterse sistemin dosyalarına yine ulaşabilir.
+- Wine temiz ortamla açılır. `TMPDIR` geçirilmez, Wine 9 onunla çöküyor.
+- Ekran sürücüsü `null`: pencere açılmaz. Bu ayar olmadan ve ekran yokken sunucu `Failed to create batch mode window` yazıp duruyor.
+- Kapanış: RCON'dan `server.save`, `quit`. Son Rust sunucusu da kapanınca `wineserver -k` yalnız bizim önekimiz için çalışır; kullanıcının kendi Wine'ına dokunulmaz.
+- Windows sürümü kapanırken `Server Shutting Down` satırını yazmıyor; olağan kapanış son satırdan (`Config Saved`) ya da konsola `quit` yazılmış olmasından anlaşılır.
+- Carbon'un Windows paketi kurulur; `winhttp=n,b` ile oyunun yanındaki `winhttp.dll` yüklenir.
+
+### Ne denendi
+
+**Hiçbiri Mac'te denenmedi.** Aynı kod yolu Linux'ta Wine 9.0 ile, gerçek Windows sunucusuyla (2638, 1000 metre) ve servis üzerinden çalıştırıldı:
+
+| Deneme | Sonuç |
+|---|---|
+| Windows deposunu SteamCMD ile indirme, iptal, sürdürme | çalıştı |
+| Açılış, konsol, sohbet, `fps`, yasaklama, harita, önemli yerler | çalıştı |
+| Kaydederek kapanış (2,5 sn), geride süreç kalmaması | çalıştı |
+| Servis çökünce sunucunun yaşaması, yeniden tanınıp kaydedilerek kapatılması | çalıştı |
+| Açıkken yedek, geri dönüş, sıfırlama (126 sn), 12 ayar, yetkililer | çalıştı |
+| Carbon'un Windows paketi: kurulum, eklenti derleme, yeniden yükleme, hata satırı | çalıştı |
+
+Bilinmeyenler, önem sırasıyla:
+
+1. **Steam bağlantısı Wine'da görülmedi** (`SteamServer Connected` satırı). Deneme ortamı Steam'e doğrudan çıkışa izin vermiyor; Linux sunucusu da orada vekil ayarı olmadan aynı hatayı veriyor, yani neden Wine olmayabilir. Bağlanamayan sunucuya oyuncu giremez.
+2. Hile korumasının (EAC) sunucu tarafı Wine'da oyuncu kabul ediyor mu? Günlükte hata yok, oyuncuyla denenmedi. Mac'te Rust sunucusunu Wine ile açtığını yazan kimse bulunamadı.
+3. Wine paketi indirilip bakıldı: özeti Homebrew'unkiyle aynı, `wine` x86_64 ve yeri kodun beklediği gibi (açılmış hâli 816 MB). Dosyanın adı Homebrew'dakinden farklıdır: `wine-stable-11.0_1-macos-x64.tar.xz`. **Mac'te açılmadı.**
+4. SteamCMD'nin Mac sürümü, Rosetta denetimi ve Mac'teki hız denenmedi. Kodun Mac için derlendiği tür denetimiyle görüldü.
+
+Linux'ta yinelemek için (Wine gerekir):
+
+```bash
+SLICE_RUST_WINE=/usr/bin/wine SLICE_RUST_EV=/bos/klasor cargo test -p slice-service --test gercek_rust -- --ignored --nocapture --test-threads 1
+```
+
+### Bilinen sorunlar
+
+- **Paket imzalı değil.** Homebrew aynı paketi 1 Eylül 2026'da "Gatekeeper denetiminden geçmiyor" diye devre dışı bıraktı. Bizim indirdiğimiz dosyaya macOS karantina işareti koymadığı için açılması beklenir, ama denenmedi. Engellenirse biz işareti kaldırmayız, kullanıcıya söyleriz. Kullanıcı kurulum ekranında inmesine izin vermeden Wine indirilmez.
+- Apple, Rosetta'nın genel desteğini macOS 27 ile bitiriyor (<https://developer.apple.com/news/?id=w5ngl9k2>). macOS 28'de bu yol çalışmayabilir.
+- `ROSETTA_ADVERTISE_AVX=1` veriliyor (macOS 15 ve sonrası). Apple'ın belgesinde yok, toplulukta kullanılıyor; gerekip gerekmediği denenmedi.
+- Mac'te Wine, takılı diskler için kendiliğinden yeni sürücü açabilir; denenmedi.
+
+### Yedek yol (araştırma notu, yapılmadı)
+
+Linux sunucusunu küçük bir Linux sanal makinesinde açmak: Apple'ın Virtualization çatısı, içinde "Rosetta for Linux" ile x86-64 programı. Wine'dan daha uygun bir ortam, ama sanal makine diski, ağ köprüsü (oyunun UDP portu) ve imzalı bir yardımcı program ister. Rosetta'ya bağlılığı da sürer.

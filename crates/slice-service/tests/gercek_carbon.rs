@@ -131,6 +131,8 @@ async fn carbon_runs_in_the_real_game() {
     let home = PathBuf::from(std::env::var_os("SLICE_RUST_EV").expect("SLICE_RUST_EV boş"));
     let mut config = Config {
         local_only: true,
+        // Mac'teki yolu Linux'ta denemek için: `SLICE_RUST_WINE=/usr/bin/wine`.
+        rust_wine: std::env::var_os("SLICE_RUST_WINE").map(Into::into),
         ..Config::new(home.clone())
     };
     if let Ok(from) = std::env::var("SLICE_CARBON") {
