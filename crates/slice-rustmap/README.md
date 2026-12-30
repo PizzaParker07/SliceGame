@@ -44,6 +44,35 @@ Hız (4000 metre, tek iş parçacığı, 4 çekirdekli bulut makinesi, yanda Rus
 - Ormanımız daha koyu, denizimiz daha mavi ve kıyısı açıktır. Bizde kaya gölgeleri dağları daha
   kalabalık gösterir.
 
+## İnşaat yasağı katmanı
+
+```rust
+let ust = map.no_build(0, -1, 0);      // Option<Vec<u8>>, karonun üstüne konacak saydam PNG
+let tam = map.no_build_complete();     // false ise ekranda "yaklaşık" denmeli
+```
+
+![Yasak yerler kırmızı](../../docs/gorseller/rustmap-yasak.jpg)
+
+- Yasak topolojide yazmaz: önemli yerlerin çevresindeki görünmez engellerden gelir (limanda 250 metre
+  yarıçap). Ölçüleri `src/engeller.txt` içindedir; yerleri haritadaki prefab'lardan okunur.
+- Yol ve ray kuralı oyunun kodundandır: temelin ortası ya da bir köşesi yol veya ray topolojisine
+  değmemeli. Oyunun yükseklik toleransı hesaba katılmaz.
+- Gerçek sunucularda 4 metrede bir, oyunun kendi çarpışma sorgusuyla sınandı. Sınanan harita tabloya
+  katılmadan: 1500, 3000 ve 3500 metrede karadaki yasağın %97 – 99'u bulundu, gösterilenin %98 – 99,7'si
+  gerçekten yasaktı. Gerçek oyuncuyla temel koyarak denenmedi.
+- Yoktur: hurda yığını, dalış noktası gibi yer değiştirenler; oyuncuların dolapları; 1,5 metreden derin
+  su; zeminin eğimi ya da kayaya girme gibi öteki kurma kuralları.
+- Tabloda olmayan önemli yer varsa (oyuna yeni eklenen, elle yapılmış harita)
+  `no_build_complete()` `false` döner ve o yerin yalnızca düzlenmiş zemini gösterilir. Bugün eksik olan
+  tek kara türü `desert_military_base_d`. Oyun güncellenince tablo yeniden ölçülmelidir.
+
+## Harita ızgarası
+
+Oyunun `MapHelper` işleviyle 1500, 3000, 3500 ve 4000 metrede 404'er noktada karşılaştırıldı, hepsi tuttu.
+
+- `n = floor(boy / 146.28572 + 0.001)`, hücre kenarı `floor(boy / n)` metre.
+- Sol üst (kuzeybatı) köşe A0'dır. Harf doğuya (Z'den sonra AA), sayı güneye ve sıfırdan ilerler.
+
 ## 3B arazi
 
 ```rust

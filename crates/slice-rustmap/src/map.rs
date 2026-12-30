@@ -8,6 +8,7 @@ use slice_proto::solid::Piece;
 
 use crate::draw::{SIDE, Tile};
 use crate::file::{Error, MapFile};
+use crate::no_build::NoBuild;
 use crate::rocks::{self, Rock};
 use crate::solid;
 use crate::terrain::Terrain;
@@ -23,6 +24,7 @@ const DRAWING: u32 = 2;
 pub struct RustMap {
     terrain: Terrain,
     rocks: Vec<Rock>,
+    no_build: NoBuild,
     cache: PathBuf,
 }
 
@@ -46,6 +48,7 @@ impl RustMap {
         fs::create_dir_all(&cache)?;
         Ok(Self {
             rocks: rocks::find(&map.prefabs),
+            no_build: NoBuild::new(&map),
             terrain: Terrain::new(map),
             cache,
         })
@@ -92,10 +95,31 @@ impl RustMap {
         let corner = |v: i32| (i64::from(v) * wide) as f64;
         let metres = wide as f64 / SIDE as f64;
         let tile = Tile::new(&self.terrain, &self.rocks, corner(x), corner(z), metres);
-        let png = encode(&tile.paint())?;
+        let png = encode(&tile.paint(), png::ColorType::Rgb)?;
         // Disk doluysa karo yine gösterilir. Yarım yazılan dosya yukarıda anlaşılır.
         let _ = fs::write(path, &png);
         Some(png)
+    }
+
+    /// İnşaat yasağı olan yerler, [`tile`](Self::tile) ile aynı adreste saydam PNG. Karoda hiç yasak
+    /// yoksa `None`. Saklanmaz, her çağrıda çizilir.
+    ///
+    /// Yeri değişen engeller (hurda yığını, dalış noktası, oyuncunun kurduğu dolap) yoktur.
+    pub fn no_build(&self, zoom: u8, x: i32, z: i32) -> Option<Vec<u8>> {
+        let wide = i64::from(METRES) << zoom.min(self.max_zoom());
+        if zoom > self.max_zoom() || !self.inside(wide, x) || !self.inside(wide, z) {
+            return None;
+        }
+        let corner = [x, z].map(|v| (i64::from(v) * wide) as f64);
+        let metres = wide as f64 / SIDE as f64;
+        let picture = self.no_build.paint(&self.terrain, corner, metres, SIDE)?;
+        encode(&picture, png::ColorType::Rgba)
+    }
+
+    /// [`no_build`](Self::no_build) bütün önemli yerleri biliyor mu. Değilse (oyuna yeni eklenen ya da
+    /// elle yapılmış haritadaki bir yer) gösterilen yasak eksiktir: "yaklaşık" denmeli.
+    pub fn no_build_complete(&self) -> bool {
+        self.no_build.complete
     }
 
     /// 3B parça: 128×128 metre, adresi zoom 0 karosununkiyle aynı. Alanın dışında `None`.
@@ -114,14 +138,14 @@ impl RustMap {
     }
 }
 
-fn encode(rgb: &[u8]) -> Option<Vec<u8>> {
+fn encode(pixels: &[u8], colour: png::ColorType) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, SIDE as u32, SIDE as u32);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_color(colour);
     encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(rgb).ok()?;
+    writer.write_image_data(pixels).ok()?;
     writer.finish().ok()?;
     Some(out)
 }
