@@ -8,10 +8,9 @@ Bizim farkımız: tahmin değil, sunucunun gerçek dünyası (oyuncuların yapt�
 Minecraft 26.x, kimse girmeden dünyada yalnızca 1 chunk'ı tamamlıyor (gerçek sunucuda sayıldı:
 529 kayıtlı chunk'ın 1'i `full`). Bu yüzden:
 
-- Sunucu ilk kez açılınca servis doğuş çevresini kendiliğinden ürettirir (yarıçap 128 blok).
-- Kullanıcı haritadan daha fazlasını ister: `Ask::Explore`.
-- Üretimi oyunun kendisi yapar (`forceload`), bu yüzden sürüm, tohum ve modlar kesin doğrudur.
-  Tohumdan tahmin eden kütüphaneler (cubiomes, MIT) 1.21'de kaldı; 26.x için kullanılmaz.
+- Sunucuya arazi ürettirilmez (kullanıcının kararı: makineyi yorar, gereksizdir).
+- Harita tohumdan hesaplanır, oyuncuların gezdiği yer dünya dosyasından üstüne çizilir. 3B de
+  aynıdır. Ayrıntısı ve doğruluk ölçümü `docs/tohum.md`'de.
 - Yapılar dünya dosyasındaki `structures` kayıtlarından okunur; yarım chunk'larda da vardır.
 
 ## Dokular
