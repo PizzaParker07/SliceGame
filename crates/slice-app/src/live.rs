@@ -654,7 +654,7 @@ impl Shell {
                 let size = live.server().and_then(|s| s.world_size);
                 if let Some(size) = size {
                     let view = &mut self.views[dim];
-                    view.near = 10.0;
+                    view.near = 7.0;
                     if first {
                         view.center = (0.0, 0.0);
                         view.scale = self.area.0.min(self.area.1) / (size as f32 * 1.08);
