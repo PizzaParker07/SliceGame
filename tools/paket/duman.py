@@ -84,6 +84,7 @@ def wait_for(what: str, test, seconds: float = 40):
 
 
 def shoot(target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
     if WINDOWS:
         script = (
             "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"

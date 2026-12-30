@@ -154,11 +154,22 @@ jobs:
         run: |
           git fetch --depth 1 origin bca53d414d3b3993c977dd1a28b83f48217ff13b
           git worktree add --detach target/011-kaynak FETCH_HEAD
-          cargo build --locked -p slice-service --manifest-path target/011-kaynak/Cargo.toml --target-dir target/011
+          cargo build --locked -p slice-service --bins --examples --manifest-path target/011-kaynak/Cargo.toml --target-dir target/011
       - name: 0.1.1'den geçiş
         if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
         shell: pwsh
         run: python tools/paket/gecis.py target/011/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
+      # `fake_paper` bizim sahte sunucumuzdur, içinde Minecraft yoktur.
+      - name: Sunucu açıkken 0.1.1'den geçiş
+        if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
+        shell: pwsh
+        run: python tools/paket/gecis.py target/011/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe target/011/debug/examples/fake_paper.exe target/gecis/eski-surum.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: goruntu-gecis-windows
+          path: target/gecis
+          if-no-files-found: ignore
 
   # Paketi bekletmesin diye ayrı iş; hata ayıklama derlemesi zaten başka bir derlemedir.
   test:
