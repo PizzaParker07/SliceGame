@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, VecDeque},
     ffi::OsString,
     net::{Ipv4Addr, TcpListener, UdpSocket},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -85,7 +85,36 @@ pub fn quiet_name(name: &str) -> String {
     if name.is_empty() { "Rust" } else { name }.to_owned()
 }
 
-fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec<OsString> {
+/// Sunucunun açılacağı klasör ve oyuna verinin yerini söyleyen kimlik.
+///
+/// Carbon'un Windows'taki kancası (`winhttp.dll`) oyunun yanında durur ve Carbon kapalıyken de
+/// çalışma dizinini oyunun klasörüne çevirir; sunucular tek dünyayı paylaşır. Bu yüzden Windows
+/// sunucusu hep orada açılır, verisinin yeri `server/` klasörüne göre söylenir.
+fn place(folder: &Path, game: &Path) -> Result<(PathBuf, String)> {
+    if !steam::is_windows_game(game) {
+        return Ok((folder.to_owned(), IDENTITY.into()));
+    }
+    let inside = (game.parent())
+        .and_then(|home| folder.strip_prefix(home).ok())
+        .and_then(Path::to_str)
+        .ok_or("Sunucunun klasörü veri klasörünün dışında.")?
+        .replace('\\', "/");
+    Ok((game.to_owned(), format!("../../{inside}/server/{IDENTITY}")))
+}
+
+/// Oyuncusuz sunucunun açılırken tuttuğu bellek (MB); haritanın alanıyla artar. Ölçümler
+/// docs/rust.md'de.
+fn memory_for(size: u32) -> u64 {
+    2250 + u64::from(size).pow(2) / 5000
+}
+
+fn arguments(
+    record: &Record,
+    ports: &Ports,
+    password: &str,
+    identity: String,
+    local: bool,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-batchmode", "-nographics", "-logfile", "-"]
         .map(Into::into)
         .into();
@@ -104,7 +133,7 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
     set("rcon.web", "1".into());
     set("app.listenip", "127.0.0.1".into());
     set("app.port", ports.app.to_string());
-    set("server.identity", IDENTITY.into());
+    set("server.identity", identity);
     set("server.hostname", quiet_name(&record.name));
     set("server.maxplayers", record.slots.to_string());
     if let Some(seed) = &record.seed {
@@ -136,7 +165,7 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
 
 /// `wine`: Mac'te Windows sunucusunu açan program.
 fn spawn(
-    folder: &Path,
+    place: &Path,
     game: &Path,
     args: &[OsString],
     carbon: Launch,
@@ -159,7 +188,7 @@ fn spawn(
         .args(args)
         .args(extra)
         .envs(carbon.env)
-        .current_dir(folder)
+        .current_dir(place)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -230,7 +259,9 @@ impl Service {
             let access = Access::renew(instance.folder(), ports.rcon, ports.query)?;
             (ports, access)
         };
-        let args = arguments(&record, &ports, &access.password, self.config().local_only);
+        let (place, identity) = place(instance.folder(), &game)?;
+        let local = self.config().local_only;
+        let args = arguments(&record, &ports, &access.password, identity, local);
         instance.say(
             LineKind::Info,
             format!(
@@ -239,7 +270,7 @@ impl Service {
                 ports.game, ports.query
             ),
         );
-        self.warn_about_memory(instance);
+        self.warn_about_memory(instance, record.world_size);
         let wine = self.wine();
         let _one = self.0.wine.lock().await;
         if let Some(wine) = &wine {
@@ -248,7 +279,7 @@ impl Service {
             wine.prepare(self.web(), &mut show).await?;
         }
         instance.show_step("Oyun dosyaları yükleniyor");
-        let child = spawn(instance.folder(), &game, &args, carbon, wine.as_ref())?;
+        let child = spawn(&place, &game, &args, carbon, wine.as_ref())?;
         // Kilit bırakılmadan: kapanan başka sunucu Wine'ı bunun altından kapatmasın.
         instance.remember(child.id());
         Ok((child, access))
@@ -269,17 +300,17 @@ impl Service {
     }
 
     /// Sınır koymaz: takas alanıyla da açılabilir, ama yavaşlığın nedeni bilinsin.
-    fn warn_about_memory(&self, instance: &Instance) {
-        const LOW: u64 = 4 << 30;
+    fn warn_about_memory(&self, instance: &Instance, size: Option<u32>) {
         let free = sysinfo::System::new().ok().map(|mut system| {
             system.refresh_memory();
-            system.available_memory()
+            system.available_memory() >> 20
         });
-        if let Some(free) = free.filter(|free| *free > 0 && *free < LOW) {
+        let Some(size) = size else { return };
+        let needed = memory_for(size);
+        if let Some(free) = free.filter(|free| *free > 0 && *free < needed) {
             let text = format!(
-                "Boş bellek az: {} MB. Rust sunucusu 3000 metrelik haritada birkaç GB ister, \
-                 yavaş açılabilir ya da kapanabilir.",
-                free >> 20
+                "Boş bellek az: {free} MB. Rust sunucusu {size} metrelik haritada oyuncusuz yaklaşık \
+                 {needed} MB tutar; yavaş açılabilir ya da kapanabilir."
             );
             instance.say(LineKind::Warn, text);
         }
@@ -574,6 +605,13 @@ fn fatal(line: &str) -> Option<(String, bool)> {
             format!("{port} portu (UDP) açılamadı, başka bir program kullanıyor olabilir."),
             false,
         ));
+    }
+    // Oyunun Mono'su Intel kodunu işlemcinin adres sınırına sığdıramadı. Rosetta'da görülmüş.
+    if line.contains("Assertion at ") && line.contains("x86-codegen.h") {
+        let text = "Oyunun içindeki Mono çöktü (x86-codegen.h). Bu hata Intel programlarını \
+                    çeviren bilgisayarlarda (Rosetta) görülüyor; ayarlarınızdan ya da \
+                    eklentilerinizden değil.";
+        return Some((text.to_owned(), false));
     }
     line.starts_with("Couldn't load root AssetBundle").then(|| {
         let text = "Oyun dosyaları eksik ya da bozuk. Başlatınca önce onarılır.";
@@ -984,6 +1022,27 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_server_keeps_its_own_world() {
+        let home = std::env::temp_dir().join(format!("slice-yer-{}", std::process::id()));
+        let (game, folder) = (home.join("rust"), home.join("servers").join("köy smp"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("RustDedicated.exe"), "").unwrap();
+        let found = place(&folder, &game);
+        let outside = place(Path::new("/baska/yer"), &game);
+        std::fs::remove_dir_all(&home).unwrap();
+        let identity = "../../servers/köy smp/server/dunya".to_owned();
+        assert_eq!(found, Ok((game, identity)));
+        assert!(outside.is_err());
+    }
+
+    #[test]
+    fn memory_follows_what_was_measured() {
+        for (size, seen) in [(1000, 2456), (1500, 2600), (3000, 3909), (4500, 6251)] {
+            assert!(memory_for(size).abs_diff(seen) < 200, "{size}");
+        }
+    }
+
+    #[test]
     fn hanging_errors_are_recognised() {
         let (text, spoiled) =
             fatal("Couldn't create server on port 28215 (Startup Error)").unwrap();
@@ -993,6 +1052,10 @@ mod tests {
                 .unwrap()
                 .1
         );
+        let mono = "* Assertion at ../mono/arch/x86/x86-codegen.h:410, condition \
+                    `offset == (gint32)offset' not met";
+        let (text, spoiled) = fatal(mono).unwrap();
+        assert!(text.contains("Rosetta") && !spoiled);
         assert_eq!(fatal("Server startup complete"), None);
     }
 }

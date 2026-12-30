@@ -438,6 +438,9 @@ impl Service {
             if answer.starts_with("Couldn't find that module") {
                 return Err(format!("Carbon'un bu yapımında {name} modülü yok."));
             }
+            // Yanıtın ilk satırı iş bitmeden gelebiliyor, Carbon dosyayı ondan sonra yazıyor.
+            // Komutlar sırayla çalışır: sonraki yanıtlandıysa bu bitmiştir.
+            self.ask_rust(server, "version".into()).await?;
             Ok(())
         };
         ask(format!("c.setmodule {name} 0")).await?;

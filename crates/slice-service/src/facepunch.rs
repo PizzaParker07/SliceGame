@@ -25,7 +25,12 @@ const PLACES: &str = "slice-yerler.json";
 const SHARED: &str = "Bundles";
 const DESIGNS: &str = "cfg/ai";
 const SIZES: std::ops::RangeInclusive<u32> = 1000..=6000;
-const USUAL_SIZE: u32 = 3000;
+/// Mac'te sunucu bir iki kişiyle eklenti denemek içindir; küçük harita çabuk açılır, az bellek ister.
+const USUAL_SIZE: u32 = if cfg!(target_os = "macos") {
+    1000
+} else {
+    3000
+};
 
 /// Haritanın tohumu ve kenarı. Tohum boşsa rastgele seçilir: oyun kendisi seçmez, hep 1337 kullanır.
 pub fn land(seed: Option<&str>, size: Option<u32>) -> Result<(i32, u32)> {
@@ -423,7 +428,7 @@ mod tests {
     #[test]
     fn seeds_and_sizes_are_checked() {
         assert_eq!(land(Some("12345"), Some(1500)), Ok((12345, 1500)));
-        assert_eq!(land(Some("2147483647"), None), Ok((i32::MAX, 3000)));
+        assert_eq!(land(Some("2147483647"), None), Ok((i32::MAX, USUAL_SIZE)));
         for bad in ["-1", "2147483648", "köy", "1.5"] {
             assert!(land(Some(bad), None).is_err(), "{bad}");
         }

@@ -8,11 +8,11 @@ Yanıtların aslı: `crates/slice-service/tests/veri-rust/*.jsonl`. Burada yazma
 - SteamCMD, `+force_install_dir <klasör> +login anonymous +app_update 258550 validate +quit`. İndirme 1,4 GB, disk 5,3 GB. Hesap gerekmez. SteamCMD Valve'ın adresinden iner, pakete konmaz. Linux'ta 32 bit kütüphane ister (`lib32gcc-s1`).
 - Facepunch sunucuyu Windows ve Linux için yayımlıyor, Mac deposu boş. Mac'te Windows sunucusu Wine ile açılır, bkz. [Mac](#mac).
 - Dosyalar bütün Rust sunucularında aynıdır; bir kez iner. Sunucunun kendi verisi `server/<identity>/` altındadır.
-- Facepunch 12 GB boş bellek önerir. 1500 metrelik boş dünya 2,6 GB tuttu; ilk açılış ~100 sn, dünya kayıtlıyken 22 sn.
+- Facepunch 12 GB boş bellek önerir, 6000 metrede daha çok. Oyuncusuz, 2638 sürümünde en çok: 1000 metre 2,5 GB, 1500 metre 2,6 GB, 3000 metre 3,9 GB, 4500 metre 6,3 GB (üretirken). Açılırken boş bellek harita boyuna göre bundan azsa konsola uyarı düşer, açılış engellenmez. İlk açılış 1000 metrede 1, 3000 metrede 4 dakika; dünya kayıtlıyken 1000 metrede 22 sn.
 
 ### Ortak dosyalar
 
-Oyun `<veri klasörü>/rust/` altında tek kopyadır, SteamCMD `<veri klasörü>/steam/` altındadır. Sunucu `servers/<id>/` klasöründe çalışır (çalışma dizini orası, program ortak klasördeki `RustDedicated`), verisi `servers/<id>/server/dunya/` altına düşer.
+Oyun `<veri klasörü>/rust/` altında tek kopyadır, SteamCMD `<veri klasörü>/steam/` altındadır. Verisi her zaman `servers/<id>/server/dunya/` altındadır. Linux'ta sunucu `servers/<id>/` klasöründe çalışır; Windows sürümü ortak klasörde (aşağıda).
 
 Denenen yollar:
 
@@ -21,6 +21,8 @@ Denenen yollar:
 | Çalışma dizini sunucunun klasörü, bağ yok | Açılmıyor: `Bundles/Bundles` çalışma dizininde aranıyor |
 | **Aynısı, klasörde `Bundles` ve `cfg/ai` bağları** | **Çalışıyor, seçilen bu.** Kayıt, harita, `server.backup` hep sunucunun klasöründe |
 | Ortak klasörde çalış, `+server.identity ../../servers/<id>` | Açılıyor ama `server.backup` yedeği ortak klasörde yanlış yere yazıyor |
+
+**Windows sürümü ayrıdır.** Carbon'un kancası `winhttp.dll` oyunun `.exe`'sinin yanında durmak zorunda ve yüklenince çalışma dizinini o klasöre çeviriyor (`SetCurrentDirectoryW`), Carbon kapalıyken bile. Bir kez Carbon kurulunca bütün sunucular dünyasını `rust/server/dunya/` altına, yani **aynı yere** yazıyordu; yedek ve sıfırlama da boş klasöre bakıyordu. 30 Aralık 2026'da Wine'da görüldü. Bu yüzden Windows sunucusu hep ortak klasörde açılır, dünyanın yeri `+server.identity ../../servers/<id>/server/dunya` ile söylenir. İki sunucu birlikte denendi: her biri kendi klasörüne yazdı. Kullanıcının konsola yazdığı `server.backup` bu düzende ortak klasöre yazar; bizim yedeğimiz onu kullanmaz.
 
 - `cfg/ai` botların davranışlarıdır. Bağ yokken sunucu açılıyor ama bir dakika kadar sonra konsola yüzlerce `... failed to load AI design!` düşüyor.
 - Bağ Linux'ta sembolik bağ, Windows'ta klasör kavşağıdır (`mklink /J`, yönetici izni istemez). Her açılışta denetlenir; veri klasörü taşındıysa yenilenir. Sunucu silinince yalnızca bağ kalkar.
@@ -261,7 +263,7 @@ Carbon'un iki modülü, `Ask::Modules` ve `Ask::SetModules`: toplama (`GatherMan
 
 - Toplama, dosyadaki dört bölümün `*` değerini birlikte yazar: `Gather`, `Pickup`, `Quarry`, `Excavator`. Okurken `Gather`'ınki gösterilir. Tohumlar ve kafatasları Carbon'un varsayılanında 1'dir, `StackManager` de suyu atlar; öyle kalır.
 - 1 yazılınca modül kapanır. Kullanıcı eşya ya da tür başına başka değer yazdıysa açık kalır, o değerlere dokunulmaz. Bozuk dosya değiştirilmez.
-- Açık sunucuda sıra: `c.setmodule <Ad> 0`, dosya, `c.loadmodule <Ad>`, `c.setmodule <Ad> 1`. Carbon her açıp kapatmada bellektekini dosyaya yazdığı için dosya kapatmadan sonra değişir. Sunucu açılırken komut dinlemez, istek hata döner.
+- Açık sunucuda sıra: `c.setmodule <Ad> 0`, dosya, `c.loadmodule <Ad>`, `c.setmodule <Ad> 1`. Carbon her açıp kapatmada bellektekini dosyaya yazdığı için dosya kapatmadan sonra değişir. Yanıtın ilk satırı (`Rolling back item manager`) dosya yazılmadan gelebiliyor ve çarpan eski değerine dönüyordu; bu yüzden her komutun bittiği, arkasından sorulan `version` yanıtlanınca anlaşılır. Sunucu açılırken komut dinlemez, istek hata döner.
 - Gerçek sunucuda `SliceOlcu.cs` ile ölçüldü: açılışta 3 ve 2 iken 100 odun 300, odun yığını 2000; canlı değişince 150 ve 5000; ikisi de 1 olunca 100 ve 1000. Yerden alma, taş ocağı ve kazıcı ayrıca ölçülmedi. Gerçek oyuncuyla denenmedi.
 
 ### İzin listesi: denenmedi, kapalı
@@ -325,6 +327,8 @@ Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, izin listesi, Rust+ port
 
 `src/wine.rs`. Mac'te Facepunch'ın **Windows** sunucusu [Wine](https://www.winehq.org) ile açılır. Kurulum, konsol, yedek, sıfırlama, harita ve eklentiler aynı koddur; Wine yalnızca açılışta ve kapanışta araya girer.
 
+Amaç gerçek bir sunucu değil: bir iki kişinin kendi Mac'inde eklenti ve özellik denemesi. Bu yüzden Mac'te harita boyu söylenmezse 1000 metre olur (ötekilerde 3000).
+
 ### Nasıl çalışır
 
 - Wine ayrı bir programdır, lisansı LGPL. **Bizim pakete girmez.** Yalnızca Mac'te Rust sunucusu kurulurken Gcenx'in derlemesinden iner (`wine-stable` 11.0_1); sürüm ve özet kodda sabittir, özet tutmazsa kurulmaz.
@@ -364,6 +368,33 @@ Linux'ta yinelemek için (Wine gerekir):
 SLICE_RUST_WINE=/usr/bin/wine SLICE_RUST_EV=/bos/klasor cargo test -p slice-service --test gercek_rust -- --ignored --nocapture --test-threads 1
 ```
 
+### Bellek ve açılış süresi
+
+2638 sürümü, 1000 metre, oyuncu yok, 4 çekirdekli Linux makinesi. Wine 9.0'ın kendi süreçleri de sayıldı. **Mac'te ölçülmedi;** Rosetta'nın payı bilinmiyor.
+
+| | İlk açılış | Dünya kayıtlıyken | En çok bellek |
+|---|---|---|---|
+| Linux sunucusu | 63 sn | 22 sn | 2456 MB |
+| Windows sunucusu, Wine | 74 sn | 26 sn | 2724 MB (72 MB'ı Wine'ın süreçleri) |
+
+"Hafif açılış" ayarları denendi, **işe yaramadı** (Linux):
+
+| Ayar | İlk açılış | Kayıtlıyken | En çok bellek |
+|---|---|---|---|
+| hiçbiri | 63 sn | 22 sn | 2456 MB |
+| `aimanager.nav_disable true` | 60 sn | 21 sn | 2426 MB |
+| o ve `deepsea.enabled`, `server.events`, `bradley.enabled`, `ai.scientist_spawners_enabled` kapalı, `spawn.max_density` ile `min_density` 0 | 62 sn | 21 sn | 2410 MB |
+
+Hepsi birden yaklaşık %2 bellek ve 1 saniye kazandırıyor. Süre dünyanın üretilmesine ve oyun dosyalarının yüklenmesine gidiyor. Asıl kazanç haritanın küçük olması ve dünyanın kayıtlı kalmasıdır.
+
+İşlemci için işe yarayan tek ayar `fps.limit 30`: boşta duran sunucunun kullanımı bir çekirdeğin %65'inden %19'una indi (Linux, 1000 metre). Belleği ve açılışı değiştirmedi. Oyuncuyla ve eklentiyle etkisi denenmedi; henüz uygulanmıyor.
+
+### Yalnız bu bilgisayardan ya da evden giriş (araştırma, yapılmadı)
+
+- `+server.ip 127.0.0.1` ile oyun portu yalnız bu bilgisayara açılır; başka hiçbir yerden girilemez. Oyundan `connect localhost:<port>` ile girilir. Bağlantı yeri `ss` ile görüldü, oyunla giriş **denenmedi.**
+- **Sorgu portu bu ayarı dinlemiyor:** `server.queryport` yine bütün adreslere (`0.0.0.0`) açılıyor. Kapatılamıyor da: `0` yazınca oyun kendisi bir port seçiyor. Facepunch'a göre sunucu listede bu port üzerinden görünür (<https://wiki.facepunch.com/rust/Creating_a_hidden_whitelisted_server>); listeden saklamanın yazdığı tek yol portu güvenlik duvarında kapatmak.
+- Ev ağında yönlendiricide port açılmadıkça dışarıdan girilmesi ve sorulması beklenmez (denenmedi). Facepunch yerel ağ için `+server.ip <yerel adres>` da öneriyor; o zaman `localhost` ile giriş ve adres değişince açılış beklenmez (denenmedi).
+
 ### Bilinen sorunlar
 
 - **Paket imzalı değil.** Homebrew aynı paketi 1 Eylül 2026'da "Gatekeeper denetiminden geçmiyor" diye devre dışı bıraktı. Bizim indirdiğimiz dosyaya macOS karantina işareti koymadığı için açılması beklenir, ama denenmedi. Engellenirse biz işareti kaldırmayız, kullanıcıya söyleriz.
@@ -371,6 +402,12 @@ SLICE_RUST_WINE=/usr/bin/wine SLICE_RUST_EV=/bos/klasor cargo test -p slice-serv
 - `ROSETTA_ADVERTISE_AVX=1` veriliyor (macOS 15 ve sonrası). Apple'ın belgesinde yok, toplulukta kullanılıyor; gerekip gerekmediği denenmedi.
 - Mac'te Wine, takılı diskler için kendiliğinden yeni sürücü açabilir; denenmedi.
 
-### Yedek yol (araştırma notu, yapılmadı)
+- Oyunun Mono'su Rosetta altında `Assertion at …x86-codegen.h:410, condition 'offset == (gint32)offset' not met` ile çökebilir. Linux sanal makinesindeki başka bir Unity sunucusunda bildirilmiş (<https://github.com/kanghyunsoon/SSAFESTA-Portfolio/issues/474>). Wine altında burada görülmedi, ama burada Rosetta da yok. Satır günlükte görülürse sunucu kapatılır ve neden Türkçe yazılır.
 
-Linux sunucusunu küçük bir Linux sanal makinesinde açmak: Apple'ın Virtualization çatısı, içinde "Rosetta for Linux" ile x86-64 programı. Wine'dan daha uygun bir ortam, ama sanal makine diski, ağ köprüsü (oyunun UDP portu) ve imzalı bir yardımcı program ister. Rosetta'ya bağlılığı da sürer.
+### Denenmeyen öteki yollar
+
+Bunların hiçbirini biz denemedik; yazılanlar araştırmadır.
+
+- **Mac için sunucu yok.** Steam'de macOS deposu (258553) var ama boş; 258551 Windows, 258552 Linux.
+- **Linux sanal makinesi + Apple'ın Intel çevirisi.** Apple'ın Virtualization çatısı, içinde ARM Linux; hazır araç olarak Lima (2.3.2, Apache-2.0). macOS 27'de çeviri sistemin içindedir, Rosetta kurulmaz ("Running Intel Binaries in Linux VMs", developer.apple.com). Yukarıdaki Mono çökmesi tam burada bildirilmiş; Rust sunucusu da Mono kullanır. Bildiren kişi tam x86 QEMU'ya geçerek çözmüş, Lima'nın belgesi o yolu "aşırı yavaş" diye anlatıyor. Çekirdek 6.13 ve sonrası macOS 15'te Rosetta'yı bozuyor (<https://github.com/libracoder/kiri/issues/199>). Ayrıca sanal makine diski, UDP köprüsü ve imzalı yardımcı program ister.
+- **box64.** CubeCoders'ın ARM uyumluluk sayfasına göre Rust sunucusu "Starting" adımında takılıyor.

@@ -515,7 +515,7 @@ async fn it_opens_obeys_and_saves_before_closing() {
     assert_eq!(value("+server.seed"), "12345");
     assert_eq!(value("+server.worldsize"), "1500");
     assert_eq!(value("+server.maxplayers"), "20");
-    assert_eq!(value("+server.identity"), "dunya");
+    assert!(value("+server.identity").ends_with("dunya"));
     assert_eq!(value("+rcon.ip"), "127.0.0.1");
     assert_eq!(value("+app.listenip"), "127.0.0.1");
     assert_eq!(value("+server.autouploadmap"), "false");
@@ -2085,7 +2085,8 @@ esac"#,
     assert!(matches!(b.start(&first).await, State::Running { .. }));
     assert!(matches!(b.start(&second).await, State::Running { .. }));
     assert!(calls(&b).contains(r"wine S:\rust\RustDedicated.exe -batchmode"));
-    assert!(b.read(&first, "wine-ortam.txt").contains("winhttp=n,b"));
+    let seen = fs::read_to_string(b.home.0.join("rust/wine-ortam.txt")).unwrap();
+    assert!(seen.contains("winhttp=n,b"));
     b.type_in(&first, "version").await;
     b.line(&first, "Protocol: 2638").await;
     b.service
@@ -2101,4 +2102,8 @@ esac"#,
     assert!(matches!(b.view(&second).state, State::Running { .. }));
     assert_eq!(b.stop(&second).await, State::Stopped);
     assert_eq!(calls(&b).matches("wineserver -k").count(), rests + 1);
+    for id in [&first, &second] {
+        assert_eq!(b.read(id, "server/dunya/x.sav"), "dünya");
+    }
+    assert!(!b.home.0.join("rust/server").exists(), "dünya ortak");
 }
