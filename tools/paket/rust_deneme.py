@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Gerçek Rust sunucusuyla deneme: paketteki servis oyunu Steam'den indirir, küçük bir dünya açar,
-haritayı ve sohbeti dener, kaydederek kapatır. Veri klasörünün yolu boşluklu ve Türkçedir.
+haritayı ve sohbeti dener, kaydederek kapatır, yedekleyip geri döner ve yeniden açar. Veri klasörünün yolu boşluklu ve Türkçedir.
 Dünya yalnız geçici klasörde durur; EULA adımı yoktur. ~7 GB disk ister.
 
 Kullanım: python3 rust_deneme.py <slice-service programı> <günlük klasörü> [<çalışma yeri>]
@@ -179,6 +179,47 @@ def main() -> None:
         saved = [path for path in saves.glob("*.sav") if path.stat().st_mtime >= asked - 2]
         assert saved, f"kapanırken .sav yazılmadı: {[p.name for p in saves.glob('*')]}"
         print("  kayıt:", saved[0].name, saved[0].stat().st_size, "bayt")
+        assert not running(), running()
+        passed(now)
+
+        def finish(ask: str, **more) -> None:
+            """Yedek işini başlatır, bitmesini bekler."""
+            talk.events.clear()
+            talk.get(ask, server=server, **more)
+            end = time.time() + 120
+            while True:
+                works = [e for e in talk.events if e["event"] == "backup_work" and e["server"] == server]
+                if done := [e for e in works if e["work"] is None]:
+                    assert not done[0]["error"], done[0]["error"]
+                    return
+                assert time.time() < end, f"{ask} bitmedi"
+                talk.get("servers")
+                time.sleep(0.3)
+
+        now = "kapalıyken yedek"
+        world = saved[0].read_bytes()
+        finish("back_up")
+        backup = talk.get("backups", server=server)["backups"][-1]
+        print("  yedek:", backup)
+        passed(now)
+
+        now = "geri dönüş"
+        saved[0].write_bytes(b"bozuldu")
+        extra = saves / "sonradan.txt"
+        extra.write_text("yedekte yok")
+        finish("restore", backup=backup["id"])
+        assert saved[0].read_bytes() == world, "dünya yedektekiyle aynı değil"
+        assert not extra.exists(), "yedekte olmayan dosya kaldı"
+        assert os.path.samefile(shared, home / "rust" / "Bundles"), "Bundles bağı kayboldu"
+        reasons = [b["reason"] for b in talk.get("backups", server=server)["backups"]]
+        assert "before_restore" in reasons, reasons
+        passed(now)
+
+        now = "geri dönülen dünyanın açılışı"
+        talk.get("start", server=server)
+        until("running", 5 * 60)
+        talk.get("stop", server=server)
+        until("stopped", 2 * 60)
         assert not running(), running()
         passed(now)
     except Exception as error:  # Hangi adımda olduğu yazılsın, günlükler yine toplansın.

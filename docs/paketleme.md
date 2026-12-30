@@ -80,7 +80,7 @@ python3 tools/paket/duman.py target/release/slicegame goruntu.png
 
 `tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta bir önceki sürümle, sunucu kapalıyken ve açıkken yapar; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
 
-`tools/paket/rust_deneme.py`, Rust sunucusunu Steam'den gerçekten indirip açar: boşluklu ve Türkçe yolda `Bundles` bağı, harita karosu, `say` ve kaydederek kapanış. ~7 GB disk ister. Actions'ta yalnız Windows paketiyle çalışır; paket ondan önce yüklenir.
+`tools/paket/rust_deneme.py`, Rust sunucusunu Steam'den gerçekten indirip açar: boşluklu ve Türkçe yolda `Bundles` bağı, harita karosu, `say`, kaydederek kapanış, kapalıyken yedek, geri dönüş ve dönülen dünyanın açılışı. ~7 GB disk ister. Actions'ta yalnız Windows paketiyle çalışır; paket ondan önce yüklenir.
 
 `tools/paket/icerik.py`, pakette yalnız beklenen dosyalar olduğunu ve programlara gömülü her resim ile sesin depodan geldiğini denetler. Oyunun dosyası pakete giremez.
 
