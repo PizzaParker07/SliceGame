@@ -24,6 +24,8 @@ use crate::{
 
 const STORE: &str = "slice-oyun.json";
 const REPLY: Duration = Duration::from_secs(15);
+/// Eski sürümler bazı değişiklikleri sessizce uygular.
+const SILENT: Duration = Duration::from_secs(3);
 /// Ateşin yayıldığı uzaklığın oyundaki varsayılanı.
 const FIRE: u32 = 128;
 
@@ -402,7 +404,8 @@ impl Dialog {
         let unknown = not_a_command(text)
             || text.starts_with("Unknown dimension ")
             || text.starts_with("No game rule called ")
-            || text.starts_with("Usage: /difficulty ");
+            || text.starts_with("Usage: /difficulty ")
+            || text.starts_with("/difficulty ");
         let answer = match question.expect {
             // 1.8 ve öncesi hangi kural olduğunu söylemez.
             Expect::Rule(_) if text == "Game rule has been updated" => Some(String::new()),
@@ -444,12 +447,22 @@ impl Dialog {
 type Console = mpsc::Sender<Input>;
 
 async fn say(console: &Console, command: String, expect: Expect, shown: bool) -> Answer {
+    say_within(console, command, expect, shown, REPLY).await
+}
+
+async fn say_within(
+    console: &Console,
+    command: String,
+    expect: Expect,
+    shown: bool,
+    patience: Duration,
+) -> Answer {
     let (reply, answer) = oneshot::channel();
     let input = Input::Rule {
         command,
         expect,
         shown,
-        patience: REPLY,
+        patience,
         reply,
     };
     (console.try_send(input)).map_err(|_| "Sunucu komutları okumuyor.")?;
@@ -527,8 +540,13 @@ async fn read(instance: &Instance, console: &Console) -> Result<Option<Names>> {
     if names.is_none() {
         absent.extend(RULES);
     }
-    let level = say(console, "difficulty".into(), Expect::Difficulty, false).await?;
+    // 1.12 ve öncesinde sorulamaz, değer `server.properties`'tedir.
     let old = oldest::is_old(instance.version().as_deref());
+    let level = if old {
+        None
+    } else {
+        say(console, "difficulty".into(), Expect::Difficulty, false).await?
+    };
     instance.rules.edit(instance.folder(), |store| {
         // Değerleri `heard` satırlar geldikçe yazdı; burada yeniden yazmak, okuma sürerken
         // yapılan bir değişikliği eskisiyle ezerdi.
@@ -665,7 +683,9 @@ async fn set_open(
 ) -> Result<()> {
     let folder = instance.folder();
     let names = read(instance, console).await?;
-    let mut waiting = properties(change, instance.version().as_deref());
+    let version = instance.version();
+    let old = oldest::is_old(version.as_deref());
+    let mut waiting = properties(change, version.as_deref());
     let fire = instance
         .rules
         .edit(folder, |store| store.fire)
@@ -676,13 +696,21 @@ async fn set_open(
         .filter(|level| before.difficulty != Some(*level))
     {
         let command = format!("difficulty {}", word(level));
-        let set = say(console, command, Expect::Difficulty, true).await?;
-        // 1.2.5'te bu komut yoktur: ayar dosyaya yazılır, sonraki açılışta geçerli olur.
+        let set = if old {
+            // 1.4.7 sessizce uygular, 1.2.5 tanımaz: yanıt şart değildir.
+            say_within(console, command, Expect::Difficulty, true, SILENT)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            say(console, command, Expect::Difficulty, true).await?
+        };
+        // Onaylanmadıysa dosyaya yazılan değer sonraki açılışta kesin geçerli olur.
         if set.is_some() {
             instance
                 .rules
                 .edit(folder, |store| store.last.difficulty = Some(level));
-        } else if !oldest::is_old(instance.version().as_deref()) {
+        } else if !old {
             return Err("Sunucu zorluğu değiştirmedi.".into());
         }
     }
@@ -698,7 +726,20 @@ async fn set_open(
             }
             let name = rule.name(names.unwrap_or(Names::Old));
             let command = format!("gamerule {name} {value}");
-            let set = say(console, command, Expect::Rule(name), true).await?;
+            let set = if old {
+                let said = say_within(console, command, Expect::Rule(name), true, SILENT);
+                match said.await {
+                    Ok(set) => set,
+                    // Yanıt yoksa uygulanıp uygulanmadığı sorulur.
+                    Err(_) => {
+                        let ask = format!("gamerule {name}");
+                        let now = say(console, ask, Expect::Rule(name), false).await?;
+                        now.filter(|now| *now == value)
+                    }
+                }
+            } else {
+                say(console, command, Expect::Rule(name), true).await?
+            };
             let set = set.ok_or("Sunucu bu ayarı değiştirmedi.")?;
             let set = if set.is_empty() { value } else { set };
             instance

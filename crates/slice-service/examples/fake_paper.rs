@@ -350,11 +350,12 @@ fn main() {
             }
             execute if execute.starts_with("execute in ") => Land::execute(execute),
             old if ancient() && old.starts_with("gamerule ") => old_rule(old, &mut rules),
-            "difficulty" | "difficulty hard" | "seed" if fs::exists("1.2.5.txt").unwrap() => {
+            "difficulty peaceful" | "seed" if fs::exists("1.2.5.txt").unwrap() => {
                 reply("Unknown console command. Type \"help\" for help.");
             }
-            "difficulty" if ancient() => reply("Usage: /difficulty <new difficulty>"),
-            "difficulty hard" if ancient() => reply("Set game difficulty to Hard"),
+            "difficulty" if ancient() => panic!("eski sürümde sorulmaz"),
+            // 1.4.7 sessizce uygular.
+            "difficulty hard" if ancient() => {}
             rule if rule.starts_with("gamerule ") => game_rule(rule, &mut rules),
             "difficulty" => reply("The difficulty is Easy"),
             "difficulty hard" => reply("The difficulty has been set to Hard"),

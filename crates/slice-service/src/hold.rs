@@ -19,6 +19,8 @@ use crate::Result;
 const REPLY: Duration = Duration::from_secs(30);
 /// Büyük dünyanın diske yazılması dakikalar sürebilir.
 const FLUSH: Duration = Duration::from_secs(15 * 60);
+/// `flush` istenmeyen eski sürümde yanıt hemen gelir, yazma sonra sürer.
+const SHORT: Duration = Duration::from_secs(2 * 60);
 
 /// Dünya sabit. Düşürülünce kayıt geri açılır.
 pub struct Held {
@@ -51,6 +53,7 @@ enum Stage {
 }
 
 pub struct Hold {
+    limit: Duration,
     stage: Stage,
     since: Instant,
     /// Kayıt bizden önce ya da bu sırada kullanıcı tarafından kapatıldı; açmak bize düşmez.
@@ -81,8 +84,9 @@ pub fn saving(text: &str) -> Option<bool> {
 
 impl Hold {
     /// `users`: kaydı kullanıcının kapattığı zaten biliniyor. Çağıran `save-off` yazar.
-    pub fn new(asker: Asker, users: bool, now: Instant) -> Self {
+    pub fn new(asker: Asker, users: bool, now: Instant, flushes: bool) -> Self {
         Self {
+            limit: if flushes { FLUSH } else { SHORT },
             stage: Stage::Off(asker),
             since: now,
             users,
@@ -193,7 +197,7 @@ impl Hold {
         let waited = now.duration_since(self.since);
         match &self.stage {
             Stage::Off(_) if waited > REPLY => {}
-            Stage::Flush(_) if waited > FLUSH => {}
+            Stage::Flush(_) if waited > self.limit => {}
             Stage::On if waited > REPLY => return self.turn_on(now),
             _ => return None,
         }
@@ -231,7 +235,7 @@ mod tests {
     fn begin() -> (Hold, oneshot::Receiver<Result<Held>>, Instant) {
         let (send, receive) = oneshot::channel();
         let now = Instant::now();
-        (Hold::new(send, false, now), receive, now)
+        (Hold::new(send, false, now, true), receive, now)
     }
 
     fn held(first: &str) -> (Hold, Held, Instant) {

@@ -393,19 +393,10 @@ impl Maps {
     }
 
     /// Dünya yoksa boş. İlk çağrı büyük dünyada uzun sürebilir.
-    /// `area`: blok, `[x0, z0, x1, z1)`.
-    pub fn places(
-        &self,
-        server: &ServerId,
-        folder: &Path,
-        world: World,
-        [x0, z0, x1, z1]: [i32; 4],
-    ) -> Vec<Place> {
+    pub fn places(&self, server: &ServerId, folder: &Path, world: World) -> Vec<Place> {
         let slot = self.slot(server);
         let found = slot.work(|| Some(self.open(server, &slot, folder)?.places(world)));
-        let mut found = found.flatten().unwrap_or_default();
-        found.retain(|place| (x0..x1).contains(&place.x) && (z0..z1).contains(&place.z));
-        found
+        found.flatten().unwrap_or_default()
     }
 
     /// Yakından uzağa bütün karoları önbelleğe çizer; uzak zoom istendiğinde altı hazır

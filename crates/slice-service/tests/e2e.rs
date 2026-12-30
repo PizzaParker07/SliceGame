@@ -3758,10 +3758,22 @@ async fn unexplored_land_is_drawn_from_the_seed() {
     let name = "data/minecraft/worldgen/noise_settings/overworld.json";
     zip.start_file(name, options).unwrap();
     zip.write_all(settings.to_string().as_bytes()).unwrap();
+    let villages = r#"{"structures": [{"structure": "minecraft:village_plains", "weight": 1}],
+        "placement": {"type": "minecraft:random_spread", "spacing": 34, "separation": 8,
+        "salt": 10387312}}"#;
+    let village = r#"{"type": "minecraft:jigsaw", "biomes": "minecraft:plains",
+        "step": "surface_structures", "spawn_overrides": {}}"#;
+    for (name, body) in [
+        ("structure_set/villages", villages),
+        ("structure/village_plains", village),
+    ] {
+        let name = format!("data/minecraft/worldgen/{name}.json");
+        zip.start_file(name, options).unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
     zip.finish().unwrap();
 
     assert!(seeded(c, World::Overworld).await);
-    assert!(!seeded(c, World::Nether).await);
     let tile = get(near, TOKEN).await;
     assert_eq!(tile.status(), 200);
     let tile = tile.bytes().await.unwrap();
@@ -3781,6 +3793,40 @@ async fn unexplored_land_is_drawn_from_the_seed() {
     ] {
         assert_eq!(get(none, TOKEN).await.status(), 404, "{none}");
     }
+    let places = async |c: &mut Client, area| {
+        let ask = Ask::Places {
+            server: id.clone(),
+            world: World::Overworld,
+            area,
+        };
+        match c.ask(ask).await {
+            Ok(Reply::Places { places }) => places,
+            other => panic!("{other:?}"),
+        }
+    };
+    let area = [-2000, -2000, 2000, 2000];
+    let guessed = places(c, area).await;
+    assert!(
+        guessed.len() > 10 && guessed.iter().all(|p| p.guess),
+        "{guessed:?}"
+    );
+    assert_eq!(places(c, [-9000, 0, 9000, 100]).await, [], "çok geniş alan");
+    // Gezilip gerçekten bulunan köy, hesaplananın yerine geçer.
+    let first = guessed[0].clone();
+    let (cx, cz) = (first.x.div_euclid(16), first.z.div_euclid(16));
+    let (x, z) = (cx * 16, cz * 16);
+    let mut land = synth::Synth::new();
+    land.set(x, 64, z, "stone");
+    land.starts
+        .push(((cx, cz), "minecraft:village_plains", [x, z, x + 10, z + 10]));
+    let folder = w.home.0.join("servers").join(&id.0);
+    let region = folder.join("world/dimensions/minecraft/overworld/region");
+    land.write(&region, synth::Format::New);
+    let found = places(c, area).await;
+    assert_eq!(found.len(), guessed.len());
+    let real: Vec<_> = found.iter().filter(|p| !p.guess).collect();
+    assert!(real.len() == 1 && real[0].x == x + 5, "{real:?}");
+    assert!(!found.contains(&first));
     // Düz dünya tohumdan hesaplanmaz.
     let properties = w
         .home

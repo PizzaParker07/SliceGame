@@ -78,9 +78,10 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 `src/seedmap.rs`, `/v1/servers/{server}/worlds/{world}/seed/{zoom}/{x}/{z}.png` (`Bearer`). Gezilmemiş yerler sürüm ve tohumdan hesaplanır, sunucu kapalıyken de. Gerekçe: [`docs/tohum.md`](../../docs/tohum.md).
 
-- `MapInfo.seeded` hazır olunca `true` olur. Şimdilik yalnızca 1.18 ve sonrası, ana dünya; `level-type` normal, geniş biyom ya da amplified. Hiç açılmamış sunucuda `level-seed` yazılıysa o kullanılır.
+- `MapInfo.seeded` hazır olunca `true` olur. Ana dünya 1.18'den, Nether ve End 1.18.2'den beri; `level-type` normal, geniş biyom ya da amplified. Hiç açılmamış sunucuda `level-seed` yazılıysa o kullanılır.
 - **Kurallar:** ilk `Ask::Map`'te, oyunun veri üreticisi (`net.minecraft.data.Main`) en düşük öncelikle bir kez çalıştırılır; sunucu açılmaz, EULA gerekmez. Mojang'ın jar'ı bir sunucuda varsa ondan alınır, yoksa iner ve sonra silinir. Kalan `kurallar/<sürüm>/` 4–9 MB'tır. Burada yaklaşık 20 sn sürdü. Olmazsa on dakika yeniden denenmez.
 - **Karolar** yalnızca istenince, en düşük öncelikli en çok iki iş parçacığında çizilir (burada 0,06–0,15 sn). İstek kesilirse çizim de durur. `tohum/` altında saklanır, 256 MB aşılınca en eskiler silinir. Sürümümüz, tohum ya da dokular değişince yeniden çizilir.
+- `Ask::Places` hesaplanan yapıları da verir (`guess: true`); aynı türden kayıtlı bir yapıya 3 chunk'tan yakın olan elenir. Kenarı 16.384 bloğu geçen alanda ya da 20 sn'yi aşınca yalnızca kayıtlılar gelir. 16.000 blokluk alan burada ilk seferde 3 sn sürdü.
 - Mod ve veri paketinin değiştirdiği arazi hesaba katılmaz.
 
 ### Neden `save-all`?
@@ -120,7 +121,7 @@ Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir disk
 - **Log4Shell:** 1.7 – 1.18 arası sunucu, Mojang'ın önlemi olmadan açılmaz. 1.7 – 1.16.5 için Mojang'ın log4j ayar dosyası sunucu klasörüne iner (SHA-1'i her açılışta denetlenir), 1.17 – 1.18 için `-Dlog4j2.formatMsgNoLookups=true` verilir. Paper 1.8.8'den beri düzeltilmiş log4j ile geldiği için kendi ayarını kullanır. Paper 1.7.10'un sınıfları başka adlarla paketlendiği için Mojang'ın dosyası onu susturur; aynı süzgeç, kendi konsol düzeniyle bizim dosyamızdadır (`src/log4j2_paper_1710.xml`).
 - **EULA:** 1.7.9 ve öncesi ile Paper 1.7.10 kendisi sormaz. Servis yine sorar, onaysız başlatmaz.
 - **Konsol:** 1.6 ve öncesi `2013-07-01 12:00:00 [INFO] ...` biçiminde, hata çıkışına yazar. 1.12 ve öncesinin yanıtları içeride bugünkü biçime çevrilir; kullanıcı satırı özgün hâliyle görür.
-- **Yok:** 1.12 ve öncesinde oyuncunun yeri, canı ve eşyaları sorulamaz (`None`). 1.4.2'den önce gamerule yoktur. 1.2.5'te zorluk komutu da yoktur, değişiklik sonraki açılışı bekler (`restart`). `tick query` 1.12 ve öncesine hiç sorulmaz.
+- **Yok:** 1.12 ve öncesinde oyuncunun yeri, canı ve eşyaları sorulamaz (`None`). 1.4.2'den önce gamerule yoktur. Zorluk komutla sorulmaz, dosyadan okunur; değişikliği hem komutla yollanır hem dosyaya yazılır. Oyun 3 sn içinde onaylamazsa (1.4.7 susar, 1.2.5 tanımaz) hata sayılmaz, `restart` döner. Onaylanmayan gamerule yeniden sorularak doğrulanır. Yedekte `flush` istenmez; Paper 1.8.8'de uzayıp gidiyordu. `tick query` 1.12 ve öncesine hiç sorulmaz.
 - **Dosyalar:** izin listesi 1.7.5'e kadar `white-list.txt`; oyun kipi ve zorluk 1.13'e kadar sayıyla yazılır; tohum 1.15'e kadar `RandomSeed`.
 - **Java:** kaynak söylemiyorsa (1.6) 8.
 
