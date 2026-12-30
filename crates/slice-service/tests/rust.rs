@@ -105,6 +105,7 @@ async fn bench(change: impl FnOnce(&mut Config)) -> Bench {
         sources: sources().await,
         stop_after: Duration::from_secs(4),
         local_only: true,
+        wipe_notice: Duration::from_millis(100),
         ..Config::new(home.0.clone())
     };
     change(&mut config);
@@ -483,6 +484,12 @@ async fn it_opens_obeys_and_saves_before_closing() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(b.stop(&id).await, State::Stopped);
     assert_eq!(b.read(&id, "kayit.txt"), "server.save\nquit\n");
+
+    // Konsoldan `quit` de olağan kapanıştır.
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    b.type_in(&id, "quit").await;
+    let ended = |s: &State| matches!(s, State::Stopped | State::Crashed { .. });
+    assert_eq!(b.until(&id, ended).await.last(), Some(&State::Stopped));
 
     // Oyun klasörü başkasınındır diye ikinci açılış da çalışır, parola aynı kalır.
     assert!(matches!(b.start(&id).await, State::Running { .. }));
@@ -1114,5 +1121,117 @@ async fn a_failed_backup_stops_the_update() {
     assert_eq!(b.installs(), 1);
     // Eski sürüm çalışmayı sürdürür.
     assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+#[tokio::test]
+async fn a_wipe_starts_a_new_world_and_keeps_the_rest() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let data = b.folder(&id).join("server/dunya");
+    fs::create_dir_all(data.join("cfg")).unwrap();
+    let files = [
+        "proceduralmap.1500.12345.291.map",
+        "proceduralmap.1500.12345.291.sav",
+        "sv.files.291.db",
+        "player.blueprints.20.db",
+        "clans.291.db",
+        "cfg/bans.cfg",
+    ];
+    let put = || files.map(|name| fs::write(data.join(name), "").unwrap());
+    let there = || files.map(|name| data.join(name).exists());
+    put();
+    let wipe = |blueprints, seed: Option<&str>, world_size| Ask::Wipe {
+        server: id.clone(),
+        blueprints,
+        seed: seed.map(Into::into),
+        world_size,
+    };
+    for (seed, size) in [(Some("köy"), None), (None, Some(100))] {
+        assert!(b.service.answer(wipe(true, seed, size)).await.is_err());
+    }
+    // Açık sunucu: duyurur, kaydedip kapatır, yeniden açar.
+    b.service
+        .answer(wipe(false, Some("777"), Some(2000)))
+        .await
+        .unwrap();
+    assert!(
+        b.service.answer(wipe(false, None, None)).await.is_err(),
+        "iki sıfırlama birden"
+    );
+    assert_eq!(b.work_done(&id).await, None);
+    let states = b.until(&id, |s| matches!(s, State::Running { .. })).await;
+    assert!(
+        states.iter().any(|s| matches!(s, State::Starting { .. })),
+        "{states:?}"
+    );
+    assert_eq!(there(), [false, false, false, true, true, true]);
+    let view = b.view(&id);
+    assert_eq!(
+        (view.seed.as_deref(), view.world_size),
+        (Some("777"), Some(2000))
+    );
+    assert!(
+        b.read(&id, "args.txt")
+            .contains("+server.seed\n777\n+server.worldsize\n2000")
+    );
+    b.line(&id, "Sunucu sıfırlanıyor").await;
+    let backups = b.backups(&id).await;
+    assert_eq!(backups.last().unwrap().reason, BackupReason::BeforeWipe);
+
+    // Kapalı sunucu kapalı kalır; planlar da gider, tohum rastgele seçilir.
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    put();
+    b.service.answer(wipe(true, Some(""), None)).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(there(), [false, false, false, false, true, true]);
+    let view = b.view(&id);
+    assert_eq!((view.state, view.world_size), (State::Stopped, Some(2000)));
+    let seed = view.seed.unwrap();
+    assert_ne!(seed, "777");
+
+    // Yarıda kesilen sıfırlama servis açılınca tamamlanır.
+    put();
+    fs::write(
+        b.folder(&id).join("slice-sifirlama.json"),
+        r#"{"blueprints":true,"seed":"5","world_size":1000}"#,
+    )
+    .unwrap();
+    let again = Service::open(Config::new(b.home.0.clone())).unwrap();
+    assert_eq!(there(), [false, false, false, false, true, true]);
+    assert_eq!(again.servers()[0].seed.as_deref(), Some("5"));
+}
+
+#[tokio::test]
+async fn a_wipe_without_a_backup_touches_nothing() {
+    static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let free = |_: &Path| {
+        Some(if FULL.load(Ordering::SeqCst) {
+            1
+        } else {
+            100 << 30
+        })
+    };
+    let mut b = bench(|config| config.free_space = free).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let map = b
+        .folder(&id)
+        .join("server/dunya/proceduralmap.1500.12345.291.map");
+    fs::create_dir_all(map.parent().unwrap()).unwrap();
+    fs::write(&map, "").unwrap();
+    FULL.store(true, Ordering::SeqCst);
+    let wipe = Ask::Wipe {
+        server: id.clone(),
+        blueprints: true,
+        seed: None,
+        world_size: None,
+    };
+    b.service.answer(wipe).await.unwrap();
+    let error = b.work_done(&id).await.unwrap();
+    assert!(error.contains("Sıfırlanmadı"), "{error}");
+    assert!(map.exists());
+    assert!(matches!(b.view(&id).state, State::Running { .. }));
     assert_eq!(b.stop(&id).await, State::Stopped);
 }

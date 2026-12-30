@@ -270,6 +270,8 @@ pub enum BackupReason {
     Scheduled,
     BeforeUpdate,
     BeforeRestore,
+    /// Rust: sıfırlamadan önce.
+    BeforeWipe,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -597,6 +599,21 @@ pub enum Ask {
     Unban {
         server: ServerId,
         player: String,
+    },
+    /// Rust: yeni dünya. Harita, yapılar, eşyalar, ölümler ve tabela resimleri silinir; klanlar ve
+    /// yasaklar durur. Önce yedek alınır, alınamazsa dokunulmaz. Açık sunucu duyurup kapanır ve
+    /// yeniden açılır. İlerlemesi [`Event::BackupWork`] ile gelir; silme başlayana dek
+    /// `CancelBackup` ile bırakılır.
+    Wipe {
+        server: ServerId,
+        /// Öğrenilen planlar da silinsin.
+        blueprints: bool,
+        /// `None`: aynı harita. Boş yazı: rastgele.
+        #[serde(default)]
+        seed: Option<String>,
+        /// `None`: aynı boy.
+        #[serde(default)]
+        world_size: Option<u32>,
     },
     Bans {
         server: ServerId,

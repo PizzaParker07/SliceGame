@@ -253,7 +253,13 @@ async fn client(game: Arc<Game>, socket: tokio::net::TcpStream, password: String
                     }
                 }
                 if command == "quit" {
-                    exit(0);
+                    // Gerçeği de kendini böyle öldürüyor.
+                    println!("[Raknet] Server Shutting Down (quit)");
+                    let me = sysinfo::Pid::from_u32(std::process::id());
+                    let mut system = sysinfo::System::new().unwrap();
+                    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[me]), true);
+                    system.process(me).unwrap().kill();
+                    exit(1);
                 }
             }
             _ = ready.changed() => {}

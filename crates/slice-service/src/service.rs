@@ -38,7 +38,7 @@ use crate::{
     rustmaps,
     seedmap::SeedMaps,
     software::{self, Release},
-    steam, textures,
+    steam, textures, wipe,
     work::{self, Busy, not_busy},
 };
 
@@ -62,6 +62,8 @@ pub struct Config {
     pub plugin_locked: fn(&Path) -> bool,
     /// Rust sunucusunun oyun portu da yalnız bu bilgisayara açılsın; testler için.
     pub local_only: bool,
+    /// Sıfırlama duyurusundan sonra kapatmadan önce beklenen süre.
+    pub wipe_notice: Duration,
 }
 
 impl Config {
@@ -74,6 +76,7 @@ impl Config {
             free_space: |path| fs4::available_space(path).ok(),
             plugin_locked: |_| false,
             local_only: false,
+            wipe_notice: Duration::from_secs(15),
         }
     }
 }
@@ -136,6 +139,8 @@ pub struct Data {
     pub loaded: Option<Loaded>,
     /// Rust: sonraki kurulum, dosyalar tamam olsa da en yenisini alsın.
     pub refresh: bool,
+    /// Rust: sıfırlama için biz kapattık, bitince açılmalı.
+    pub reopen: bool,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -805,6 +810,12 @@ impl Service {
             } => self.ban(&server, &player, reason.as_deref()).await,
             Ask::Unban { server, player } => self.unban(&server, &player).await,
             Ask::Bans { server } => self.bans(&server).await,
+            Ask::Wipe {
+                server,
+                blueprints,
+                seed,
+                world_size,
+            } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
             Ask::Things { server } => self.things(&server).await,
             Ask::Places {
                 server,
@@ -982,6 +993,8 @@ impl Service {
         // Arada biten kurulumun ve oyuncuların yazdıkları kaybolmasın.
         record.installed.clone_from(&data.record.installed);
         record.played_ms = data.record.played_ms;
+        record.seed.clone_from(&data.record.seed);
+        record.world_size = data.record.world_size;
         instance.save(&record)?;
         data.record = record;
         let state = data.state.clone();
@@ -1199,7 +1212,7 @@ impl Service {
         Ok(Reply::Done)
     }
 
-    fn start(&self, instance: &Arc<Instance>) -> Result<Reply> {
+    pub(crate) fn start(&self, instance: &Arc<Instance>) -> Result<Reply> {
         self.not_closing()?;
         // Kendi kilidinden önce: iki sunucu birbirini beklemesin.
         let replacing = instance.game == Game::Rust && self.game_files_busy(&instance.id);
@@ -1380,7 +1393,7 @@ impl Service {
         Ok(args)
     }
 
-    fn stop(&self, instance: &Arc<Instance>, restart: bool) -> Result<Reply> {
+    pub(crate) fn stop(&self, instance: &Arc<Instance>, restart: bool) -> Result<Reply> {
         let mut data = instance.lock();
         match data.state {
             State::Starting { .. } | State::Running { .. } => {
@@ -1553,6 +1566,7 @@ impl Data {
             backup_tried: None,
             loaded: None,
             refresh: false,
+            reopen: false,
             invite_only: false,
             tps: None,
             restart: false,
@@ -1594,6 +1608,9 @@ fn load(
     if orphan.is_none() {
         instance.mark_saving_off(false);
         settle_changes(&instance);
+        if let Err(e) = wipe::finish(&instance) {
+            eprintln!("{}: {e}", instance.id.0);
+        }
         // Yarıda kesilmiş kurulum.
         let _ = fs::remove_dir_all(instance.folder.join(software::BENCH));
     }

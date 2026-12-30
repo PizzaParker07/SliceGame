@@ -229,7 +229,7 @@ impl Service {
     }
 
     /// Komutun ilk yanıtı.
-    async fn ask_rust(&self, server: &ServerId, command: String) -> Result<String> {
+    pub(crate) async fn ask_rust(&self, server: &ServerId, command: String) -> Result<String> {
         let (reply, answer) = oneshot::channel();
         self.input(server)?
             .try_send(Input::Ask { command, reply })

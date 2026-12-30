@@ -90,6 +90,22 @@ Portlar:
 - Altı saatte bir bakılır, yeni sürüm varsa bütün Rust sunucularının konsoluna uyarı yazılır. Kendiliğinden güncellenmez.
 - **Güncelleme dünyayı sıfırlayabilir.** 2636'dan 2638'e geçerken kayıt biçiminin numarası 290'dan 291'e çıktı; oyun `...290.sav`'ı açmadı, yeni dünya kurdu. Dosya ve yedek duruyor ama yeni sürüm onları açamaz. Olunca konsola uyarı yazılır; öncesinden bilinemiyor.
 
+## Sıfırlama (wipe)
+
+`src/wipe.rs`, `Ask::Wipe`. Önce yedek; alınamazsa dokunulmaz.
+
+| Dosya (`server/dunya/`) | Ne tutar | Sıfırlamada |
+|---|---|---|
+| `proceduralmap.*`, `*.sav*` | harita, yapılar, eşyalar, takımlar | silinir |
+| `player.states`, `player.deaths`, `relationship`, `sv.files` | oyuncu durumu, ölümler, takım sayacı, tabela resimleri | silinir |
+| `player.blueprints` | öğrenilen planlar | yalnızca istenirse |
+| `clans`, `player.identities`, `player.tokens`, `sv.ugc_moderation`, `cfg/` | klanlar, adlar, Rust+ eşleşmeleri, yasaklar | durur |
+
+- Oyun, haritası silinince ötekileri kendisi temizlemiyor: satır koyup yalnız haritayı sildik, hepsi duruyordu.
+- Ne silineceği önce `slice-sifirlama.json` dosyasına yazılır; yarıda kesilirse servis ya da sunucu açılırken tamamlanır.
+- 1000 metrede, sunucu açıkken istenip yeniden açılması 100 saniye sürdü.
+- Rust `quit` sonrasında kendini SIGKILL ile kapatır. Kapanışın olağan olduğu `Server Shutting Down (quit)` satırından anlaşılır.
+
 ## WebRCON
 
 `ws://127.0.0.1:<port>/<parola>`, `{"Identifier":n,"Message":"komut","Name":"SliceGame"}`.
