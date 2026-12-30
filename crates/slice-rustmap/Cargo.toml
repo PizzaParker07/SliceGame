@@ -4,3 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Saf Rust; zaten Cargo.lock'ta.
+png = "0.18"

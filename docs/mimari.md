@@ -10,6 +10,7 @@ slice-app (GPUI arayüzü)  ⇄  slice-service (arka plan servisi)  →  oyun su
 | `slice-proto` | İki tarafın ortak türleri | Ağ, dosya, arayüz |
 | `slice-service` | Kurar, başlatır, izler, API sunar | Arayüz |
 | `slice-mcmap` | Minecraft dünya dosyasından karo çizer | Ağ, süreç |
+| `slice-rustmap` | Rust oyununun `.map` dosyasından karo çizer | Ağ, süreç |
 | `slice-app` | Ekran | Süreç, dünya dosyası |
 
 ## Kurallar

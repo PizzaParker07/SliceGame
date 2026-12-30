@@ -1,0 +1,111 @@
+//! Karo adresleri ve disk önbelleği.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::draw::{SIDE, Tile};
+use crate::file::{Error, MapFile};
+use crate::rocks::{self, Rock};
+use crate::terrain::Terrain;
+
+/// Zoom 0 karosunun kenarı, metre.
+pub const METRES: i32 = 128;
+/// Deniz dünyanın dışında bu kadar sürer. Oyunun kendi haritasında 500 metredir.
+pub const SEA: i32 = 1024;
+/// Çizim değişince artar: eski önbellek kullanılmaz.
+const DRAWING: u32 = 1;
+
+/// Çizilmeye hazır harita. Birden çok iş parçacığından aynı anda kullanılabilir.
+pub struct RustMap {
+    terrain: Terrain,
+    rocks: Vec<Rock>,
+    cache: PathBuf,
+}
+
+impl RustMap {
+    /// `file`: sunucunun yazdığı `.map`. `cache` yoksa oluşturulur; içindeki başka haritaların ve
+    /// eski çizimlerin karoları silinir.
+    pub fn open(file: impl AsRef<Path>, cache: impl AsRef<Path>) -> Result<Self, Error> {
+        let map = MapFile::open(file)?;
+        let name = format!("harita-{DRAWING}-{}-{}", map.size, map.saved);
+        let cache = cache.as_ref();
+        fs::create_dir_all(cache)?;
+        for old in fs::read_dir(cache)?.flatten() {
+            let old_name = old.file_name();
+            let ours = old_name.to_str().is_some_and(|n| n.starts_with("harita-"));
+            if ours && old_name != *name {
+                // Silinemezse yer tutar, yanlış karo göstermez.
+                let _ = fs::remove_dir_all(old.path());
+            }
+        }
+        let cache = cache.join(name);
+        fs::create_dir_all(&cache)?;
+        Ok(Self {
+            rocks: rocks::find(&map.prefabs),
+            terrain: Terrain::new(map),
+            cache,
+        })
+    }
+
+    /// Dünyanın kenarı, metre.
+    pub fn size(&self) -> u32 {
+        self.terrain.size as u32
+    }
+
+    /// Karo olan alan, denizle birlikte: `[x0, z0, x1, z1)`, metre. **z güneye artar.**
+    pub fn area(&self) -> [i32; 4] {
+        let half = (self.size() / 2) as i32 + SEA;
+        // Bütün zoom 0 karoları.
+        let half = (half + METRES - 1) / METRES * METRES;
+        [-half, -half, half, half]
+    }
+
+    /// Bütün alanın dört karoya sığdığı zoom.
+    pub fn max_zoom(&self) -> u8 {
+        let half = self.area()[2];
+        (0..).find(|z| METRES << z >= half).unwrap_or(0)
+    }
+
+    /// Karonun PNG'si (512×512). Alanın dışında ve [`max_zoom`](Self::max_zoom)'un üstünde `None`.
+    ///
+    /// `x` ve `z` konumun karo genişliğine (128 × 2^zoom metre) bölümüdür; z güneye artar.
+    pub fn tile(&self, zoom: u8, x: i32, z: i32) -> Option<Vec<u8>> {
+        if zoom > self.max_zoom() {
+            return None;
+        }
+        let wide = i64::from(METRES) << zoom;
+        let half = i64::from(self.area()[2]);
+        let inside = |v: i32| i64::from(v) * wide < half && (i64::from(v) + 1) * wide > -half;
+        if !inside(x) || !inside(z) {
+            return None;
+        }
+        let mut name = String::new();
+        let _ = write!(name, "{zoom}_{x}_{z}.png");
+        let path = self.cache.join(name);
+        if let Ok(png) = fs::read(&path)
+            && png.ends_with(b"IEND\xae\x42\x60\x82")
+        {
+            return Some(png);
+        }
+        let corner = |v: i32| (i64::from(v) * wide) as f64;
+        let metres = wide as f64 / SIDE as f64;
+        let tile = Tile::new(&self.terrain, &self.rocks, corner(x), corner(z), metres);
+        let png = encode(&tile.paint())?;
+        // Disk doluysa karo yine gösterilir. Yarım yazılan dosya yukarıda anlaşılır.
+        let _ = fs::write(path, &png);
+        Some(png)
+    }
+}
+
+fn encode(rgb: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, SIDE as u32, SIDE as u32);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(rgb).ok()?;
+    writer.finish().ok()?;
+    Some(out)
+}

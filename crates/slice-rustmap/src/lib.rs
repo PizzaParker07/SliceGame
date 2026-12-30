@@ -3,10 +3,17 @@
 //! Konumlar oyundaki gibidir: orta (0, 0), x doğu, z kuzey, metre. Yalnızca karo adresinde z
 //! güneye artar.
 
+mod draw;
 mod file;
+mod lines;
 mod lz4;
+mod map;
 mod md5;
+mod noise;
+mod rocks;
+mod terrain;
 pub mod topology;
 mod wire;
 
 pub use file::{Error, Grid, Line, LineKind, MapFile, Prefab, biome, prefab_id, splat};
+pub use map::RustMap;

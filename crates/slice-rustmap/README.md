@@ -1,6 +1,47 @@
 # slice-rustmap
 
-Rust oyununun `.map` dosyasını okur. Yalnızca dosya okur: ağ, süreç ve oyunun kendisi gerekmez.
+Rust oyununun `.map` dosyasından kuşbakışı harita karosu üretir. Yalnızca dosya okur: ağ, süreç ve
+oyunun kendisi gerekmez.
+
+![3000 metrelik gerçek haritadan örnek](../../docs/gorseller/rustmap-ornek.jpg)
+
+## Karo
+
+```rust
+let map = RustMap::open("server/koy/proceduralmap.3000.777.291.map", "cache/koy")?;
+let png = map.tile(0, -1, 0);   // Option<Vec<u8>>; zoom 0'da 128×128 metre, 512×512 PNG
+let [x0, z0, x1, z1] = map.area(); // metre, denizle birlikte
+let en_uzak = map.max_zoom();   // bütün alanın dört karoya sığdığı zoom
+```
+
+- Düzen Minecraft'ınkiyle aynıdır. **Karoda z güneye artar**, oyunda ve `MapFile`'da kuzeye.
+- Deniz dünyanın dışında en az 1024 metre sürer. `area()` dışındaki karo `None`'dur.
+- `RustMap` birden çok iş parçacığından aynı anda çağrılabilir. Çağrılar beklemelidir.
+- Harita temizlikte (wipe) değişir, başka zaman değişmez: `refresh` yoktur, yeni dosya yeniden açılır.
+  `open` önbellekteki eski haritanın karolarını siler. Aynı klasörü iki açık harita paylaşmamalı.
+- Her zoom doğrudan çizilir, alt karoları beklemez.
+
+Hız (4000 metre, tek iş parçacığı, 4 çekirdekli bulut makinesi, yanda Rust sunucusu açıkken): açılış
+0,55 sn, karo medyan 36 – 51 ms, en uzun 69 ms, bellek en çok 348 MB.
+
+### Neyi gerçek, neyi simge
+
+- Gerçek: arazi, su, zemin türü, yol, nehir, elektrik direkleri; kaya, uçurum ve buzların yeri,
+  yönü ve ölçeği.
+- **Tek tek ağaçlar bizimdir.** Dosyada ağaç yoktur; orman zeminine dağıtılır. Ormanın yeri doğru,
+  ağacın yeri değildir.
+- Kayaların boyu ve biçimi kabacadır, oyunun modeli okunmaz.
+- Önemli yerlerin yalnızca zemini vardır; binaları dosyada yoktur.
+- Ray çizimi hazırdır ama **gerçek rayla denenmedi**: denenen üç haritada (1500, 3000, 4000) yer üstü rayı yoktu.
+
+### Oyunun kendi haritasıyla (`world.rendermap`) farklar
+
+- Oyununki metrede 1 nokta, bizimki yakında 4 nokta. Bizde ağaç, kaya, tel, yol şeridi vardır.
+- Kıyı, nehir, yol, kar ve orman sınırları üst üste gelir. Bazı nehir ağızlarındaki düz çizgi oyunun
+  arazisindedir, onun haritasında da görünür.
+- Oyun taşlık zemini camgöbeği boyar, biz gri: orada su varmış gibi duruyordu.
+- Ormanımız daha koyu, denizimiz daha mavi ve kıyısı açıktır. Bizde kaya gölgeleri dağları daha
+  kalabalık gösterir.
 
 ## Okuyucu
 
