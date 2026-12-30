@@ -91,7 +91,7 @@ impl Shell {
         let (view, area) = (self.view(), self.area);
         let side = grid.side * view.scale;
         // Uzaktan bakınca adlar birbirine girer.
-        if side < 46.0 {
+        if side < 34.0 {
             return None;
         }
         let half = grid.size / 2.0;

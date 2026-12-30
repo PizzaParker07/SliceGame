@@ -1124,6 +1124,7 @@ impl Shell {
             scale: 30.0 * (area.1 / 900.0).max(0.8),
             room: SAMPLE,
             loose: false,
+            near: 40.0,
         };
         let ground = self.grounds[0].as_ref().map(|g| g.full.clone());
         let (ruin, split, restored) = (self.art.ruin.clone(), self.split, self.restored);

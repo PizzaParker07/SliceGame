@@ -650,6 +650,16 @@ impl Shell {
                 if first {
                     self.views[dim] = opening(room, at);
                 }
+                // Rust adası bir bakışta görünsün; karolar metrede 4 noktadır.
+                let size = live.server().and_then(|s| s.world_size);
+                if let Some(size) = size {
+                    let view = &mut self.views[dim];
+                    view.near = 10.0;
+                    if first {
+                        view.center = (0.0, 0.0);
+                        view.scale = self.area.0.min(self.area.1) / (size as f32 * 1.08);
+                    }
+                }
             }
             _ => {}
         }
@@ -1191,6 +1201,7 @@ pub fn opening(room: Room, center: Spot) -> View {
         scale: 6.0,
         room,
         loose: true,
+        near: 40.0,
     }
 }
 

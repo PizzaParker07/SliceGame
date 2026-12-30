@@ -1551,6 +1551,7 @@ pub fn sample_views() -> [View; 3] {
         scale,
         room: SAMPLE,
         loose: false,
+        near: 40.0,
     })
 }
 

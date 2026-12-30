@@ -123,6 +123,8 @@ pub struct View {
     pub room: Room,
     /// Gerçek dünyada kenarın dışı da görülebilir; örnek harita pencereyi hep doldurur.
     pub loose: bool,
+    /// En yakın bakışta bir bloğun kenarı, piksel. Bundan yakını yalnızca bulanık olurdu.
+    pub near: f32,
 }
 
 impl View {
@@ -152,12 +154,14 @@ impl View {
         let (wide, tall) = ((x1 - x0).max(1.0), (z1 - z0).max(1.0));
         if self.loose {
             let least = (area.0 / wide).min(area.1 / tall) * 0.7;
-            self.scale = self.scale.clamp(least.clamp(0.02, 4.0), 40.0);
+            self.scale = self.scale.clamp(least.clamp(0.02, 4.0), self.near);
             self.center.0 = self.center.0.clamp(x0, x0 + wide);
             self.center.1 = self.center.1.clamp(z0, z0 + tall);
             return;
         }
-        self.scale = self.scale.clamp((area.0 / wide).max(area.1 / tall), 40.0);
+        self.scale = self
+            .scale
+            .clamp((area.0 / wide).max(area.1 / tall), self.near);
         let half = (area.0 * 0.5 / self.scale, area.1 * 0.5 / self.scale);
         self.center.0 = self
             .center
@@ -204,6 +208,7 @@ mod tests {
             scale: 9.6,
             room: SAMPLE,
             loose: false,
+            near: 40.0,
         };
         let before = view.spot((900.0, 300.0), AREA);
         view.zoom(0.4, (900.0, 300.0), AREA);
@@ -217,6 +222,7 @@ mod tests {
             scale: 0.1,
             room: SAMPLE,
             loose: false,
+            near: 40.0,
         };
         view.fit(AREA);
         view.pan(5000.0, -9000.0, AREA);

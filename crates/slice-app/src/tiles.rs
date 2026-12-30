@@ -324,6 +324,7 @@ mod tests {
             scale,
             room: [-512.0, -512.0, 512.0, 512.0],
             loose: true,
+            near: 40.0,
         }
     }
 
