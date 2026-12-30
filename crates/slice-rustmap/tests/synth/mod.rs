@@ -121,9 +121,10 @@ impl Synth {
         bytes(5, &vector([1.0, 1.0, 1.0]), &mut one);
         bytes(3, &one, &mut out);
         let road = [
-            [-150.0, 30.0, -60.0],
-            [0.0, 45.0, -60.0],
-            [150.0, 30.0, -60.0],
+            // Zeminden alçak: yüksek olsa köprü sayılırdı.
+            [-150.0, 10.0, -60.0],
+            [0.0, 10.0, -60.0],
+            [150.0, 10.0, -60.0],
         ];
         path("Road 0", 10.0, 1, &road, &mut out);
         path("Rail 0", 4.0, 0, &road, &mut out);

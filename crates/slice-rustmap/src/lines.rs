@@ -109,7 +109,7 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 /// Catmull-Rom: ikinci noktadan üçüncüye.
-fn curve(points: [[f32; 2]; 4], t: f32) -> [f32; 2] {
+pub fn curve<const N: usize>(points: [[f32; N]; 4], t: f32) -> [f32; N] {
     std::array::from_fn(|i| {
         let [p, a, b, n] = points.map(|p| p[i]);
         let second = 2.0 * p - 5.0 * a + 4.0 * b - n;

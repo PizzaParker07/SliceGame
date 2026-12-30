@@ -7,24 +7,24 @@ use crate::file::{LineKind, MapFile, biome, splat};
 use crate::lines::{self, Frame, Near, Traces};
 use crate::noise;
 use crate::rocks::{Rock, Stone};
-use crate::terrain::{BIOMES, CHANNELS, CLIFF, FOREST, Terrain, resample, spots};
+use crate::terrain::{BIOMES, CHANNELS, CLIFF, FOREST, FRESH, Ground, Terrain, resample, spots};
 
 /// Karonun kenarı, piksel.
 pub const SIDE: usize = 512;
 /// Komşu piksele bakabilmek için bir piksel kenarlık.
 const WIDE: usize = SIDE + 2;
 
-type Rgb = [f32; 3];
+pub type Rgb = [f32; 3];
 
-const DEEP: Rgb = [16.0, 56.0, 74.0];
+pub const DEEP: Rgb = [16.0, 56.0, 74.0];
 const SHELF: Rgb = [38.0, 98.0, 116.0];
 const SHALLOW: Rgb = [74.0, 141.0, 147.0];
-const RIVER: Rgb = [40.0, 92.0, 108.0];
+pub const RIVER: Rgb = [40.0, 92.0, 108.0];
 const FOAM: Rgb = [226.0, 236.0, 232.0];
-const ROCK: Rgb = [124.0, 118.0, 107.0];
-const ASPHALT: Rgb = [84.0, 82.0, 81.0];
-const TRACK: Rgb = [184.0, 146.0, 104.0];
-const BALLAST: Rgb = [112.0, 103.0, 93.0];
+pub const ROCK: Rgb = [124.0, 118.0, 107.0];
+pub const ASPHALT: Rgb = [84.0, 82.0, 81.0];
+pub const TRACK: Rgb = [184.0, 146.0, 104.0];
+pub const BALLAST: Rgb = [112.0, 103.0, 93.0];
 
 /// Zemin türünün biyomlardaki rengi: kurak, ılıman, tundra, kutup, yağmur ormanı.
 const GROUND: [[Rgb; 5]; 8] = [
@@ -91,15 +91,22 @@ const CROWNS: [Rgb; 5] = [
     [52.0, 82.0, 32.0],
 ];
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-fn dim(c: Rgb, by: f32) -> Rgb {
+/// Yamacın ışığı; düz yerde ~1. Güneş kuzeybatıda, 45 derecededir. Eğim doğuya ve güneye doğru
+/// yükselişin yola oranı.
+pub fn sunlight(east: f32, south: f32) -> f32 {
+    let long = (1.0 + east * east + south * south).sqrt();
+    0.36 + 0.88 * ((0.72 + 0.49 * (east + south)) / long).clamp(0.0, 1.25)
+}
+
+pub fn dim(c: Rgb, by: f32) -> Rgb {
     c.map(|v| v * by)
 }
 
-fn smooth(low: f32, high: f32, v: f32) -> f32 {
+pub fn smooth(low: f32, high: f32, v: f32) -> f32 {
     let t = ((v - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -239,13 +246,10 @@ impl<'a> Tile<'a> {
                 let height = |at: usize| heights[at][0] + rough[at];
                 let east = (height(at + 1) - height(at - 1)) / span * boost;
                 let south = (height(at + WIDE) - height(at - WIDE)) / span * boost;
-                let long = (1.0 + east * east + south * south).sqrt();
-                // Güneş kuzeybatıda, 45 derecede.
-                let light = (0.72 + 0.49 * (east + south)) / long;
                 let [ground, water] = heights[at];
                 let hollow = (MapFile::metres(around[at][0]) - ground) / 9.0;
                 let hollow = 1.0 - 0.16 * hollow.clamp(-0.7, 1.0);
-                let light = (0.36 + 0.88 * light.clamp(0.0, 1.25)) * hollow;
+                let light = sunlight(east, south) * hollow;
                 // Gölge mavimsi, güneş sarımsıdır.
                 let warm = (light - 1.0).clamp(-0.6, 0.4);
                 let c = mixed[row * SIDE + i];
@@ -259,13 +263,11 @@ impl<'a> Tile<'a> {
                     + (heights[at + WIDE][0] - heights[at - WIDE][0]).abs();
                 // Kıyı pikselinin ne kadarı su.
                 let wet = (depth / (slope / 2.0).max(0.02) + 0.5).clamp(0.0, 1.0);
+                // Deniz yüzeyindeki su, kıyıdan uzak olsa da denizdir.
+                let fresh = cover[at][FRESH] / 255.0 * smooth(0.02, 0.3, water.abs());
                 let waves = [swell.row[i + 1], coarse.row[i + 1]];
                 let colour = if wet > 0.0 {
-                    mix(
-                        c,
-                        sea(c, depth.max(0.0), smooth(0.05, 1.2, water), waves),
-                        wet,
-                    )
+                    mix(c, sea(c, depth.max(0.0), fresh, waves), wet)
                 } else {
                     // Islak kum.
                     let damp = smooth(0.9, 0.0, -depth) * (1.0 - smooth(0.3, 0.5, water));
@@ -471,18 +473,7 @@ impl<'a> Tile<'a> {
             }
             let (px, pz) = (rock.at[0].round() as i32, rock.at[1].round() as i32);
             let chance = noise::hash(px, pz, 21);
-            let climate = self.cell(x, z);
-            let arid = f32::from(climate[BIOMES + biome::ARID]) / 255.0;
-            let snow = f32::from(climate[splat::SNOW]) / 255.0;
-            let (colour, snow) = match rock.stone {
-                Stone::Grey => {
-                    let dry = mix(ROCK, [168.0, 146.0, 114.0], arid);
-                    (mix(dry, [134.0, 136.0, 140.0], snow), snow)
-                }
-                Stone::Sand => ([176.0, 148.0, 110.0], 0.0),
-                Stone::Snowy => (ROCK, 1.0),
-                Stone::Ice => ([196.0, 222.0, 232.0], 0.6),
-            };
+            let (colour, snow) = stone_colour(rock, &self.terrain.cell(x, z));
             let ice = rock.stone == Stone::Ice;
             out.push(Stamp {
                 x,
@@ -498,7 +489,7 @@ impl<'a> Tile<'a> {
                 snow,
                 kind: if rock.cliff { Kind::Cliff } else { Kind::Rock },
                 // Nehir kayalarının tabanı su yüzeyinin ~2 metre altında.
-                sunk: !ice && rock.base < self.water(x, z) - 1.0,
+                sunk: !ice && rock.base < self.terrain.water(x, z) - 1.0,
             });
         }
     }
@@ -520,16 +511,12 @@ impl<'a> Tile<'a> {
                 let chance = |salt| noise::hash(gx, gz, salt);
                 let x = (f64::from(gx) + 0.1 + 0.8 * f64::from(chance(31))) * APART;
                 let z = (f64::from(gz) + 0.1 + 0.8 * f64::from(chance(32))) * APART;
-                let cell = self.cell(x, z);
+                let cell = self.terrain.cell(x, z);
                 let wood = f32::from(cell[FOREST]) / 255.0;
                 if wood < 0.12 || chance(33) > wood * 1.25 {
                     continue;
                 }
-                let mut colour = [0.0; 3];
-                for (crown, share) in CROWNS.iter().zip(&cell[BIOMES..FOREST]) {
-                    let share = f32::from(*share) / 255.0;
-                    (0..3).for_each(|i| colour[i] += crown[i] * share);
-                }
+                let colour = crown(&cell);
                 let size = 1.7 + 2.3 * chance(34) * chance(38).max(0.4);
                 let tone = 0.80 + 0.34 * chance(35);
                 let yellow = chance(36) * 12.0;
@@ -554,21 +541,6 @@ impl<'a> Tile<'a> {
                 });
             }
         }
-    }
-
-    /// O noktanın en ayrıntılı zemin hücresi; `z` güneye.
-    fn cell(&self, x: f64, z: f64) -> [u8; CHANNELS] {
-        let grid = &self.terrain.levels[0].ground;
-        let place = |v: f64| ((v / f64::from(self.terrain.size) + 0.5) * grid.side as f64) as i64;
-        grid.at(place(x), place(-z))
-    }
-
-    /// Su yüzeyi, metre; `z` güneye.
-    fn water(&self, x: f64, z: f64) -> f32 {
-        let grid = &self.terrain.levels[0].height;
-        let long = (grid.side - 1) as f64;
-        let place = |v: f64| ((v / f64::from(self.terrain.size) + 0.5) * long).round() as i64;
-        MapFile::metres(f32::from(grid.at(place(x), place(-z))[1]))
     }
 
     /// Elektrik hattı her şeyin üstündedir.
@@ -654,13 +626,38 @@ impl Stamp {
     }
 }
 
+/// O biyomdaki ağaç tepesinin rengi.
+pub fn crown(cell: &Ground) -> Rgb {
+    let mut colour = [0.0; 3];
+    for (crown, share) in CROWNS.iter().zip(&cell[BIOMES..FOREST]) {
+        let share = f32::from(*share) / 255.0;
+        (0..3).for_each(|i| colour[i] += crown[i] * share);
+    }
+    colour
+}
+
+/// Kayanın rengi ve üstündeki karın payı.
+pub fn stone_colour(rock: &Rock, cell: &Ground) -> (Rgb, f32) {
+    let arid = f32::from(cell[BIOMES + biome::ARID]) / 255.0;
+    let snow = f32::from(cell[splat::SNOW]) / 255.0;
+    match rock.stone {
+        Stone::Grey => {
+            let dry = mix(ROCK, [168.0, 146.0, 114.0], arid);
+            (mix(dry, [134.0, 136.0, 140.0], snow), snow)
+        }
+        Stone::Sand => ([176.0, 148.0, 110.0], 0.0),
+        Stone::Snowy => (ROCK, 1.0),
+        Stone::Ice => ([196.0, 222.0, 232.0], 0.6),
+    }
+}
+
 /// Altındaki zeminin ışığı, düz zemine göre: yol da aynı yamaçta gölgede kalsın.
 fn luminance(c: Rgb, level: f32) -> f32 {
     ((c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) / level).clamp(0.72, 1.12)
 }
 
 /// Zeminin ışıksız rengi.
-fn soil(cover: &[f32; CHANNELS], [patches, coarse, middle, fine, grain]: [f32; 5]) -> Rgb {
+pub fn soil(cover: &[f32; CHANNELS], [patches, coarse, middle, fine, grain]: [f32; 5]) -> Rgb {
     // Türlerin sınırı bulanık değil, girintili çıkıntılı olsun: gürültü ağırlıkları iter.
     let push = coarse * 0.30 + middle * 0.26 + fine * 0.16;
     const LEAN: [f32; 8] = [-0.6, 1.0, -1.0, 1.0, 0.5, 1.0, -0.8, 0.2];
@@ -704,7 +701,16 @@ fn soil(cover: &[f32; CHANNELS], [patches, coarse, middle, fine, grain]: [f32; 5
     out
 }
 
-/// Suyun rengi. `ground` altındaki aydınlatılmış zemin, `inland` denizden ne kadar yukarıda olduğu:
+/// Denizin derinliğe göre rengi.
+pub fn body(depth: f32) -> Rgb {
+    if depth < 5.0 {
+        mix(SHALLOW, SHELF, smooth(0.0, 5.0, depth))
+    } else {
+        mix(SHELF, DEEP, smooth(5.0, 34.0, depth))
+    }
+}
+
+/// Suyun rengi. `ground` altındaki aydınlatılmış zemin, `inland` tatlı suyun payı:
 /// nehir ağzında renk yavaşça denize döner.
 fn sea(ground: Rgb, depth: f32, inland: f32, [swell, ripple]: [f32; 2]) -> Rgb {
     let shine = 1.0 + swell * 0.012 + ripple * 0.012;
@@ -712,11 +718,7 @@ fn sea(ground: Rgb, depth: f32, inland: f32, [swell, ripple]: [f32; 2]) -> Rgb {
     if inland >= 1.0 {
         return fresh;
     }
-    let body = if depth < 5.0 {
-        mix(SHALLOW, SHELF, smooth(0.0, 5.0, depth))
-    } else {
-        mix(SHELF, DEEP, smooth(5.0, 34.0, depth))
-    };
+    let body = body(depth);
     let clear = (-depth * 0.75).exp() * 0.75;
     let water = dim(mix(body, ground, clear), shine);
     // Kıyı köpüğü iki ince çizgidir.

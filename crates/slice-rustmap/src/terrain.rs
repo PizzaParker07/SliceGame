@@ -9,6 +9,10 @@ pub const BIOMES: usize = 8;
 /// Ağaç sıklığı.
 pub const FOREST: usize = 13;
 pub const CLIFF: usize = 14;
+/// Tatlı suyun payı: nehirde 255, denize yaklaştıkça 0.
+pub const FRESH: usize = 15;
+/// Nehrin rengi denize kavuşmadan bu kadar önce dönmeye başlar, metre.
+const MOUTH: f32 = 130.0;
 
 pub type Ground = [u8; CHANNELS];
 
@@ -28,8 +32,9 @@ pub struct Terrain {
 impl Terrain {
     pub fn new(mut map: MapFile) -> Self {
         string_wires(&mut map);
-        let ground = ground(&map);
+        let mut ground = ground(&map);
         let water = surface(&map.water);
+        sweeten(&map, &mut ground);
         let heights = map.ground.cells.iter().zip(&water);
         let height = Grid {
             side: map.ground.side,
@@ -61,6 +66,33 @@ impl Terrain {
             .rev()
             .find(fits)
             .unwrap_or(&self.levels[0])
+    }
+}
+
+impl Terrain {
+    /// O noktanın en ayrıntılı zemin hücresi; `z` güneye.
+    pub fn cell(&self, x: f64, z: f64) -> Ground {
+        let grid = &self.levels[0].ground;
+        let place = |v: f64| ((v / f64::from(self.size) + 0.5) * grid.side as f64).floor() as i64;
+        grid.at(place(x), place(-z))
+    }
+
+    /// Zeminin yüksekliği, metre; `z` güneye.
+    pub fn height(&self, x: f64, z: f64) -> f32 {
+        self.heights(x, z)[0]
+    }
+
+    /// Su yüzeyi, metre; `z` güneye.
+    pub fn water(&self, x: f64, z: f64) -> f32 {
+        self.heights(x, z)[1]
+    }
+
+    fn heights(&self, x: f64, z: f64) -> [f32; 2] {
+        let grid = &self.levels[0].height;
+        let long = (grid.side - 1) as f64;
+        let place = |v: f64| ((v / f64::from(self.size) + 0.5) * long).round() as i64;
+        let steps = grid.at(place(x), place(-z));
+        steps.map(|v| MapFile::metres(f32::from(v)))
     }
 }
 
@@ -119,6 +151,44 @@ fn surface(water: &Grid<i16>) -> Vec<i16> {
     }
     now.iter_mut().for_each(|w| *w = (*w).max(sea));
     now
+}
+
+/// [`FRESH`]'i doldurur: denizden nehrin içine doğru adım adım.
+fn sweeten(map: &MapFile, ground: &mut Grid<Ground>) {
+    let side = ground.side;
+    let sea = MapFile::steps(0.0) as i16;
+    let scale = |v: usize| (v * (map.water.side - 1) / side) as i64;
+    let salty = |i: usize| {
+        let (x, z) = (scale(i % side), scale(i / side));
+        map.water.at(x, z) <= sea && map.ground.at(x, z) < sea
+    };
+    let salty: Vec<bool> = (0..side * side).map(salty).collect();
+    let steps = (MOUTH / (map.size as f32 / side as f32)).ceil().max(1.0) as usize;
+    let mut seen = salty.clone();
+    let mut rim: Vec<usize> = (0..side * side).filter(|i| salty[*i]).collect();
+    for (i, cell) in ground.cells.iter_mut().enumerate() {
+        cell[FRESH] = if salty[i] { 0 } else { 255 };
+    }
+    for step in 1..=steps {
+        let mut found = Vec::new();
+        for i in rim {
+            let (x, z) = (i % side, i / side);
+            let near = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < side).then(|| i + 1),
+                (z > 0).then(|| i - side),
+                (z + 1 < side).then(|| i + side),
+            ];
+            for next in near.into_iter().flatten() {
+                if !seen[next] {
+                    seen[next] = true;
+                    ground.cells[next][FRESH] = (step * 255 / steps) as u8;
+                    found.push(next);
+                }
+            }
+        }
+        rim = found;
+    }
 }
 
 fn ground(map: &MapFile) -> Grid<Ground> {

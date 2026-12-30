@@ -4,9 +4,12 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use slice_proto::solid::Piece;
+
 use crate::draw::{SIDE, Tile};
 use crate::file::{Error, MapFile};
 use crate::rocks::{self, Rock};
+use crate::solid;
 use crate::terrain::Terrain;
 
 /// Zoom 0 karosunun kenarı, metre.
@@ -14,7 +17,7 @@ pub const METRES: i32 = 128;
 /// Deniz dünyanın dışında bu kadar sürer. Oyunun kendi haritasında 500 metredir.
 pub const SEA: i32 = 1024;
 /// Çizim değişince artar: eski önbellek kullanılmaz.
-const DRAWING: u32 = 1;
+const DRAWING: u32 = 2;
 
 /// Çizilmeye hazır harita. Birden çok iş parçacığından aynı anda kullanılabilir.
 pub struct RustMap {
@@ -75,9 +78,7 @@ impl RustMap {
             return None;
         }
         let wide = i64::from(METRES) << zoom;
-        let half = i64::from(self.area()[2]);
-        let inside = |v: i32| i64::from(v) * wide < half && (i64::from(v) + 1) * wide > -half;
-        if !inside(x) || !inside(z) {
+        if !self.inside(wide, x) || !self.inside(wide, z) {
             return None;
         }
         let mut name = String::new();
@@ -95,6 +96,21 @@ impl RustMap {
         // Disk doluysa karo yine gösterilir. Yarım yazılan dosya yukarıda anlaşılır.
         let _ = fs::write(path, &png);
         Some(png)
+    }
+
+    /// 3B parça: 128×128 metre, adresi zoom 0 karosununkiyle aynı. Alanın dışında `None`.
+    ///
+    /// Birim metrenin 1/16'sıdır (oyunun bir metresi, biçimin bir bloğudur). Doku yerleri
+    /// [`atlas`](crate::atlas) resmine göredir. Saklanmaz, her çağrıda örülür.
+    pub fn far(&self, x: i32, z: i32) -> Option<Piece> {
+        let wide = i64::from(METRES);
+        let inside = self.inside(wide, x) && self.inside(wide, z);
+        inside.then(|| solid::far(&self.terrain, &self.rocks, x, z))
+    }
+
+    fn inside(&self, wide: i64, v: i32) -> bool {
+        let half = i64::from(self.area()[2]);
+        i64::from(v) * wide < half && (i64::from(v) + 1) * wide > -half
     }
 }
 
