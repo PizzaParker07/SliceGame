@@ -25,6 +25,7 @@ mod sound;
 mod tiles;
 mod typing;
 mod ui;
+mod wipe;
 
 use std::borrow::Cow;
 

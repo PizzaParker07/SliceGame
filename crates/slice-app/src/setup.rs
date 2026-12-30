@@ -850,6 +850,7 @@ impl Shell {
                     )))
                 })
         });
+        let wipe = (server.game == Game::Rust).then(|| self.wipe_card(window, cx));
         let typed = self.text(Field::Erase) == server.name;
         let erase = self
             .glass(30.)
@@ -923,7 +924,7 @@ impl Shell {
                     .gap(px(16.))
                     .child(column().child(power).children(move_up).children(refresh))
                     .child(column().child(left))
-                    .child(column().children(guests).child(erase)),
+                    .child(column().children(guests).children(wipe).child(erase)),
             )
             .into_any_element()
     }

@@ -34,6 +34,7 @@ use crate::{
     tiles::{self, SEA, VOID},
     typing::one_line,
     ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
+    wipe,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -155,6 +156,7 @@ pub struct Shell {
     pub erasing: bool,
     /// Rust güncellemesi onay bekliyor.
     pub refreshing: bool,
+    pub wipe_draft: wipe::Draft,
     pub notice: Option<(SharedString, u32)>,
     /// 3B görünümün tuş odağı.
     pub wings: FocusHandle,
@@ -273,6 +275,7 @@ impl Shell {
             stage: Stage::default(),
             erasing: false,
             refreshing: false,
+            wipe_draft: Default::default(),
             notice: None,
             wings: cx.focus_handle(),
             turn: 0,

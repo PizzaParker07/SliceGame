@@ -909,6 +909,7 @@ impl Shell {
         self.picker = false;
         self.erasing = false;
         self.refreshing = false;
+        self.wipe_draft = Default::default();
         let Some(live) = &mut self.live else { return };
         live.current = Some(id.clone());
         live.setup = false;
