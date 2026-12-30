@@ -506,6 +506,10 @@ impl<'a> Colours<'a> {
         }
     }
 
+    pub fn is_original(&self) -> bool {
+        self.atlas.is_original()
+    }
+
     pub fn water(&self, column: &Column) -> Rgb {
         let biome = self.atlas.biome(column.biome).map(float);
         match &self.water {

@@ -147,11 +147,53 @@ impl<'a> Samples<'a> {
 // ---- Biyomun örtüsü ----
 
 /// Ağaç: seyreklik (5×5 blokluk hücrede olasılık), yaprak, taç yarıçapı, gövde boyu.
+#[derive(Clone, Copy)]
 struct Tree {
     chance: f32,
     leaves: &'static str,
     radius: i32,
     trunk: i32,
+}
+
+const RED_CAP: &str =
+    "red_mushroom_block[down=false,east=true,north=true,south=true,up=true,west=true]";
+const BROWN_CAP: &str =
+    "brown_mushroom_block[down=false,east=true,north=true,south=true,up=true,west=true]";
+
+/// Biyomun asıl ağacının arasına karışanlar: pay, yaprak, taç yarıçapı, gövde boyu.
+type Guests = &'static [(f32, &'static str, i32, i32)];
+
+fn guests(biome: &str) -> Guests {
+    let name = short(biome);
+    match name {
+        _ if name.contains("dark_forest") || name.contains("roofed") => &[
+            (0.06, RED_CAP, 2, 5),
+            (0.03, BROWN_CAP, 3, 5),
+            (0.18, "birch_leaves", 2, 6),
+            (0.08, "oak_leaves", 2, 6),
+        ],
+        "forest" | "wooded_hills" | "flower_forest" => &[(0.2, "birch_leaves", 2, 6)],
+        _ if name.contains("savanna") => &[(0.2, "oak_leaves", 2, 5)],
+        _ => &[],
+    }
+}
+
+impl Tree {
+    /// Bu yerdeki ağacın türü; `r` konuma bağlı 0..1.
+    fn or_guest(self, biome: &str, mut r: f32) -> Self {
+        for &(share, leaves, radius, trunk) in guests(biome) {
+            if r < share {
+                return Self {
+                    chance: self.chance,
+                    leaves,
+                    radius,
+                    trunk,
+                };
+            }
+            r -= share;
+        }
+        self
+    }
 }
 
 fn short(biome: &str) -> &str {
@@ -280,6 +322,8 @@ fn cover(world: World, biome: &str, height: i32, wet: bool, steep: f32, r: f32) 
                 "stone"
             }
         }
+        _ if has("birch") => "grass_block[snowy=false]",
+        _ if has("pale_garden") && r > 0.45 => "pale_moss_block",
         _ if has("old_growth") || has("giant") => {
             if r > 0.45 {
                 "podzol[snowy=false]"
@@ -348,7 +392,8 @@ fn detailed(
     let mut columns: Vec<Column> = Vec::with_capacity((wide * wide) as usize);
     for z in from.1..from.1 + wide {
         for x in from.0..from.0 + wide {
-            columns.push(column(&samples, &mut looks, world, x, z));
+            let r = draw::hash(x, z, 81);
+            columns.push(column(&samples, &mut looks, world, (x, z), r));
         }
     }
     plant_trees(&samples, &mut looks, &mut columns, from, wide);
@@ -381,7 +426,14 @@ fn detailed(
     Some(rgba)
 }
 
-fn column(samples: &Samples, looks: &mut Looks, world: World, x: i32, z: i32) -> Column {
+/// `r`: yüzey bloğunu seçen, konuma bağlı 0..1.
+fn column(
+    samples: &Samples,
+    looks: &mut Looks,
+    world: World,
+    (x, z): (i32, i32),
+    r: f32,
+) -> Column {
     let sample = samples.nearest(x, z);
     let mut column = Column {
         ground: AIR,
@@ -402,7 +454,6 @@ fn column(samples: &Samples, looks: &mut Looks, world: World, x: i32, z: i32) ->
         .abs()
         .max((samples.height(fx, fz + 1.0) - ground).abs());
     let mut height = ground.round() as i32;
-    let r = draw::hash(x, z, 81);
     // Örnekler arasında kıyı: su varsa ve zemin altında kalıyorsa ıslaktır.
     let level = sample.water.map(i32::from);
     let wet = level.is_some_and(|level| height < level);
@@ -436,6 +487,41 @@ fn column(samples: &Samples, looks: &mut Looks, world: World, x: i32, z: i32) ->
 /// Ağaçlar 5 blokluk ızgarada, hücre içinde kaydırılmış durur.
 const GRID: i32 = 5;
 
+/// `from`'dan başlayan `wide` blokluk alanın ağaçları: gövdenin yeri ve ağaç.
+fn each_tree<'a>(
+    from: (i32, i32),
+    wide: i32,
+    biome: impl Fn(i32, i32) -> &'a str,
+    mut found: impl FnMut(i32, i32, &'a str, Tree),
+) {
+    let cells = |start: i32| start.div_euclid(GRID)..=(start + wide).div_euclid(GRID);
+    for (i, j) in cells(from.1).flat_map(|j| cells(from.0).map(move |i| (i, j))) {
+        let shift = |salt: u32| (draw::hash(i, j, salt) * GRID as f32) as i32;
+        let (x, z) = (i * GRID + shift(91), j * GRID + shift(92));
+        let biome = biome(x, z);
+        let Some(tree) = tree(biome).filter(|tree| draw::hash(i, j, 93) <= tree.chance) else {
+            continue;
+        };
+        let mut tree = tree.or_guest(biome, draw::hash(i, j, 96));
+        tree.trunk += (draw::hash(i, j, 94) * 3.0) as i32;
+        found(x, z, biome, tree);
+    }
+}
+
+impl Tree {
+    /// Tacın blokları: yeri ve gövdenin dibinden yüksekliği. Ortası yüksek, kenarı alçaktır.
+    fn crown(&self, x: i32, z: i32, mut block: impl FnMut(i32, i32, i32)) {
+        let r = self.radius;
+        for (a, b) in (-r..=r).flat_map(|b| (-r..=r).map(move |a| (a, b))) {
+            let corner = a.abs() == r && b.abs() == r;
+            if !corner || draw::hash(x + a, z + b, 95) <= 0.35 {
+                let far = a.abs().max(b.abs());
+                block(x + a, z + b, self.trunk + (r - far).min(2));
+            }
+        }
+    }
+}
+
 fn plant_trees(
     samples: &Samples,
     looks: &mut Looks,
@@ -443,48 +529,33 @@ fn plant_trees(
     from: (i32, i32),
     wide: i32,
 ) {
-    let cells = |start: i32| start.div_euclid(GRID)..=(start + wide).div_euclid(GRID);
-    for (i, j) in cells(from.1).flat_map(|j| cells(from.0).map(move |i| (i, j))) {
-        let shift = |salt: u32| (draw::hash(i, j, salt) * GRID as f32) as i32;
-        let (x, z) = (i * GRID + shift(91), j * GRID + shift(92));
-        let sample = samples.nearest(x, z);
-        let Some(tree) = tree(sample.biome) else {
-            continue;
-        };
-        let at = |x: i32, z: i32| {
-            let (x, z) = (x - from.0, z - from.1);
-            let inside = (0..wide).contains(&x) && (0..wide).contains(&z);
-            inside.then_some((z * wide + x) as usize)
-        };
+    let at = |x: i32, z: i32| {
+        let (x, z) = (x - from.0, z - from.1);
+        let inside = (0..wide).contains(&x) && (0..wide).contains(&z);
+        inside.then_some((z * wide + x) as usize)
+    };
+    let biome = |x, z| samples.nearest(x, z).biome;
+    each_tree(from, wide, biome, |x, z, _, tree| {
         let base = at(x, z).map(|at| &columns[at]);
-        let rooted = base.is_some_and(|c| c.ground.layer == Layer::Solid && c.depth == 0);
-        if !rooted || draw::hash(i, j, 93) > tree.chance {
-            continue;
+        if !base.is_some_and(|c| c.ground.layer == Layer::Solid && c.depth == 0) {
+            return;
         }
         let ground = samples.height(x as f32, z as f32).round() as i32;
-        let trunk = tree.trunk + (draw::hash(i, j, 94) * 3.0) as i32;
         let (style, look) = looks.get(tree.leaves);
-        let r = tree.radius;
-        for (a, b) in (-r..=r).flat_map(|b| (-r..=r).map(move |a| (a, b))) {
-            let corner = a.abs() == r && b.abs() == r;
-            if corner && draw::hash(x + a, z + b, 95) > 0.35 {
-                continue;
-            }
-            let Some(at) = at(x + a, z + b) else {
-                continue;
+        tree.crown(x, z, |x, z, top| {
+            let Some(at) = at(x, z) else {
+                return;
             };
-            // Ortası yüksek, kenarı alçak taç.
-            let far = a.abs().max(b.abs());
-            let top = ground + trunk + (r - far).min(2);
             let column = &mut columns[at];
+            let top = ground + top;
             if column.is_void() || column.height as i32 >= top {
-                continue;
+                return;
             }
             (column.ground, column.ground_look) = (style, look);
             (column.over, column.over_look) = (AIR, NO_LOOK);
             (column.height, column.depth) = (top as i16, 0);
-        }
-    }
+        });
+    });
 }
 
 // ---- Uzak zoom ----
@@ -511,7 +582,147 @@ fn blend_of(samples: &Samples, x: f32, z: f32) -> [(usize, f32); 4] {
     ]
 }
 
-/// Örnek başına bir renk, piksel başına yamaç ışığı. Ağaçlar yalnızca ton ve hafif benektir.
+/// Bu zoom'a kadar ağaç taçları tek tek çizilir; sonrasında yalnızca ortalama tondur.
+const CROWNS: u8 = 4;
+/// Karonun çevresinde, tacı ya da gölgesi içeri düşebilen ağaçların payı.
+const AROUND: i32 = 16;
+
+/// Uzak karodaki taçlar, blok blok. Gölgelendirmesi `draw`'daki blok çiziminin sadesidir.
+struct Crowns {
+    from: (i32, i32),
+    wide: i32,
+    /// Bloğun üstündeki taç: `colours` içindeki yeri ve yerden yüksekliği; 0 yükseklik boş.
+    cells: Vec<(u8, u8)>,
+    colours: Vec<[f32; 3]>,
+}
+
+/// Bir pikselin taçları.
+struct Canopy {
+    /// Işığı işlenmiş yaprak rengi, kapladığı payla çarpılı.
+    leaves: [f32; 3],
+    /// Görünen zeminin payı, ağaç gölgesi işlenmiş.
+    ground: f32,
+}
+
+impl Crowns {
+    /// `origin`'den başlayan `side` blokluk alan ve çevresi. `biome`: ağaç duramazsa boş ad.
+    fn grow<'a>(
+        biome: impl Fn(i32, i32) -> &'a str,
+        looks: &mut Looks,
+        colours: &mut draw::Colours,
+        origin: (i32, i32),
+        side: i32,
+    ) -> Self {
+        let from = (origin.0 - AROUND, origin.1 - AROUND);
+        let wide = side + 2 * AROUND;
+        let mut crowns = Self {
+            from,
+            wide,
+            cells: vec![(0, 0); (wide * wide) as usize],
+            colours: Vec::new(),
+        };
+        let mut known: HashMap<(&str, &str), u8> = HashMap::new();
+        each_tree(from, wide, biome, |x, z, biome, tree| {
+            let colour = *known.entry((biome, tree.leaves)).or_insert_with(|| {
+                let index = biomes::index(biome);
+                let colour = leaf_colour(looks, colours, index, tree.leaves);
+                crowns.colours.push(colour);
+                (crowns.colours.len() - 1).min(255) as u8
+            });
+            tree.crown(x, z, |x, z, top| {
+                let (x, z) = (x - from.0, z - from.1);
+                if (0..wide).contains(&x) && (0..wide).contains(&z) {
+                    let cell = &mut crowns.cells[(z * wide + x) as usize];
+                    if (cell.1 as i32) < top {
+                        *cell = (colour, top as u8);
+                    }
+                }
+            });
+        });
+        crowns
+    }
+
+    /// Sol üst bloğu `(x, z)` olan `scale` blokluk piksel.
+    fn at(&self, x: i32, z: i32, scale: i32) -> Canopy {
+        let mut canopy = Canopy {
+            leaves: [0.0; 3],
+            ground: 0.0,
+        };
+        let part = 1.0 / (scale * scale) as f32;
+        let start = ((z - self.from.1) * self.wide + x - self.from.0) as usize;
+        let row = self.wide as usize;
+        for at in (0..scale as usize).flat_map(|j| (0..scale as usize).map(move |i| (i, j))) {
+            let at = start + at.1 * row + at.0;
+            let (colour, height) = self.cells[at];
+            let height = height as i32;
+            let top = |back: usize| self.cells[at - back].1 as i32;
+            // Kuzeybatıdaki tacın gölgesi blok başına 2,3 blok alçalır; ucu bloğu kısmen örter.
+            let shade = (1..=4).fold(0.0, |most: f32, far| {
+                let rise = top(far * (row + 1)) - height;
+                let part = (rise as f32 * 0.43 - far as f32 + 1.0).clamp(0.0, 1.0);
+                most.max(part * 0.37)
+            });
+            let mut light = 1.0 - shade;
+            if height > 0 {
+                let slope = (2 * height - top(1) - top(row)) as f32;
+                light *= 1.0 + (slope * 0.055).clamp(-0.26, 0.2);
+                light *= 1.0 + height as f32 * 0.0022;
+                // Bloğun kuzey kenarındaki ince parlak çizginin payı.
+                let shine = if height > top(row) { 0.025 } else { 0.0 };
+                let leaves = self.colours[colour as usize];
+                for c in 0..3 {
+                    let lit = leaves[c] * light * (1.0 - shine) + 255.0 * shine;
+                    canopy.leaves[c] += lit * part;
+                }
+            } else {
+                canopy.ground += light * part;
+            }
+        }
+        canopy
+    }
+
+    /// Biyomun taçlarının geniş bir alandaki ortalaması.
+    fn mean(biome: &str, looks: &mut Looks, colours: &mut draw::Colours) -> Canopy {
+        const SIDE: i32 = 96;
+        Self::grow(|_, _| biome, looks, colours, (0, 0), SIDE).at(0, 0, SIDE)
+    }
+}
+
+impl Canopy {
+    fn over(&self, ground: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|c| ground[c] * self.ground + self.leaves[c])
+    }
+}
+
+fn leaf_colour(
+    looks: &mut Looks,
+    colours: &mut draw::Colours,
+    biome: u8,
+    leaves: &'static str,
+) -> [f32; 3] {
+    let (ground, ground_look) = looks.get(leaves);
+    let column = Column {
+        ground,
+        over: AIR,
+        ground_look,
+        over_look: NO_LOOK,
+        height: 0,
+        depth: 0,
+        biome,
+        buried: false,
+    };
+    let colour = colours.named(&looks.names, &column);
+    // `named` biyom yapraklarını kendi gölgeleriyle koyulaştırır; burada gölge ayrıca işlenir.
+    let shaded = ground.tint == blocks::Tint::Foliage && !colours.is_original();
+    colour.map(|v| if shaded { v * 1.1 } else { v })
+}
+
+fn main_of<'s, 'a>(samples: &'s Samples<'a>, parts: &[(usize, f32); 4]) -> &'s GuessColumn<'a> {
+    let main = parts.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    &samples.all[main.map_or(0, |(index, _)| *index)]
+}
+
+/// Örnek başına bir renk, piksel başına yamaç ışığı ve (yakınsa) ağaç taçları.
 fn plain(
     guess: &dyn Guess,
     atlas: &Atlas,
@@ -521,42 +732,56 @@ fn plain(
 ) -> Option<Vec<u8>> {
     let side = BLOCKS << zoom;
     let step = 1 << zoom;
-    let samples = Samples::take(guess, origin, side, step)?;
+    let crowned = zoom <= CROWNS;
+    let edge = if crowned { AROUND } else { 0 };
+    let from = (origin.0 - edge, origin.1 - edge);
+    let samples = Samples::take(guess, from, side + 2 * edge, step)?;
     let mut looks = Looks::default();
     let mut colours = draw::Colours::new(atlas);
-    let shade: Vec<[f32; 3]> = samples
-        .all
-        .iter()
-        .enumerate()
-        .map(|(k, sample)| {
-            let (i, j) = (k as i32 % samples.count, k as i32 / samples.count);
-            let at = (samples.origin.0 + i * step, samples.origin.1 + j * step);
-            let mut tone = tone(sample, &samples, &mut looks, &mut colours, world, at);
-            if world == World::Overworld && !atlas.is_original() && sample.water.is_none() {
-                // Kendi çimimizin sarımsı ve mavimsi lekeleri.
-                let patch = draw::patches(at.0, at.1) - 0.5;
-                let green = (tone[1] > tone[0] && tone[1] > tone[2]) as i32 as f32;
-                tone[0] *= 1.0 + patch * 0.75 * green;
-                tone[2] *= 1.0 - patch * 0.3 * green;
-            }
-            tone
-        })
-        .collect();
+    let mut means: HashMap<&str, Canopy> = HashMap::new();
+    let mut shade: Vec<[f32; 3]> = Vec::with_capacity(samples.all.len());
+    for (k, sample) in samples.all.iter().enumerate() {
+        let (i, j) = (k as i32 % samples.count, k as i32 / samples.count);
+        let at = (samples.origin.0 + i * step, samples.origin.1 + j * step);
+        let (ground, dry) = ground_tone(&samples, &mut looks, &mut colours, world, at);
+        shade.push(if dry && !crowned && tree(sample.biome).is_some() {
+            let canopy = means
+                .entry(sample.biome)
+                .or_insert_with(|| Crowns::mean(sample.biome, &mut looks, &mut colours));
+            canopy.over(ground)
+        } else {
+            ground
+        });
+    }
+    let crowns = crowned.then(|| {
+        let biome = |x, z| {
+            let sample = main_of(&samples, &blend_of(&samples, x as f32, z as f32));
+            let dry = sample.ground != VOID && sample.water.is_none_or(|w| w <= sample.ground);
+            if dry { sample.biome } else { "" }
+        };
+        Crowns::grow(biome, &mut looks, &mut colours, origin, side)
+    });
 
     // Piksel başına blok.
-    let scale = side as f32 / TILE as f32;
+    let scale = side / TILE as i32;
     // Uzaklaştıkça benek kaybolur: gerçek karolar da ortalanarak düzleşir.
-    let grain = 0.16 / (1 << (zoom - 2)) as f32;
+    let near = if crowned && atlas.is_original() {
+        0.03
+    } else {
+        0.11
+    };
+    let grain = near / (1 << (zoom - 2)) as f32;
+    let rough = |biome| if crowned { 1.0 } else { roughness(biome) };
     let mut rgba = vec![0; TILE * TILE * 4];
     for (at, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (u, v) = (at % TILE, at / TILE);
-        let (x, z) = (
-            origin.0 as f32 + (u as f32 + 0.5) * scale,
-            origin.1 as f32 + (v as f32 + 0.5) * scale,
+        let (left, top) = (
+            origin.0 + (at % TILE) as i32 * scale,
+            origin.1 + (at / TILE) as i32 * scale,
         );
+        let half = scale as f32 / 2.0;
+        let (x, z) = (left as f32 + half, top as f32 + half);
         let parts = blend_of(&samples, x, z);
-        let main = parts.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-        let sample = &samples.all[main.map_or(0, |(index, _)| *index)];
+        let sample = main_of(&samples, &parts);
         if sample.ground == VOID {
             continue;
         }
@@ -568,6 +793,7 @@ fn plain(
                 weight += part;
             }
         }
+        base = base.map(|v| v / f32::max(weight, 1e-3));
         let mut light = 1.0;
         let wet = sample.water.is_some_and(|level| sample.ground < level);
         if !wet {
@@ -578,52 +804,154 @@ fn plain(
                 (2.0 * here - samples.height(x - step, z) - samples.height(x, z - step)) / step;
             light = (1.0 + slope * 0.09).clamp(0.72, 1.08);
             light *= (1.0 + (here - 66.0) * 0.0022).clamp(0.9, 1.1);
-            let rough = if tree(sample.biome).is_some_and(|t| t.chance > 0.2) {
-                2.2
-            } else {
-                0.7
-            };
-            light *= 1.0 + (draw::hash(x as i32, z as i32, 83) - 0.5) * grain * rough;
+            light *= 1.0 + (draw::hash(x as i32, z as i32, 83) - 0.5) * grain * rough(sample.biome);
+        }
+        if let Some(crowns) = &crowns {
+            base = crowns.at(left, top, scale).over(base);
         }
         for c in 0..3 {
-            pixel[c] = (base[c] / weight.max(1e-3) * light).clamp(0.0, 255.0) as u8;
+            pixel[c] = (base[c] * light).clamp(0.0, 255.0) as u8;
         }
         pixel[3] = 255;
     }
     Some(rgba)
 }
 
-/// Örneğin ışıksız ortalama rengi: zemin, su derinliği ve üstündeki ağaç örtüsü.
-fn tone(
-    sample: &GuessColumn,
+/// Taçlar tek tek seçilmeyecek kadar uzaktayken geriye kalan beneğin, düz zemine göre gücü.
+fn roughness(biome: &str) -> f32 {
+    match tree(biome) {
+        Some(tree) if tree.chance > 0.05 => {
+            // Sık ve tek türden orman uzaktan düz görünür.
+            let packed = tree.chance * (tree.radius * tree.radius) as f32 > 6.0;
+            if packed && guests(biome).is_empty() {
+                9.0
+            } else {
+                20.0
+            }
+        }
+        _ => 1.0,
+    }
+}
+
+/// Örneğin ışıksız, ağaçsız ortalama rengi ve üstünde ağaç durup duramayacağı.
+fn ground_tone(
     samples: &Samples,
     looks: &mut Looks,
     colours: &mut draw::Colours,
     world: World,
-    (x, z): (i32, i32),
-) -> [f32; 3] {
-    let one = |looks: &mut Looks, column: &mut Column, colours: &mut draw::Colours, name| {
-        (column.ground, column.ground_look) = looks.get(name);
-        colours.named(&looks.names, column)
-    };
-    let mut column = column(samples, looks, world, x, z);
-    if column.is_void() {
-        return [0.0; 3];
+    at: (i32, i32),
+) -> ([f32; 3], bool) {
+    // Örnek bir sürü bloğun yerine geçer: karışık zeminde (podzol ve çim gibi) ortalama alınır.
+    const PICKS: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+    let mut sum = [0.0; 3];
+    let mut dry = false;
+    for r in PICKS {
+        let mut column = column(samples, looks, world, at, r);
+        if column.is_void() {
+            return ([0.0; 3], false);
+        }
+        if column.depth > 0 {
+            return (colours.deep(&column), false);
+        }
+        dry = column.ground.layer == Layer::Solid;
+        (column.over, column.over_look) = (AIR, NO_LOOK);
+        let mut tone = colours.named(&looks.names, &column);
+        if column.ground.tint == blocks::Tint::Grass && !colours.is_original() {
+            // Kendi çimimizin sarımsı ve mavimsi lekeleri.
+            let patch = draw::patches(at.0, at.1) - 0.5;
+            tone[0] *= 1.0 + patch * 0.75;
+            tone[2] *= 1.0 - patch * 0.3;
+        }
+        (0..3).for_each(|c| sum[c] += tone[c] / PICKS.len() as f32);
     }
-    if column.depth > 0 {
-        return colours.deep(&column);
+    (sum, dry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Even(&'static str);
+
+    impl Guess for Even {
+        fn surface(&self, _: i32, _: i32, _: u32, n: u32) -> Vec<GuessColumn<'_>> {
+            let column = GuessColumn {
+                biome: self.0,
+                ground: 70,
+                water: None,
+            };
+            vec![column; (n * n) as usize]
+        }
     }
-    (column.over, column.over_look) = (AIR, NO_LOOK);
-    let ground = colours.named(&looks.names, &column);
-    let Some(tree) = tree(sample.biome).filter(|_| column.ground.layer == Layer::Solid) else {
-        return ground;
-    };
-    // Tacın kapladığı pay; ağaç gölgesi de zemini koyulaştırır.
-    let spread = (2 * tree.radius + 1).pow(2) as f32 / (GRID * GRID) as f32;
-    let covered = 1.0 - (-tree.chance * spread * 1.15).exp();
-    let leaves = one(looks, &mut column, colours, tree.leaves);
-    std::array::from_fn(|c| {
-        let under = ground[c] * (1.0 - 0.22 * covered.min(tree.chance * 2.0));
-        under + (leaves[c] * 1.02 - under) * covered
-    })
+
+    /// Ortalama renk ve yan yana piksellerin ortalama farkı.
+    fn look(rgba: &[u8]) -> [f32; 4] {
+        let pixels = rgba.as_chunks::<4>().0;
+        let count = pixels.len() as f32;
+        let mean = |c: usize| pixels.iter().map(|p| p[c] as f32).sum::<f32>() / count;
+        let rows = pixels.chunks(TILE).flat_map(|row| row.windows(2));
+        let rough = rows.map(|p| p[0][1].abs_diff(p[1][1]) as f32).sum::<f32>() / count;
+        [mean(0), mean(1), mean(2), rough]
+    }
+
+    #[test]
+    fn far_tiles_look_like_the_detailed_ones() {
+        let atlas = Atlas::plain();
+        for biome in [
+            "plains",
+            "forest",
+            "dark_forest",
+            "old_growth_birch_forest",
+            "pale_garden",
+            "taiga",
+            "jungle",
+            "savanna",
+        ] {
+            let far =
+                |zoom| look(&plain(&Even(biome), &atlas, World::Overworld, (0, 0), zoom).unwrap());
+            let near =
+                look(&detailed(&Even(biome), &atlas, World::Overworld, (0, 0), 512).unwrap());
+            for zoom in 2..=6 {
+                let far = far(zoom);
+                for c in 0..3 {
+                    let change = (far[c] - near[c]).abs();
+                    assert!(change < 6.0, "{biome} {zoom}: {far:?} {near:?}");
+                }
+                // Taçlar seçilir; uzaklaştıkça benek azalır.
+                if zoom == 2 {
+                    assert!(far[3] > near[3] * 0.65, "{biome}: {far:?} {near:?}");
+                }
+            }
+            assert!(far(8)[3] < far(5)[3]);
+        }
+    }
+
+    #[test]
+    fn birch_forests_have_no_podzol() {
+        for r in [0.1, 0.5, 0.9] {
+            let cover = |biome| cover(World::Overworld, biome, 70, false, 0.0, r);
+            assert!(cover("minecraft:old_growth_birch_forest").starts_with("grass_block"));
+        }
+    }
+
+    #[test]
+    fn far_forests_continue_in_the_next_tile() {
+        // Taç karo kenarında kesilse sınırın iki yanı birbirinden kopuk olurdu.
+        let atlas = Atlas::plain();
+        let draw = |x: i32, zoom| {
+            let origin = (x * (BLOCKS << zoom), 0);
+            plain(&Even("dark_forest"), &atlas, World::Overworld, origin, zoom).unwrap()
+        };
+        let column = |rgba: &[u8], x: usize| -> Vec<f32> {
+            let rows = rgba.as_chunks::<4>().0.chunks(TILE);
+            rows.map(|row| row[x][1] as f32).collect()
+        };
+        let far = |a: Vec<f32>, b: Vec<f32>| -> f32 {
+            a.iter().zip(&b).map(|(a, b)| (a - b).abs()).sum()
+        };
+        let (west, east) = (draw(2, 2), draw(3, 2));
+        let across = far(column(&west, TILE - 1), column(&east, 0));
+        let inside = far(column(&west, 300), column(&west, 301));
+        assert!(across < inside * 1.4, "{across} {inside}");
+    }
 }

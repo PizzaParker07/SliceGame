@@ -147,6 +147,75 @@ fn neighbours_agree() {
     }
 }
 
+/// cubiomes ile aynı çıkan bir alandan (1.20.1, tohum 12345) sayılar; bir şey kayarsa bozulur.
+#[test]
+fn structures_stay_put() {
+    let Some(rules) = rules("1.20.1") else {
+        return;
+    };
+    let stop = AtomicBool::new(false);
+    let count = |dimension, kinds: &[&str]| {
+        let world = World::new("1.20.1", 12_345, dimension, Preset::Normal, Some(&rules))
+            .expect("dünya kurulmalı");
+        let start = Instant::now();
+        let places = world
+            .places([-6000, -6000, 6000, 6000], false, &stop)
+            .expect("durdurulmadı");
+        println!(
+            "{dimension:?}: {} yapı {:?} adım",
+            places.len(),
+            start.elapsed()
+        );
+        let of = |kind: &&str| places.iter().filter(|p| p.kind.contains(*kind)).count();
+        kinds.iter().map(of).collect::<Vec<_>>()
+    };
+    let kinds = [
+        "village",
+        "monument",
+        "stronghold",
+        "outpost",
+        "ocean_ruin",
+        "mansion",
+    ];
+    assert_eq!(
+        count(Dimension::Overworld, &kinds),
+        [115, 69, 9, 18, 477, 0]
+    );
+    assert_eq!(
+        count(Dimension::Nether, &["fortress", "bastion"]),
+        [374, 403]
+    );
+    assert_eq!(count(Dimension::End, &["end_city"]), [121]);
+}
+
+#[test]
+fn nether_and_end_tiles() {
+    for version in ["1.18.2", "26.4.1"] {
+        let Some(rules) = rules(version) else {
+            return;
+        };
+        for dimension in [Dimension::Nether, Dimension::End] {
+            let world = World::new(version, 5, dimension, Preset::Normal, Some(&rules))
+                .expect("dünya kurulmalı");
+            for (at, step) in [(-512, 4), (1500, 4), (-8000, 64)] {
+                let start = Instant::now();
+                let tile = world.surface(at, at, step, 256, &AtomicBool::new(false));
+                let tile = tile.expect("durdurulmadı");
+                println!("{version} {dimension:?} adım {step}: {:?}", start.elapsed());
+                // Karo ile tek tek sorgu aynı biyomu vermeli.
+                for i in (0..tile.len()).step_by(997) {
+                    let (x, z) = (at + i as i32 % 256 * step, at + i as i32 / 256 * step);
+                    let y = i32::from(tile[i].height).max(0);
+                    assert_eq!(
+                        world.biomes()[usize::from(tile[i].biome)],
+                        world.biome(x, y, z)
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Ölçüm: `cargo test --release -- --nocapture speed`.
 #[test]
 fn speed() {

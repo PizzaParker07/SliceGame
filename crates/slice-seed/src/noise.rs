@@ -4,6 +4,9 @@
 //! gürültüleri gibi ekseni sabit olanlar içindir: komşu örnekler çoğunlukla aynı kafes hücresine
 //! düştüğü için köşe eğimlerini bir kez hesaplar ve birkaç kat hızlıdır.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
 use crate::random::{Legacy, Named, Random};
 
 const GRADIENTS: [[f32; 3]; 16] = [
@@ -76,6 +79,31 @@ impl Perlin {
         i32::from(self.table[(index & 255) as usize])
     }
 
+    /// Aynı değer, oyunun hassasiyetiyle: 26.3'ten beri tek, önceden çift. `single` tek demektir.
+    fn exact(&self, at: [f64; 3], single: bool) -> f64 {
+        if single {
+            return f64::from(self.get(at, 0.0));
+        }
+        let at: [f64; 3] = std::array::from_fn(|i| wrap(at[i]) + self.offset[i]);
+        let cell = at.map(floor);
+        let part: [f64; 3] = std::array::from_fn(|i| at[i] - f64::from(cell[i]));
+        let smooth = |x: f64| x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+        let lerp = |t: f64, a: f64, b: f64| a + t * (b - a);
+        let corner = |side: [i32; 3]| {
+            let hash = side
+                .iter()
+                .zip(&cell)
+                .fold(0, |h, (s, c)| self.at(h + c + s));
+            let slope = GRADIENTS[(hash & 15) as usize];
+            (0..3).fold(0.0, |sum, i| {
+                sum + f64::from(slope[i]) * (part[i] - f64::from(side[i]))
+            })
+        };
+        let row = |y, z| lerp(smooth(part[0]), corner([0, y, z]), corner([1, y, z]));
+        let plane = |z| lerp(smooth(part[1]), row(0, z), row(1, z));
+        lerp(smooth(part[2]), plane(0), plane(1))
+    }
+
     /// `smear`, yüksekliği basamaklara böler; yalnız eski arazi gürültüsünde sıfırdan farklıdır.
     fn get(&self, [x, y, z]: [f64; 3], smear: f64) -> f32 {
         let raw = y;
@@ -113,7 +141,7 @@ impl Perlin {
 struct Layer {
     perlin: Perlin,
     frequency: f64,
-    amplitude: f32,
+    amplitude: f64,
     smear: f64,
 }
 
@@ -178,13 +206,14 @@ impl Noise {
     pub fn normal(source: &Named, name: &str, octaves: &Octaves) -> Self {
         let halves = source.pair(name);
         let mut layers = Vec::new();
-        for (source, scale) in halves.iter().zip([1.0, SECOND]) {
-            for (octave, &amplitude) in (octaves.first..).zip(&octaves.amplitudes) {
+        // Sıra önemlidir: tek hassasiyette toplama sırası son basamağı değiştirir.
+        for (octave, &amplitude) in (octaves.first..).zip(&octaves.amplitudes) {
+            for (source, scale) in halves.iter().zip([1.0, SECOND]) {
                 if amplitude != 0.0 {
                     layers.push(Layer {
                         perlin: source.with(&format!("octave_{octave}"), |r| Perlin::new(r)),
                         frequency: 2_f64.powi(octave) * scale,
-                        amplitude: amplitude as f32,
+                        amplitude,
                         smear: 0.0,
                     });
                 }
@@ -198,6 +227,7 @@ impl Noise {
         let mut random = Legacy::new(seed);
         let mut layers = Vec::new();
         for scale in [1.0, SECOND] {
+            let half = layers.len();
             for octave in (octaves.first..=0).rev() {
                 let perlin = Perlin::new(&mut random);
                 let index = (octave - octaves.first) as usize;
@@ -205,18 +235,19 @@ impl Noise {
                     layers.push(Layer {
                         perlin,
                         frequency: 2_f64.powi(octave) * scale,
-                        amplitude: amplitude as f32,
+                        amplitude,
                         smear: 0.0,
                     });
                 }
             }
+            layers[half..].reverse();
         }
         Self { layers }
     }
 
     /// Toplam gücün en çok yüzde 2'sini taşıyan en ince oktavlar olmadan.
     pub fn coarse(&self) -> Self {
-        let sum = |layers: &[Layer]| layers.iter().map(|l| l.amplitude.abs()).sum::<f32>();
+        let sum = |layers: &[Layer]| layers.iter().map(|l| l.amplitude.abs()).sum::<f64>();
         let mut layers = self.layers.clone();
         layers.sort_by(|a, b| b.amplitude.abs().total_cmp(&a.amplitude.abs()));
         let limit = sum(&layers) * 0.02;
@@ -235,12 +266,31 @@ impl Noise {
         }
     }
 
+    /// Oyunun bulduğu değerin aynısı; yavaştır.
+    pub fn exact(&self, point: [f64; 3], single: bool) -> f64 {
+        self.layers.iter().fold(0.0, |sum, layer| {
+            let at = point.map(|v| v * layer.frequency);
+            let part = round(layer.amplitude, single) * layer.perlin.exact(at, single);
+            round(sum + round(part, single), single)
+        })
+    }
+
     pub fn get(&self, point: [f64; 3]) -> f32 {
         let value = |layer: &Layer| {
             let at = point.map(|v| v * layer.frequency);
-            layer.amplitude * layer.perlin.get(at, layer.smear)
+            layer.amplitude as f32 * layer.perlin.get(at, layer.smear)
         };
         self.layers.iter().map(value).sum()
+    }
+}
+
+/// Oyunun hassasiyetine yuvarlar.
+#[inline(always)]
+pub fn round(value: f64, single: bool) -> f64 {
+    if single {
+        f64::from(value as f32)
+    } else {
+        value
     }
 }
 
@@ -264,7 +314,7 @@ impl Blended {
                 layers.push(Layer {
                     perlin: Perlin::new(random),
                     frequency,
-                    amplitude: (value / (2_f64.powi(octaves) - 1.0) * 2_f64.powi(i)) as f32,
+                    amplitude: value / (2_f64.powi(octaves) - 1.0) * 2_f64.powi(i),
                     smear: smear * frequency,
                 });
             }
@@ -372,7 +422,7 @@ impl FlatLayer {
         Self {
             frequency: layer.frequency,
             offset: [offset[u], offset[v]],
-            amplitude: layer.amplitude,
+            amplitude: layer.amplitude as f32,
             first,
             last,
             slopes,
@@ -478,15 +528,80 @@ const LANES: usize = 8;
 /// End adalarının yerini belirleyen iki boyutlu simpleks gürültüsü.
 pub struct Simplex {
     table: [u8; 256],
+    /// 16×16 chunk'lık bloklardaki adalar; komşu noktalar aynı blokları sorar.
+    blocks: Mutex<HashMap<[i32; 2], Vec<Island>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Island {
+    /// Ortasının chunk'ı.
+    at: [i32; 2],
+    /// Yükseklik, ortadan uzaklaştıkça bununla çarpılarak düşer.
+    slope: f32,
 }
 
 impl Simplex {
+    /// Bundan çok blok birikirse baştan başlanır (~1 MB).
+    const MAX_BLOCKS: usize = 1 << 14;
+
+    /// Dış adaların 8 blokluk karelerdeki yüksekliği (-100 … 80).
+    pub fn islands(&self, squares: impl Iterator<Item = [i32; 2]>, out: &mut [f32]) {
+        let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = ([i32::MIN; 2], 0.0);
+        for (square, out) in squares.zip(out) {
+            if last.0 != square {
+                last = (square, self.island(&mut blocks, square));
+            }
+            *out = last.1;
+        }
+    }
+
+    fn island(&self, blocks: &mut HashMap<[i32; 2], Vec<Island>>, square: [i32; 2]) -> f32 {
+        const NEAR: i32 = 12;
+        // Oyundaki gibi sıfıra doğru böler; eksi tarafta da böyledir.
+        let ([cx, cz], [sx, sz]) = (square.map(|v| v / 2), square.map(|v| v % 2));
+        let mut best = -100.0_f32;
+        for bz in (cz - NEAR) >> 4..=(cz + NEAR) >> 4 {
+            for bx in (cx - NEAR) >> 4..=(cx + NEAR) >> 4 {
+                if blocks.len() >= Self::MAX_BLOCKS {
+                    blocks.clear();
+                }
+                for island in blocks.entry([bx, bz]).or_insert_with(|| self.block(bx, bz)) {
+                    let (dx, dz) = (island.at[0] - cx, island.at[1] - cz);
+                    if dx.abs() <= NEAR && dz.abs() <= NEAR {
+                        let (x, z) = ((sx - dx * 2) as f32, (sz - dz * 2) as f32);
+                        let height = 100.0 - (x * x + z * z).sqrt() * island.slope;
+                        best = best.max(height.min(80.0));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    fn block(&self, bx: i32, bz: i32) -> Vec<Island> {
+        let mut found = Vec::new();
+        for i in 0..256 {
+            let (x, z) = (bx * 16 + i % 16, bz * 16 + i / 16);
+            let far = i64::from(x) * i64::from(x) + i64::from(z) * i64::from(z) > 4096;
+            if far && self.get(f64::from(x), f64::from(z)) < -0.9 {
+                let (ax, az) = ((x as f32).abs(), (z as f32).abs());
+                found.push(Island {
+                    at: [x, z],
+                    slope: (ax * 3439.0 + az * 147.0) % 13.0 + 9.0,
+                });
+            }
+        }
+        found
+    }
+
     /// End, dünya tohumundan bu kadar sayı atladıktan sonra başlar.
     pub fn end(seed: i64) -> Self {
         let mut random = Legacy::new(seed);
         random.skip(17_292);
         Self {
             table: Perlin::new(&mut random).table,
+            blocks: Mutex::default(),
         }
     }
 
@@ -494,7 +609,7 @@ impl Simplex {
         i32::from(self.table[(index & 255) as usize])
     }
 
-    pub fn get(&self, x: f64, y: f64) -> f32 {
+    fn get(&self, x: f64, y: f64) -> f32 {
         let root = 3_f64.sqrt();
         let (skew, unskew) = (0.5 * (root - 1.0), (3.0 - root) / 6.0);
         let s = (x + y) * skew;

@@ -36,6 +36,8 @@ pub struct Rules {
     files: HashMap<String, Value>,
     /// Boyutun biyom kuralları: `minecraft:overworld`, `minecraft:nether`.
     biomes: HashMap<String, Vec<Rule>>,
+    /// Yapıların ilk parçalarının boyu: `minecraft:village/plains/town_centers/...` → x, z.
+    sizes: HashMap<String, [i32; 2]>,
 }
 
 #[derive(Debug)]
@@ -73,6 +75,7 @@ impl Rules {
         let mut rules = Self {
             files: HashMap::new(),
             biomes: HashMap::new(),
+            sizes: HashMap::new(),
         };
         let inner = reports_dir.join("reports");
         let reports = if inner.is_dir() { &inner } else { reports_dir };
@@ -85,6 +88,7 @@ impl Rules {
             )));
         }
         rules.fill_1_18();
+        rules.fill_1_18_2();
         Ok(rules)
     }
 
@@ -97,6 +101,50 @@ impl Rules {
         self.biomes.get(&full_name(preset)).map(Vec::as_slice)
     }
 
+    pub(crate) fn biome_tag(&self, name: &str) -> Option<&Value> {
+        self.files
+            .get(&format!("tags/worldgen/biome/{}", full_name(name)))
+    }
+
+    /// Klasördeki dosyalar, ada göre sıralı.
+    pub(crate) fn folder(&self, folder: &str) -> Vec<(&str, &Value)> {
+        let prefix = format!("worldgen/{folder}/");
+        let files = self.files.iter();
+        let mut files: Vec<_> = files
+            .filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?, value)))
+            .collect();
+        files.sort_unstable_by_key(|(name, _)| *name);
+        files
+    }
+
+    /// Yapı tanımı; 1.18.2'de klasörün adı başkadır.
+    pub(crate) fn structure(&self, name: &str) -> Option<&Value> {
+        self.file("structure", name)
+            .or_else(|| self.file("configured_structure_feature", name))
+    }
+
+    /// Havuzdaki parçaların boyları; oyunun seçtiği sırada, ağırlığı kadar çoğaltılmış.
+    pub(crate) fn start_sizes(&self, pool: &Value) -> Vec<[i32; 2]> {
+        let pool = pool
+            .as_str()
+            .and_then(|pool| self.file("template_pool", pool));
+        let list = pool.and_then(|pool| pool["elements"].as_array());
+        let mut out = Vec::new();
+        for entry in list.into_iter().flatten() {
+            // Boş öğe seçilirse yapı çıkmaz; onu sıfır boy anlatır.
+            let kind = entry["element"]["element_type"]
+                .as_str()
+                .unwrap_or_default();
+            let empty = kind.ends_with("empty_pool_element").then_some(&[0, 0]);
+            let size = template(entry)
+                .and_then(|name| self.sizes.get(&name))
+                .or(empty);
+            let weight = entry["weight"].as_u64().unwrap_or(1).min(150) as usize;
+            out.extend(std::iter::repeat_n(*size.unwrap_or(&[1, 1]), weight));
+        }
+        out
+    }
+
     fn read_reports(&mut self, reports: &Path) {
         // 1.19 ve sonrası: `biome_parameters/minecraft/overworld.json`.
         for (space, dir) in folders(&reports.join("biome_parameters")) {
@@ -107,7 +155,7 @@ impl Rules {
         // 1.19: `minecraft/worldgen/noise/offset.json`. 1.18: `worldgen/minecraft/worldgen/...`.
         for root in [reports.to_owned(), reports.join("worldgen")] {
             for (space, dir) in folders(&root) {
-                for folder in WANTED {
+                for folder in WANTED.into_iter().chain(["worldgen/template_pool/"]) {
                     let path = dir.join(folder.trim_end_matches('/'));
                     for (name, value) in json_files(&path) {
                         self.files.insert(format!("{folder}{space}:{name}"), value);
@@ -167,7 +215,79 @@ impl Rules {
                 self.files.insert(key, value);
             }
         }
+        self.read_sizes(jar);
         Ok(())
+    }
+
+    /// Şablonların kendisi alınmaz, yalnız ilk parçaların boyuna bakılır.
+    fn read_sizes<R: Read + Seek>(&mut self, jar: &mut ZipArchive<R>) {
+        let mut pools = Vec::new();
+        for folder in ["structure", "configured_structure_feature"] {
+            for (_, structure) in self.folder(folder) {
+                let config = structure.get("config").unwrap_or(structure);
+                pools.extend(config["start_pool"].as_str().map(full_name));
+            }
+        }
+        for pool in pools {
+            if self.file("template_pool", &pool).is_none() {
+                // 1.18 ve 1.19'da havuzlar raporlarla gelir, sonra jar'dadır.
+                let path = pool.split_once(':').and_then(|(space, name)| {
+                    let path = format!("data/{space}/worldgen/template_pool/{name}.json");
+                    read_entry(jar, &path)
+                });
+                let Some(value) = path.and_then(|text| serde_json::from_slice(&text).ok()) else {
+                    continue;
+                };
+                let key = format!("worldgen/template_pool/{pool}");
+                self.files.insert(key, value);
+            }
+            let list = self.file("template_pool", &pool).map(|p| &p["elements"]);
+            let list = list.and_then(Value::as_array).into_iter().flatten();
+            let names: Vec<String> = list.filter_map(template).collect();
+            for name in names {
+                let Some((space, path)) = name.split_once(':') else {
+                    continue;
+                };
+                // Klasörün adı 1.21'de tekil oldu.
+                let read = |folder| read_entry(jar, &format!("data/{space}/{folder}/{path}.nbt"));
+                let size = ["structure", "structures"].into_iter().find_map(read);
+                if let Some(size) = size.and_then(|bytes| template_size(&bytes)) {
+                    self.sizes.insert(name, size);
+                }
+            }
+        }
+    }
+
+    /// 1.18.2'de seyreltme ve köye uzaklık kümede yazmaz, kodda durur.
+    fn fill_1_18_2(&mut self) {
+        let old = |key: &String| key.starts_with("worldgen/configured_structure_feature/");
+        if !self.files.keys().any(old) {
+            return;
+        }
+        let mut add = |set: &str, extra: Value| {
+            let file = self
+                .files
+                .get_mut(&format!("worldgen/structure_set/minecraft:{set}"));
+            let placement = file.and_then(|file| file["placement"].as_object_mut());
+            if let (Some(placement), Value::Object(extra)) = (placement, extra) {
+                placement.extend(extra);
+            }
+        };
+        add(
+            "pillager_outposts",
+            json!({
+                "frequency": 0.2, "frequency_reduction_method": "legacy_type_1",
+                "exclusion_zone": { "other_set": "villages", "chunk_count": 10 },
+            }),
+        );
+        add(
+            "buried_treasures",
+            json!({ "frequency": 0.01, "frequency_reduction_method": "legacy_type_2" }),
+        );
+        add(
+            "mineshafts",
+            json!({ "frequency": 0.004, "frequency_reduction_method": "legacy_type_3" }),
+        );
     }
 
     /// 1.18 ve 1.18.1'de yoğunluk işlevleri JSON değil, kodda gömülüdür. İklim ve kaba arazi
@@ -229,6 +349,32 @@ impl Rules {
             }
         }
     }
+}
+
+/// Havuz öğesinin şablon adı; şablonu olmayan öğede `None`.
+fn template(entry: &Value) -> Option<String> {
+    entry["element"]["location"].as_str().map(full_name)
+}
+
+fn read_entry<R: Read + Seek>(jar: &mut ZipArchive<R>, path: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let entry = jar.by_name(path).ok()?;
+    entry.take(MAX_JSON).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Şablonun x ve z boyu. Dosya gzip'li NBT'dir; aranan tek alan üç sayılık `size` listesidir.
+fn template_size(bytes: &[u8]) -> Option<[i32; 2]> {
+    const FIELD: &[u8] = b"\x09\x00\x04size\x03\x00\x00\x00\x03";
+    let mut plain = Vec::new();
+    let reader = flate2::read::GzDecoder::new(bytes).take(MAX_JSON);
+    { reader }.read_to_end(&mut plain).ok()?;
+    let at = plain.windows(FIELD.len()).position(|w| w == FIELD)? + FIELD.len();
+    let number = |i: usize| {
+        let bytes = plain.get(at + i * 4..at + i * 4 + 4)?;
+        Some(i32::from_be_bytes(bytes.try_into().ok()?).clamp(1, 512))
+    };
+    Some([number(0)?, number(2)?])
 }
 
 /// `data/minecraft/worldgen/noise/offset.json` → `worldgen/noise/minecraft:offset`.
