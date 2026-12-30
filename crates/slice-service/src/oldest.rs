@@ -1,5 +1,6 @@
 //! Eski Minecraft sürümlerinin farkları. Metinler oyunun kendi dosyalarından okundu
-//! (1.2.5, 1.3.2, 1.4.7, 1.5.2, 1.6.4, 1.7.2, 1.7.9, 1.7.10 ve 1.8.9 sunucuları).
+//! (1.2.5, 1.3.2, 1.4.7, 1.5.2, 1.6.4, 1.7.2, 1.7.9, 1.7.10 ve 1.8.9 sunucuları; Paper
+//! 1.7.10 ve 1.8.8'in Bukkit'ten gelen kendi sözleri vardır).
 
 use std::borrow::Cow;
 
@@ -50,10 +51,10 @@ pub fn modern(text: &str) -> Cow<'_, str> {
     // 1.2.5 yetkiliye ve günlüğe aynı satırı yazar.
     let text = text.strip_prefix("CONSOLE: ").unwrap_or(text);
     let new = match text {
-        "Turned on world auto-saving" | "Enabling level saving.." => {
+        "Turned on world auto-saving" | "Enabling level saving.." | "Enabled level saving.." => {
             "Automatic saving is now enabled"
         }
-        "Turned off world auto-saving" | "Disabling level saving.." => {
+        "Turned off world auto-saving" | "Disabling level saving.." | "Disabled level saving.." => {
             "Automatic saving is now disabled"
         }
         "Saving..." | "Forcing save.." | "Flushing all saves" | "Flushing completed" => {
@@ -84,12 +85,14 @@ fn longer(text: &str) -> Option<String> {
     if let Some(why) = text.strip_prefix("Saving failed: ") {
         return Some(format!("Unable to save the game: {why}"));
     }
-    if let Some(level) = text.strip_prefix("Set game difficulty to ") {
+    let level = text.strip_prefix("Set game difficulty to ");
+    if let Some(level) = level.or_else(|| text.strip_prefix("Set difficulty to ")) {
         return Some(format!("The difficulty has been set to {level}"));
     }
     // 1.9 – 1.12
     if let Some(rest) = text.strip_prefix("Game rule ")
-        && let Some((rule, value)) = rest.split_once(" has been updated to ")
+        && let Some((rule, value)) = (rest.split_once(" has been updated to "))
+            .or_else(|| rest.split_once(" has been set to: "))
     {
         return Some(format!("Gamerule {rule} is now set to: {value}"));
     }
@@ -172,6 +175,19 @@ mod tests {
             ),
             ("a b = c", "a b = c"),
             ("Seed: 5", "Seed: 5"),
+            // Paper 1.8.8
+            (
+                "Disabled level saving..",
+                "Automatic saving is now disabled",
+            ),
+            (
+                "Set difficulty to HARD",
+                "The difficulty has been set to HARD",
+            ),
+            (
+                "Game rule doMobLoot has been set to: true",
+                "Gamerule doMobLoot is now set to: true",
+            ),
         ] {
             assert_eq!(modern(old), new, "{old}");
         }

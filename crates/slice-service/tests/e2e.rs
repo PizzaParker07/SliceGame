@@ -3581,6 +3581,14 @@ async fn very_old_versions_speak_their_own_language() {
     c.events.clear();
     c.done(back_up(&id)).await;
     c.work().await.unwrap();
+    let backup = c.backups(&id).await.remove(0);
+    let file = w.home.0.join(format!("backups/{}/{}.zip", id.0, backup.id));
+    let zip = zip::ZipArchive::new(fs::File::open(file).unwrap()).unwrap();
+    let mut names = zip.file_names();
+    assert!(
+        names.any(|n| n.ends_with("r.0.0.mca")),
+        "geç yazılan bölge de yedekte"
+    );
     c.stop(&id).await;
     // Tanınmayan bir komut yazılsaydı sahte sunucu çökerdi.
     let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();

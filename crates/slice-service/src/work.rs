@@ -364,6 +364,11 @@ impl Service {
 
         let broken = held.as_ref().map(|h| h.broken());
         let shelf_copy = shelf.clone();
+        let quiet = held.is_some().then(|| {
+            // 1.12 ve öncesinde kayıt "bitti" denince bitmemiş olabilir.
+            let old = crate::oldest::is_old(instance.version().as_deref());
+            Duration::from_millis(if old { 3000 } else { 500 })
+        });
         let packed = blocking(job, move |job| {
             let draft = shelf_copy.draft()?;
             let stop = || {
@@ -379,6 +384,9 @@ impl Service {
                 stop: &stop,
                 progress: &progress,
             };
+            if let Some(quiet) = quiet {
+                crate::settle::wait(&folder, quiet, &stop)?;
+            }
             backup::pack(&folder, &draft.0, &control)?;
             // Son dosyadan sonra bozulmuş olabilir.
             stop().map_or(Ok(draft), Err)

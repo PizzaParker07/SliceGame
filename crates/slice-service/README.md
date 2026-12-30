@@ -145,6 +145,7 @@ Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir disk
 
 Dosya işleri `src/backup.rs`, iş akışı `src/work.rs`, kaydı durdurma `src/hold.rs` içindedir.
 
+- Oyun "kaydettim" dedikten sonra bölge dosyalarının durulması beklenir (`src/settle.rs`): 1.12 ve öncesi chunk'ları sonradan, ayrı bir iş parçacığında yazar. Başlıkları 3 sn (yenilerde 0,5 sn) değişmezse kopyalanır. Hiç bölge dosyası yoksa ya da yazma 5 dakikada bitmezse yedek alınmaz, neden söylenir.
 - **Açık sunucu:** `save-off` → `save-all flush` → kopya → `save-on`. Hata, iptal ve kapanışta da `save-on` yazılır, yanıt gelene kadar yinelenir. Kaydı kullanıcı kapattıysa kapalı bırakılır.
 - **Tutarlılık:** Kopya sürerken kayıt açılırsa, `save-all` yazılırsa ya da sunucu kapanırsa yedek geçersiz sayılır ve silinir.
 - **Servis yedek sırasında çökerse** oyunun konsoluna bir daha ulaşılamaz, bu yüzden kayıt uzaktan açılamaz. Yeni servis bunu `Crashed` nedeninde yazar. Yeniden başlatmak Linux'ta dünyayı kaydederek kapatır; Windows'ta süreç zorla kapandığı için son yedekten sonrası kaybolur.

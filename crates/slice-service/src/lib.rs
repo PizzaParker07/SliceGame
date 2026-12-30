@@ -26,6 +26,7 @@ pub mod replace;
 pub mod rules;
 mod seedmap;
 mod service;
+mod settle;
 pub mod snbt;
 pub mod software;
 mod textures;

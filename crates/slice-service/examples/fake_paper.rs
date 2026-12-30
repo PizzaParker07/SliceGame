@@ -140,6 +140,20 @@ impl Land {
 
 /// Dünya ilk kayıtta diske iner: doğuş noktası (-160, 48).
 fn save_world() {
+    let region = "world/region/r.0.0.mca";
+    let write = move || {
+        fs::create_dir_all("world/region").unwrap();
+        fs::write(region, vec![0; 8192]).unwrap();
+    };
+    if ancient() {
+        // Eski sürüm "bitti" dedikten sonra da yazar.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            write();
+        });
+    } else if !fs::exists(region).unwrap() {
+        write();
+    }
     use flate2::{Compression, write::GzEncoder};
     if fs::exists("world/level.dat").unwrap() {
         return;
