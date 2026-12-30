@@ -11,7 +11,8 @@
 use slice_proto::solid::Piece;
 
 use crate::draw::{self, Rgb, dim, mix, smooth};
-use crate::file::{Line, LineKind, MapFile};
+use crate::file::{Line, LineKind, MapFile, splat};
+use crate::landmarks::{self, Landmark};
 use crate::lines::curve;
 use crate::models::{self, Detail, WHITE, vertex};
 use crate::rocks::{Rock, Stone};
@@ -28,7 +29,8 @@ const ABYSS: f32 = 34.0;
 const UP: u8 = 3;
 /// `Vertex::spare`: su yüzeyi.
 const WATER: u8 = 1;
-/// `Vertex::spare`: bu yüze zoom 0 karosu giydirilir. Çizen karodaki yeri köşenin x ve z'sinden bulur.
+/// `Vertex::spare`: bu yüze zoom 0 karosu giydirilir. Çizen, karodaki yeri
+/// parçanın adresinden ve köşenin x ve z'sinden bulur.
 const DRESSED: u8 = 3;
 /// [`atlas`]'ın ikinci karesi.
 const WAVES: [u16; 2] = [24, 8];
@@ -51,6 +53,12 @@ pub fn atlas() -> Vec<u8> {
         .and_then(|mut w| w.write_image_data(&pixels));
     written.expect("belleğe yazılan sabit boy PNG");
     out
+}
+
+/// Arazinin üstünde duran, yeri dosyadan gelen şeyler.
+pub struct Props {
+    pub rocks: Vec<Rock>,
+    pub landmarks: Vec<Landmark>,
 }
 
 /// Köşe: yeri, suyu ve renkleri.
@@ -92,17 +100,17 @@ struct Field {
     corners: Vec<Corner>,
 }
 
-pub fn far(terrain: &Terrain, rocks: &[Rock], x: i32, z: i32) -> Piece {
-    build(terrain, rocks, [x, z], 128, 4, Detail::Far)
+pub fn far(terrain: &Terrain, props: &Props, x: i32, z: i32) -> Piece {
+    build(terrain, props, [x, z], 128, 4, Detail::Far)
 }
 
-pub fn near(terrain: &Terrain, rocks: &[Rock], x: i32, z: i32) -> Piece {
-    build(terrain, rocks, [x, z], 32, 2, Detail::Near)
+pub fn near(terrain: &Terrain, props: &Props, x: i32, z: i32) -> Piece {
+    build(terrain, props, [x, z], 32, 2, Detail::Near)
 }
 
 fn build(
     terrain: &Terrain,
-    rocks: &[Rock],
+    props: &Props,
     place: [i32; 2],
     side: usize,
     cell: usize,
@@ -123,7 +131,8 @@ fn build(
         let foot = [x, field.surface(x, z)[0], z];
         models::tree(&mut piece.solid, &tree, foot, detail);
     }
-    field.stones(terrain, rocks, detail, &mut piece);
+    field.stones(terrain, &props.rocks, detail, &mut piece);
+    landmarks::draw(&mut piece.solid, &props.landmarks, origin, side);
     piece
 }
 
@@ -166,8 +175,12 @@ impl Field {
                 // Ormanın dibi gölgelidir.
                 colour = dim(colour, 1.0 - 0.22 * cover[at][FOREST] / 255.0);
                 // Çizenin güneşi de vardır: tamamı pişse yamaç iki kez kararır.
-                let light = 1.0 + (draw::sunlight(east, south) - 1.0) * 0.75;
-                colour = dim(colour, light);
+                // Karda yamaç kendini zor belli eder: orada tamamı, biraz da büyütülerek.
+                let snow = cover[at][splat::SNOW] / 255.0;
+                let relief = 1.0 + 0.6 * snow;
+                let sun = draw::sunlight(east * relief, south * relief);
+                let light = 1.0 + (sun - 1.0) * (0.75 + 0.25 * snow);
+                colour = draw::frosted(dim(colour, light), snow, sun);
                 let water = MapFile::metres(heights[at][1]);
                 let depth = water - ground(at);
                 let fresh = cover[at][FRESH] / 255.0 * smooth(0.02, 0.3, water.abs());
@@ -189,15 +202,6 @@ impl Field {
             cells,
             zone: 32 / cell,
             corners,
-        }
-    }
-
-    /// Karo şimdilik yalnızca uzak parçaya giydirilir.
-    fn dress(&self) -> u8 {
-        if self.cells * self.cell == 128 {
-            DRESSED
-        } else {
-            0
         }
     }
 
@@ -254,13 +258,7 @@ impl Field {
             }
             piece.solid.extend(places.map(|place| {
                 let c = self.at(place);
-                vertex(
-                    self.metres(place, c.floor()),
-                    c.tint,
-                    UP,
-                    WHITE,
-                    self.dress(),
-                )
+                vertex(self.metres(place, c.floor()), c.tint, UP, WHITE, DRESSED)
             }));
         });
     }
@@ -378,7 +376,7 @@ impl Field {
                     let quad = [from[s], from[s + 1], to[s + 1], to[s]];
                     // Yolun çizgileri de karodadır. Parçadan taşan şerit kendi renginde kalır.
                     let whole = quad.iter().all(|p| self.inside(p[0], p[2]));
-                    let dress = if whole { self.dress() } else { 0 };
+                    let dress = if whole { DRESSED } else { 0 };
                     piece
                         .solid
                         .extend(quad.map(|p| vertex(p, colour, UP, WHITE, dress)));

@@ -7,9 +7,10 @@ use slice_proto::solid::Piece;
 
 use crate::draw::{SIDE, Tile};
 use crate::file::{Error, MapFile};
+use crate::landmarks;
 use crate::no_build::NoBuild;
-use crate::rocks::{self, Rock};
-use crate::solid;
+use crate::rocks;
+use crate::solid::{self, Props};
 use crate::terrain::Terrain;
 
 /// Zoom 0 karosunun kenarı, metre.
@@ -17,12 +18,12 @@ pub const METRES: i32 = 128;
 /// Deniz dünyanın dışında bu kadar sürer. Oyunun kendi haritasında 500 metredir.
 pub const SEA: i32 = 1024;
 /// Çizim değişince artar: eski önbellek kullanılmaz.
-const DRAWING: u32 = 3;
+const DRAWING: u32 = 5;
 
 /// Çizilmeye hazır harita. Birden çok iş parçacığından aynı anda kullanılabilir.
 pub struct RustMap {
     terrain: Terrain,
-    rocks: Vec<Rock>,
+    props: Props,
     no_build: NoBuild,
     cache: PathBuf,
 }
@@ -46,7 +47,10 @@ impl RustMap {
         let cache = cache.join(name);
         fs::create_dir_all(&cache)?;
         Ok(Self {
-            rocks: rocks::find(&map.prefabs),
+            props: Props {
+                rocks: rocks::find(&map.prefabs),
+                landmarks: landmarks::find(&map.prefabs),
+            },
             no_build: NoBuild::new(&map),
             terrain: Terrain::new(map),
             cache,
@@ -86,7 +90,14 @@ impl RustMap {
         let corner = |v: i32| (i64::from(v) * wide) as f64;
         let metres = wide as f64 / SIDE as f64;
         self.kept(format!("{zoom}_{x}_{z}.png"), || {
-            Tile::new(&self.terrain, &self.rocks, corner(x), corner(z), metres).paint()
+            Tile::new(
+                &self.terrain,
+                &self.props.rocks,
+                corner(x),
+                corner(z),
+                metres,
+            )
+            .paint()
         })
     }
 
@@ -100,7 +111,14 @@ impl RustMap {
         let corner = |v: i32| f64::from(v) * f64::from(METRES);
         let metres = f64::from(METRES) / SIDE as f64;
         self.kept(format!("zemin_{x}_{z}.png"), || {
-            Tile::new(&self.terrain, &self.rocks, corner(x), corner(z), metres).paint_ground()
+            Tile::new(
+                &self.terrain,
+                &self.props.rocks,
+                corner(x),
+                corner(z),
+                metres,
+            )
+            .paint_ground()
         })
     }
 
@@ -146,14 +164,14 @@ impl RustMap {
     pub fn far(&self, x: i32, z: i32) -> Option<Piece> {
         let wide = i64::from(METRES);
         let inside = self.inside(wide, x) && self.inside(wide, z);
-        inside.then(|| solid::far(&self.terrain, &self.rocks, x, z))
+        inside.then(|| solid::far(&self.terrain, &self.props, x, z))
     }
 
     /// Yakından bakılan 3B parça: 32×32 metre, `x` ve `z` konumun 32'ye bölümü. Aynı arazi, daha
     /// sık köşe ve ayrıntılı ağaç ve kayalar; [`far`](Self::far) parçasının bir karesinin yerine geçer.
     pub fn solid(&self, x: i32, z: i32) -> Option<Piece> {
         let inside = self.inside(32, x) && self.inside(32, z);
-        inside.then(|| solid::near(&self.terrain, &self.rocks, x, z))
+        inside.then(|| solid::near(&self.terrain, &self.props, x, z))
     }
 
     fn inside(&self, wide: i64, v: i32) -> bool {

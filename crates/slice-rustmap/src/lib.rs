@@ -5,6 +5,7 @@
 
 mod draw;
 mod file;
+mod landmarks;
 mod lines;
 mod lz4;
 mod map;

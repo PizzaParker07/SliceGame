@@ -103,6 +103,18 @@ pub fn sunlight(east: f32, south: f32) -> f32 {
     0.36 + 0.88 * ((0.72 + 0.49 * (east + south)) / long).clamp(0.0, 1.25)
 }
 
+/// Karın ışığı: gölgede mavileşir, güneşte kırık beyaz kalır; düz yerde de göz almaz. `snow` karın
+/// payı, `light` düz yerde ~1.
+pub fn frosted(c: Rgb, snow: f32, light: f32) -> Rgb {
+    let shade = smooth(1.06, 0.62, light) * snow;
+    let calm = 1.0 - 0.055 * snow;
+    [
+        c[0] * calm * (1.0 - 0.13 * shade),
+        c[1] * calm * (1.0 - 0.055 * shade),
+        c[2] * calm * (1.0 + 0.035 * shade),
+    ]
+}
+
 pub fn dim(c: Rgb, by: f32) -> Rgb {
     c.map(|v| v * by)
 }
@@ -242,7 +254,10 @@ impl<'a> Tile<'a> {
                 let cover = &cover[row * WIDE + i];
                 let [p, c, m, f, g] = [&patches, &coarse, &middle, &fine, &grain].map(|n| n.row[i]);
                 let rock = ((cover[splat::ROCK] + cover[CLIFF] * 0.6) / 255.0).min(1.0);
-                rough.push(rock * (m * 0.55 + f * 0.22) + (c * 0.12 + f * 0.03));
+                // Rüzgârın yığdığı kar: geniş, alçak dalgalar.
+                let snow = cover[splat::SNOW] / 255.0;
+                let drift = snow * (p * 0.7 + c * 0.22 + m * 0.05);
+                rough.push(rock * (m * 0.55 + f * 0.22) + (c * 0.12 + f * 0.03) + drift);
                 if (1..=SIDE).contains(&i) && (1..=SIDE).contains(&row) {
                     mixed.push(soil(cover, [p, c, m, f, g]));
                 }
@@ -271,6 +286,7 @@ impl<'a> Tile<'a> {
                     c[1] * light,
                     c[2] * (light - warm * 0.10),
                 ];
+                let c = frosted(c, cover[at][splat::SNOW] / 255.0, light);
                 let depth = water - ground;
                 let slope = (heights[at + 1][0] - heights[at - 1][0]).abs()
                     + (heights[at + WIDE][0] - heights[at - WIDE][0]).abs();
