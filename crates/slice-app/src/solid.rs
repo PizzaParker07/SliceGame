@@ -13,7 +13,7 @@ use crate::{
     art::Picture,
     icons::icon,
     link::Link,
-    live::{Status, WORLDS},
+    live::{Status, WORLDS, older},
     map::Spot,
     motion::rise,
     shell::Shell,
@@ -80,11 +80,7 @@ fn steer(held: &HashSet<String>) -> Steer {
 }
 
 fn before_textures(version: &str) -> bool {
-    let mut parts = version.split('.').map(str::parse);
-    matches!(
-        (parts.next(), parts.next()),
-        (Some(Ok(1u32)), Some(Ok(0..=4u32)))
-    )
+    older(version, 5)
 }
 
 /// 2B karonun kapladığı 3B parçalar.

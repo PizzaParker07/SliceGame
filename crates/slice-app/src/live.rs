@@ -153,6 +153,12 @@ pub fn free_port(servers: &[Server]) -> u16 {
         .unwrap_or(25565)
 }
 
+/// Minecraft 1.`minor` sürümünden eski mi? 26.x ve bilinmeyen sürüm eski sayılmaz.
+pub fn older(version: &str, minor: u32) -> bool {
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    parts.next() == Some(Ok(1)) && matches!(parts.next(), Some(Ok(v)) if v < minor)
+}
+
 impl Live {
     pub fn new() -> Self {
         Self {

@@ -580,7 +580,16 @@ impl Shell {
                         })),
                 )
             })
-            .children(rows)
+            .child(
+                div()
+                    .id("servers")
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .max_h(px((self.area.1 - 420.).max(180.)))
+                    .overflow_y_scroll()
+                    .children(rows.map(|row| row.flex_none())),
+            )
             .when(live.is_some(), |d| {
                 d.child(
                     line("new".into())

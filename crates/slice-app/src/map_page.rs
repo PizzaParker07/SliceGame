@@ -330,12 +330,13 @@ impl Shell {
             Some(live) => {
                 let stats = live.stats?;
                 [
-                    (stats.tps.map_or("...".into(), comma), "TPS"),
-                    (
+                    // Eski Vanilla TPS'ini söylemez; o zaman hiç yazılmaz.
+                    stats.tps.map(|v| (comma(v), "TPS")),
+                    Some((
                         format!("{} GB", comma(stats.memory_mb as f32 / 1024.0)),
                         "Bellek",
-                    ),
-                    (format!("%{:.0}", stats.cpu), "İşlemci"),
+                    )),
+                    Some((format!("%{:.0}", stats.cpu), "İşlemci")),
                 ]
             }
             None => {
@@ -345,9 +346,9 @@ impl Shell {
                     ("20", "2,9 GB", "61"),
                 ][self.dim];
                 [
-                    (tps.into(), "TPS"),
-                    (ram.into(), "Bellek"),
-                    (area.into(), "Yüklü alan"),
+                    Some((tps.into(), "TPS")),
+                    Some((ram.into(), "Bellek")),
+                    Some((area.into(), "Yüklü alan")),
                 ]
             }
         };
@@ -361,7 +362,12 @@ impl Shell {
                 .gap(px(26.))
                 .h(px(84.))
                 .px(px(24.))
-                .children(values.map(|(value, label)| item(value, label))),
+                .children(
+                    values
+                        .into_iter()
+                        .flatten()
+                        .map(|(v, label)| item(v, label)),
+                ),
         )
     }
 

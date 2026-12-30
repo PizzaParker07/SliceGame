@@ -10,6 +10,7 @@ use crate::{
     data::{BACKUPS, DIMS, MODES, Stack},
     icons::icon,
     live::MODE_WORDS,
+    live::older,
     map::{SAMPLE, SIZE, Spot, View},
     shell::{Field, Grab, LineKind, Page, Shell},
     sound::Taps,
@@ -55,6 +56,9 @@ fn span(minutes: u32) -> String {
         format!("{} sa {} dk", minutes / 60, minutes % 60)
     }
 }
+
+const SILENT: &str = "Minecraft 1.12 ve öncesinde sunucu, oyuncunun yerini, canını \
+                      ve eşyalarını bildirmiyor.";
 
 impl Shell {
     pub fn players_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -178,101 +182,111 @@ impl Shell {
                     .overflow_y_scroll()
                     .children(rows),
             );
-        let detail =
-            self.glass(26.)
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .p(px(28.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(px(24.))
-                        .child(head(&self.art.faces[i], 104.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(big(48., person.name.clone()))
-                                .child(
-                                    soft(
-                                        17.,
-                                        person.level.map_or(DIMS[person.dim].into(), |l| {
-                                            format!("Seviye {l}, {}", DIMS[person.dim])
-                                        }),
-                                    )
-                                    .mt(px(6.)),
-                                ),
-                        )
-                        .child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
+        let mute = self
+            .live
+            .as_ref()
+            .and_then(|l| l.server())
+            .is_some_and(|s| older(&s.minecraft, 13));
+        let detail = self
+            .glass(26.)
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(px(28.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(24.))
+                    .child(head(&self.art.faces[i], 104.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(big(48., person.name.clone()))
+                            .child(
+                                soft(
+                                    17.,
+                                    person.level.map_or(DIMS[person.dim].into(), |l| {
+                                        format!("Seviye {l}, {}", DIMS[person.dim])
+                                    }),
+                                )
+                                .mt(px(6.)),
+                            ),
+                    )
+                    .when(!mute, |d| {
+                        d.child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.show(i);
                                 cx.notify();
                             }),
                         ))
-                        .child(round("out", "sign-out", "Sunucudan at", c(RED)).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                    })
+                    .child(
+                        round("out", "sign-out", "Sunucudan at", c(RED)).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 this.kick(i);
                                 cx.notify();
-                            }),
+                            },
                         )),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .gap(px(32.))
-                        .my(px(20.))
-                        .child(meter(
-                            &self.art.heart[0],
-                            &self.art.heart[1],
-                            person.hearts,
-                            20.,
-                        ))
-                        .child(meter(
-                            &self.art.food[0],
-                            &self.art.food[1],
-                            person.food,
-                            20.,
-                        )),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .p(px(5.))
-                        .mb(px(20.))
-                        .rounded(px(18.))
-                        .bg(white(0.11))
-                        .children(modes),
-                )
-                .child(
-                    div()
-                        .id("bag")
-                        .relative()
-                        .flex()
-                        .gap(px(18.))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(div().flex().flex_col().gap(px(6.)).children(armour))
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.))
-                                .children(
-                                    person.bag.chunks(9).map(|part| line(part.to_vec(), 0.11)),
-                                )
-                                .child(line(person.hotbar.to_vec(), 0.2).mt(px(9.))),
-                        ),
-                );
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .gap(px(32.))
+                    .my(px(20.))
+                    .child(meter(
+                        &self.art.heart[0],
+                        &self.art.heart[1],
+                        person.hearts,
+                        20.,
+                    ))
+                    .child(meter(
+                        &self.art.food[0],
+                        &self.art.food[1],
+                        person.food,
+                        20.,
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .p(px(5.))
+                    .mb(px(20.))
+                    .rounded(px(18.))
+                    .bg(white(0.11))
+                    .children(modes),
+            )
+            .child(if mute {
+                div().relative().child(soft(17., SILENT)).into_any_element()
+            } else {
+                div()
+                    .id("bag")
+                    .relative()
+                    .flex()
+                    .gap(px(18.))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_col().gap(px(6.)).children(armour))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .children(person.bag.chunks(9).map(|part| line(part.to_vec(), 0.11)))
+                            .child(line(person.hotbar.to_vec(), 0.2).mt(px(9.))),
+                    )
+                    .into_any_element()
+            });
         on_stage(
             1368.,
             vec![list.into_any_element(), detail.into_any_element()],
