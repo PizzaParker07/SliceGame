@@ -136,6 +136,8 @@ pub struct Live {
     pub draft_size: u32,
     /// Mac'te Rust: Wine'ın inmesine izin verildi.
     pub draft_wine: bool,
+    /// Rust: yeni sunucuya yalnız bu bilgisayardan girilsin.
+    pub draft_here: bool,
     /// Yeni sunucuya yalnızca izin verilenler girsin.
     pub draft_door: bool,
     pub draft_software: Software,
@@ -249,6 +251,7 @@ impl Live {
             draft: (20, 4096),
             draft_size: RUST_DRAFT.0,
             draft_wine: false,
+            draft_here: TRIAL,
             draft_door: true,
             draft_software: Software::Paper,
             draft_version: None,
@@ -747,7 +750,8 @@ impl Shell {
                 }
             }
             (Reply::Done, Some(Wait::SettingsSaved(file))) => self.open_settings(file),
-            (Reply::RustSettings { settings, .. }, Some(Wait::RustSettings)) => {
+            (Reply::RustSettings { settings, restart }, Some(Wait::RustSettings)) => {
+                live.game_restart = restart;
                 self.take_rust(settings);
             }
             (Reply::Framework { framework }, Some(Wait::Framework)) => {
@@ -852,8 +856,11 @@ impl Shell {
             Event::Death { server, death } if mine(&server) => self.take_death(death),
             Event::Report { server, report } if mine(&server) => self.take_report(report),
             Event::RustSettings {
-                server, settings, ..
+                server,
+                settings,
+                restart,
             } if mine(&server) => {
+                live.game_restart = restart;
                 self.take_rust(settings);
             }
             Event::GameSettings {
@@ -1155,7 +1162,7 @@ impl Shell {
             invite_only: live.draft_door && game == Game::Minecraft,
             seed: Some(seed).filter(|s| !s.is_empty()),
             world_size: (game == Game::Rust).then_some(live.draft_size),
-            only_here: false,
+            only_here: live.draft_here && game == Game::Rust,
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }

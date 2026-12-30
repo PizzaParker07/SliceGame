@@ -27,7 +27,17 @@ type Choice = (
     Get,
     Set,
 );
-const CHOICES: [Choice; 5] = [
+const CHOICES: [Choice; 6] = [
+    (
+        "Yalnız bu bilgisayar",
+        "Başka bilgisayardan da girilebilir",
+        "Başka bilgisayardan girilemez",
+        "lock",
+        0x3E8E5A,
+        false,
+        |s| s.only_here,
+        |s, v| s.only_here = Some(v),
+    ),
     (
         "PvE",
         "Oyuncular birbirine zarar verir",
@@ -439,11 +449,15 @@ impl Shell {
         });
         let words: Vec<_> = words.collect();
         let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(16.));
-        div()
+        let bar = self.restart_bar(cx).map(|bar| {
+            let place = div().absolute().left_0().right_0().bottom(px(146.));
+            place.flex().justify_center().child(bar.w(px(760.)))
+        });
+        let page = div()
             .id("rust-game")
             .absolute()
             .top(px(112.))
-            .bottom(px(140.))
+            .bottom(px(if bar.is_some() { 222. } else { 140. }))
             .left_0()
             .right_0()
             .px(px(32.))
@@ -485,7 +499,12 @@ impl Shell {
                                 ),
                         ),
                     ),
-            )
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .child(page)
+            .children(bar)
             .into_any_element()
     }
 }
