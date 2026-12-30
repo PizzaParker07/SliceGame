@@ -7,6 +7,7 @@ use crate::file::{LineKind, MapFile, biome, splat};
 use crate::lines::{self, Frame, Near, Traces};
 use crate::noise;
 use crate::rocks::{Rock, Stone};
+use crate::scatter;
 use crate::terrain::{BIOMES, CHANNELS, CLIFF, FOREST, FRESH, Ground, Terrain, resample, spots};
 
 /// Karonun kenarı, piksel.
@@ -176,6 +177,18 @@ impl<'a> Tile<'a> {
         self.roads(&traces);
         self.stamps();
         self.wires(&traces);
+        self.bytes()
+    }
+
+    /// Yalnızca zemin, su ve yollar: 3B arazinin üstüne serilir, ağaç ve kaya orada ayrıca durur.
+    pub fn paint_ground(mut self) -> Vec<u8> {
+        self.ground();
+        let traces = lines::trace(&self.terrain.lines, self.frame);
+        self.roads(&traces);
+        self.bytes()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
         let bytes = self.colours.iter().flatten();
         bytes.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8).collect()
     }
@@ -494,52 +507,35 @@ impl<'a> Tile<'a> {
         }
     }
 
-    /// Oyunun ağaçları dosyada yoktur, sunucu açılınca dikilir: burada orman zeminine bizim
-    /// dağıttığımız tepeler çizilir. Tek tek yerleri gerçek değildir, ormanın yeri gerçektir.
     fn find_trees(&self, out: &mut Vec<Stamp>) {
-        const APART: f64 = 5.2;
         if self.metres > 2.1 {
             return;
         }
         let long = self.frame.metres * SIDE as f64;
-        let span = |corner: f64| {
-            let low = ((corner - 9.0) / APART).floor() as i32;
-            low..=((corner + long + 9.0) / APART).ceil() as i32
-        };
-        for gz in span(self.frame.z) {
-            for gx in span(self.frame.x) {
-                let chance = |salt| noise::hash(gx, gz, salt);
-                let x = (f64::from(gx) + 0.1 + 0.8 * f64::from(chance(31))) * APART;
-                let z = (f64::from(gz) + 0.1 + 0.8 * f64::from(chance(32))) * APART;
-                let cell = self.terrain.cell(x, z);
-                let wood = f32::from(cell[FOREST]) / 255.0;
-                if wood < 0.12 || chance(33) > wood * 1.25 {
-                    continue;
-                }
-                let colour = crown(&cell);
-                let size = 1.7 + 2.3 * chance(34) * chance(38).max(0.4);
-                let tone = 0.80 + 0.34 * chance(35);
-                let yellow = chance(36) * 12.0;
-                out.push(Stamp {
-                    x,
-                    z,
-                    long: size,
-                    wide: size,
-                    way: [1.0, 0.0],
-                    tall: 2.2,
-                    colour: [
-                        colour[0] * tone + yellow,
-                        colour[1] * tone + yellow * 0.6,
-                        colour[2] * tone,
-                    ],
-                    phase: chance(37) * 200.0,
-                    lumps: 0.26,
-                    rough: 0.8,
-                    snow: f32::from(cell[splat::SNOW]) / 255.0 * 0.75,
-                    kind: Kind::Tree,
-                    sunk: false,
-                });
-            }
+        let corner = [self.frame.x, self.frame.z];
+        for tree in scatter::trees(self.terrain, corner, long, 9.0) {
+            let colour = crown(&tree.cell);
+            let tone = 0.80 + 0.34 * tree.chance(35);
+            let yellow = tree.chance(36) * 12.0;
+            out.push(Stamp {
+                x: tree.x,
+                z: tree.z,
+                long: tree.size,
+                wide: tree.size,
+                way: [1.0, 0.0],
+                tall: 2.2,
+                colour: [
+                    colour[0] * tone + yellow,
+                    colour[1] * tone + yellow * 0.6,
+                    colour[2] * tone,
+                ],
+                phase: tree.chance(37) * 200.0,
+                lumps: 0.26,
+                rough: 0.8,
+                snow: tree.snow * 0.75,
+                kind: Kind::Tree,
+                sunk: false,
+            });
         }
     }
 
@@ -624,6 +620,10 @@ impl Stamp {
     fn back(&self) -> f32 {
         if self.kind == Kind::Cliff { 0.6 } else { 0.0 }
     }
+}
+
+pub fn bytes(colour: Rgb) -> [u8; 3] {
+    colour.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8)
 }
 
 /// O biyomdaki ağaç tepesinin rengi.
