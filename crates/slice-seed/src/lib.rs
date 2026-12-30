@@ -4,8 +4,10 @@
 
 mod climate;
 mod graph;
+mod layers;
 mod modern;
 mod noise;
+mod old;
 mod places;
 mod random;
 mod rules;
@@ -17,6 +19,7 @@ pub use rules::{Error, Result, Rules};
 pub use slice_proto::World as Dimension;
 
 use modern::Modern;
+use old::{Old, Single};
 use places::{Land, Places};
 use slice_proto::Place;
 
@@ -63,12 +66,18 @@ impl Sample {
 
 /// Tek boyutun hesaplayıcısı. İş parçacıkları aynı anda kullanabilir.
 pub struct World {
-    land: Modern,
+    land: Ground,
     places: Places,
 }
 
+enum Ground {
+    Modern(Box<Modern>),
+    Old(Box<Old>),
+    Single(Single),
+}
+
 impl World {
-    /// `rules`, 1.18 ve sonrasında gereklidir.
+    /// `rules`, 1.18 ve sonrasında gereklidir; öncesinde bakılmaz.
     pub fn new(
         version: &str,
         seed: i64,
@@ -78,14 +87,30 @@ impl World {
     ) -> Result<Self> {
         let parsed = Version::parse(version)
             .ok_or_else(|| Error::new(format!("{version}: sürüm anlaşılmadı")))?;
-        if parsed < Version(1, 18, 0) {
-            return Err(Error::new(format!(
-                "{version}: bu sürüm henüz hesaplanmıyor"
-            )));
+        if parsed < Version(1, 0, 0) {
+            return Err(Error::new(format!("{version}: bu sürüm hesaplanmıyor")));
         }
-        let rules = rules.ok_or_else(|| Error::new("kural dosyaları gerekli"))?;
-        let land = Modern::new(parsed, seed, dimension, preset, rules)?;
-        let places = Places::new(rules, seed, land.biomes(), parsed >= Version(1, 19, 3));
+        if parsed >= Version(1, 18, 0) {
+            let rules = rules.ok_or_else(|| Error::new("kural dosyaları gerekli"))?;
+            let land = Modern::new(parsed, seed, dimension, preset, rules)?;
+            let places = Places::new(rules, seed, land.biomes(), parsed);
+            let land = Ground::Modern(Box::new(land));
+            return Ok(Self { land, places });
+        }
+        let land = match dimension {
+            Dimension::Overworld => Ground::Old(Box::new(Old::new(parsed, seed, preset))),
+            Dimension::Nether if parsed < Version(1, 16, 0) => {
+                Ground::Single(Single::new(dimension))
+            }
+            Dimension::End if parsed < Version(1, 9, 0) => Ground::Single(Single::new(dimension)),
+            // Bu ikisinin kuralı 1.18'dekiyle aynıdır, yalnız dosyası yoktur.
+            _ => {
+                let rules = Rules::built_in();
+                let land = Modern::new(parsed, seed, dimension, Preset::Normal, &rules)?;
+                Ground::Modern(Box::new(land))
+            }
+        };
+        let places = old::places(parsed, seed, dimension, land.biomes());
         Ok(Self { land, places })
     }
 
@@ -94,9 +119,22 @@ impl World {
         self.land.biomes()
     }
 
+    /// 1.17 ve öncesinin üst dünyasında: [`World::biomes`] sırasıyla oyunun sabit biyom
+    /// numaraları. Dünya dosyasında ad değil bunlar yazar.
+    pub fn numbers(&self) -> Option<&[i32]> {
+        match &self.land {
+            Ground::Old(old) => Some(old.numbers()),
+            _ => None,
+        }
+    }
+
     /// Bloğun içinde olduğu dört blokluk hücrenin biyomu; dünya dosyasında yazan değerdir.
     pub fn biome(&self, x: i32, y: i32, z: i32) -> &str {
-        &self.land.biomes()[usize::from(self.land.biome(x, y, z))]
+        let biome = match &self.land {
+            Ground::Old(old) => old.stored(x, z),
+            land => land.biome(x, y, z),
+        };
+        &self.land.biomes()[usize::from(biome)]
     }
 
     /// `(x0, z0)`dan başlayan `n`×`n` örnek, `step` blok aralıkla ve satır satır (önce x artar).
@@ -109,7 +147,12 @@ impl World {
         n: usize,
         stop: &AtomicBool,
     ) -> Option<Vec<Sample>> {
-        self.land.surface([x0, z0], step.max(1), n, stop)
+        let step = step.max(1);
+        match &self.land {
+            Ground::Modern(land) => land.surface([x0, z0], step, n, stop),
+            Ground::Old(land) => land.surface([x0, z0], step, n, stop),
+            Ground::Single(land) => Some(land.surface([x0, z0], step, n)),
+        }
     }
 }
 
@@ -119,6 +162,42 @@ impl World {
     /// hesaplanır.
     pub fn places(&self, area: [i32; 4], dense: bool, stop: &AtomicBool) -> Option<Vec<Place>> {
         self.places.find(&self.land, area, dense, stop)
+    }
+}
+
+impl Ground {
+    fn land(&self) -> &dyn Land {
+        match self {
+            Self::Modern(land) => &**land,
+            Self::Old(land) => &**land,
+            Self::Single(land) => land,
+        }
+    }
+}
+
+impl Land for Ground {
+    fn biomes(&self) -> &[String] {
+        self.land().biomes()
+    }
+
+    fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.land().biome(x, y, z)
+    }
+
+    fn cells(&self, corner: [i32; 3], size: [i32; 3]) -> Vec<u16> {
+        self.land().cells(corner, size)
+    }
+
+    fn ground(&self, x: i32, z: i32) -> i32 {
+        self.land().ground(x, z)
+    }
+
+    fn sea(&self) -> i32 {
+        self.land().sea()
+    }
+
+    fn reaches(&self, columns: [[i32; 2]; 4], limit: i32) -> bool {
+        self.land().reaches(columns, limit)
     }
 }
 
