@@ -6,7 +6,11 @@ Dünya yalnız geçici klasörde durur; EULA adımı yoktur. ~7 GB disk ister.
 `--kisa`: yedek, geri dönüş ve ikinci açılış yapılmaz. Unix'te bellek de ölçülür; sığmazsa
 nedeni açıkça yazılır.
 
-Kullanım: python3 rust_deneme.py [--kisa] <slice-service programı> <günlük klasörü> [<çalışma yeri>]
+Uzun denemenin sonunda birine Carbon kurulu iki sunucu birlikte açılır: dünyaları kendi
+klasörlerine yazılmalı, "yalnız bu bilgisayar" seçilenin oyun portu 127.0.0.1'de durmalıdır.
+`--carbonsuz`: Carbon kurulmaz (GitHub'ın API'sine çıkılamayan yerde).
+
+Kullanım: python3 rust_deneme.py [--kisa] [--carbonsuz] <slice-service programı> <günlük klasörü> [<çalışma yeri>]
 """
 
 import json
@@ -74,6 +78,23 @@ def running() -> list[str]:
     return [line for line in lines if line.strip() and (not WINDOWS or GAME in line)]
 
 
+def listening(port: int) -> set[str]:
+    """Bu UDP portunun açık olduğu adresler."""
+    if WINDOWS:
+        lines = say_command("netstat", "-an", "-p", "UDP").splitlines()
+    elif MAC:
+        lines = say_command("netstat", "-an", "-p", "udp").splitlines()
+    else:
+        lines = say_command("ss", "-Hlnu").splitlines()
+    found = set()
+    for word in (word for line in lines for word in line.split()):
+        # Mac adresle portu noktayla ayırır.
+        address, mark, last = word.rpartition("." if MAC else ":")
+        if mark and last == str(port):
+            found.add(address)
+    return found
+
+
 def say_command(*command: str) -> str:
     return subprocess.run(command, capture_output=True, text=True, errors="replace").stdout.strip()
 
@@ -138,8 +159,8 @@ def blocked(home: Path) -> str:
 
 
 def main() -> None:
-    args = [arg for arg in sys.argv[1:] if arg != "--kisa"]
-    short = "--kisa" in sys.argv
+    args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
+    short, bare = "--kisa" in sys.argv, "--carbonsuz" in sys.argv
     program, logs = Path(args[0]).resolve(), Path(args[1]).resolve()
     logs.mkdir(parents=True, exist_ok=True)
     root = Path(args[2]).resolve() if len(args) > 2 else roomiest()
@@ -278,13 +299,13 @@ def main() -> None:
         passed(now)
 
         if not short:
-            def finish(ask: str, **more) -> None:
-                """Yedek işini başlatır, bitmesini bekler."""
+            def finish(ask: str, event: str = "backup_work", **more) -> None:
+                """Arkada süren işi başlatır, bitmesini bekler."""
                 talk.events.clear()
                 talk.get(ask, server=server, **more)
-                end = time.time() + 120
+                end = time.time() + 300
                 while True:
-                    works = [e for e in talk.events if e["event"] == "backup_work" and e["server"] == server]
+                    works = [e for e in talk.events if e["event"] == event and e["server"] == server]
                     if done := [e for e in works if e["work"] is None]:
                         assert not done[0]["error"], done[0]["error"]
                         return
@@ -316,6 +337,49 @@ def main() -> None:
             until("running", 5 * 60)
             talk.get("stop", server=server)
             until("stopped", 2 * 60)
+            assert not running(), running()
+            passed(now)
+            if not bare:
+                now = "Carbon kurulumu"
+                framework = talk.get("framework", server=server)["framework"]
+                print("  Carbon:", framework["latest"], framework["bytes"], "bayt")
+                assert framework["latest"], "Carbon'un sürümü öğrenilemedi (ağ ya da GitHub sınırı)"
+                finish("install_framework", "plugin_work", version=framework["latest"])
+                assert (folder / "carbon/managed").is_dir(), "Carbon'un dosyaları yok"
+                if WINDOWS:
+                    assert (home / "rust/winhttp.dll").is_file(), "winhttp.dll oyunun yanında değil"
+                passed(now)
+
+            now = "iki sunucu birlikte"
+            first = server
+            other = {**new, "name": "Yalnız ben", "port": 28115, "seed": "54321", "only_here": True}
+            server = second = talk.get("create", server=other)["server"]["id"]
+            until("stopped", 5 * 60)
+            for server in (first, second):
+                talk.get("start", server=server)
+                until("running", 8 * 60)
+            for one, port, seed, foreign in ((first, 28015, "12345", "54321"), (second, 28115, "54321", "12345")):
+                place = home / "servers" / one / "server/dunya"
+                worlds = [path.name for path in place.glob("proceduralmap.*.map")]
+                print(f"  {port}: {worlds}, açık olduğu yer {sorted(listening(port))}")
+                assert any(f".{seed}." in name for name in worlds), f"{one} dünyasını kendi klasörüne yazmadı"
+                assert not any(f".{foreign}." in name for name in worlds), f"{one} öbürünün dünyasını da içeriyor"
+            # Carbon'un Windows kancası çalışma dizinini buraya çeviriyor; dünya buraya düşmemeli.
+            stray = [str(p) for kind in ("*.map", "*.sav") for p in (home / "rust/server").rglob(kind)]
+            assert not stray, f"ortak klasöre yazılan dünya: {stray}"
+            assert listening(28115) == {"127.0.0.1"}, f"yalnız bu bilgisayar değil: {listening(28115)}"
+            assert listening(28015) - {"127.0.0.1"}, f"dışarıya açık değil: {listening(28015)}"
+            if not bare:
+                lines = talk.get("history", server=first, limit=5000)["lines"]
+                loaded = [line["text"] for line in lines if "carbon" in line["text"].lower()]
+                print("  Carbon satırı:", loaded[:1])
+                assert loaded, "Carbon yüklenmedi"
+            asked = time.time()
+            for server in (first, second):
+                talk.get("stop", server=server)
+                until("stopped", 2 * 60)
+                place = home / "servers" / server / "server/dunya"
+                assert any(p.stat().st_mtime >= asked - 2 for p in place.glob("*.sav")), f"{server} kaydedilmedi"
             assert not running(), running()
             passed(now)
     except Exception as error:  # Hangi adımda olduğu yazılsın, günlükler yine toplansın.

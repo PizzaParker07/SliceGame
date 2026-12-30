@@ -181,7 +181,7 @@ jobs:
       # Paket yukarıda yüklendi: bu düşerse de iner, ama iş kırmızı olur. Oyun Steam'den iner.
       - name: Gerçek Rust sunucusu
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 35
         shell: pwsh
         run: python tools/paket/rust_deneme.py target/deneme/SliceGame/slice-service.exe target/rust-gunluk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
