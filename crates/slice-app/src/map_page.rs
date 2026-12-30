@@ -55,6 +55,7 @@ impl Shell {
             .child(self.trail())
             .children(self.thing_pins())
             .children(self.place_pins(cx))
+            .children(self.death_pins())
             .children(self.markers(cx))
             .children(self.party(cx))
             .when(
@@ -444,7 +445,7 @@ impl Shell {
             .when(self.on_rust(), |d| {
                 d.child(press(
                     "steering-wheel",
-                    "Araçlar, helikopterler ve dolaplar",
+                    "Araçlar, dolaplar ve son ölümler",
                     |s| {
                         if let Some(live) = &mut s.live {
                             live.show_things ^= true;

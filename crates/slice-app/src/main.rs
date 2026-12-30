@@ -9,6 +9,7 @@ mod game;
 mod guests;
 mod harms;
 mod icons;
+mod incidents;
 mod island;
 mod keys;
 mod link;

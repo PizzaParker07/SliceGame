@@ -131,6 +131,13 @@ fn heading(size: f32, text: impl Into<SharedString>) -> Div {
 }
 
 impl Mods {
+    /// Eklentileri çalıştıracak çatı kurulu.
+    pub fn ready(&self) -> bool {
+        self.framework
+            .as_ref()
+            .is_some_and(|f| f.installed.is_some())
+    }
+
     pub fn offered(&mut self, plugin: Plugin, replaces: Option<String>, sha256: String) {
         self.offer = self.path.take().map(|path| Offer {
             path,

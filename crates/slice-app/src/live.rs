@@ -4,9 +4,9 @@ use std::{collections::HashMap, time::SystemTime};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
-    Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
-    LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, RustSettings, Server,
-    ServerId, Software, Staff, State, Stats, Textures, Thing, Tile, ToClient, World,
+    Ask, Cause, Change, Death, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
+    LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Report, RustSettings,
+    Server, ServerId, Software, Staff, State, Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -61,6 +61,8 @@ pub enum Wait {
     Framework,
     RustSettings,
     Staff,
+    Deaths,
+    Reports,
     /// Yetki yazıldı; liste yeniden okunur.
     StaffSet,
     /// Eklentinin ayarı yazıldı; dosya yeniden okunur.
@@ -95,6 +97,11 @@ pub struct Live {
     pub mods: crate::carbon::Mods,
     pub rust: Option<RustSettings>,
     pub staff: Vec<Staff>,
+    /// Eskiden yeniye.
+    pub deaths: Vec<Death>,
+    pub reports: Vec<Report>,
+    /// Olaylar açılmadan gelen ihbarlar.
+    pub fresh_reports: u32,
     /// Tohum haritası için kalan sorma hakkı (üç boyut birlikte).
     patience: u32,
     /// Yapıların en son sorulduğu alan.
@@ -209,6 +216,9 @@ impl Live {
             mods: Default::default(),
             rust: None,
             staff: Vec::new(),
+            deaths: Vec::new(),
+            reports: Vec::new(),
+            fresh_reports: 0,
             patience: PATIENCE,
             asked_places: [[0; 4]; 3],
             backups: Backups::default(),
@@ -389,7 +399,7 @@ impl Shell {
         let looking = matches!(self.page, Page::Map | Page::Players);
         let shelf = self.page == Page::Backups;
         let plugins = self.page == Page::Plugins;
-        let damage = self.page == Page::Damage;
+        let damage = self.page == Page::Damage && !self.on_rust();
         if damage && self.playing {
             // Oynatma bütün olayı yaklaşık sekiz saniyede gösterir.
             self.time = (self.time + 0.004).min(1.0);
@@ -694,6 +704,8 @@ impl Shell {
             (Reply::Places { places }, Some(Wait::Places(dim))) => live.places[dim] = places,
             (Reply::Things { things }, Some(Wait::Things)) => live.things = things,
             (Reply::Staff { staff }, Some(Wait::Staff)) => live.staff = staff,
+            (Reply::Deaths { deaths }, Some(Wait::Deaths)) => live.deaths = deaths,
+            (Reply::Reports { reports }, Some(Wait::Reports)) => live.reports = reports,
             (Reply::Done, Some(Wait::StaffSet)) => self.ask_staff(),
             (Reply::Done, Some(Wait::SettingsSaved(file))) => self.open_settings(file),
             (Reply::RustSettings { settings }, Some(Wait::RustSettings)) => {
@@ -783,6 +795,8 @@ impl Shell {
                 plugins,
                 restart,
             } if mine(&server) => live.plugins.fill(plugins, restart),
+            Event::Death { server, death } if mine(&server) => self.take_death(death),
+            Event::Report { server, report } if mine(&server) => self.take_report(report),
             Event::RustSettings { server, settings } if mine(&server) => {
                 self.take_rust(settings);
             }
@@ -894,6 +908,11 @@ impl Shell {
                 let on = |s: &Server| matches!(s.state, State::Running { .. });
                 let opened = !on(old) && on(&server) && live.current.as_ref() == Some(&server.id);
                 let id = server.id.clone();
+                let turned =
+                    std::mem::discriminant(&old.state) != std::mem::discriminant(&server.state);
+                // Sıfırlama ölüm listesini siler; sunucu o sırada kapanıp açılır.
+                let again =
+                    turned && server.game == Game::Rust && live.current.as_ref() == Some(&id);
                 *old = server;
                 // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
                 if opened {
@@ -901,6 +920,9 @@ impl Shell {
                     if live.server().is_some_and(|s| s.game == Game::Minecraft) {
                         live.ask(Ask::GameSettings { server: id }, Wait::Game);
                     }
+                }
+                if again {
+                    self.ask_incidents();
                 }
             }
             None => live.servers.push(server),
@@ -928,6 +950,9 @@ impl Shell {
             live.mods = Default::default();
             live.rust = None;
             live.staff.clear();
+            live.deaths.clear();
+            live.reports.clear();
+            live.fresh_reports = 0;
             live.patience = PATIENCE;
             live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
@@ -1015,6 +1040,7 @@ impl Shell {
             self.ask_mods();
             self.ask_rust();
             self.ask_staff();
+            self.ask_incidents();
             if !for_rust(self.page) {
                 self.page = Page::Map;
             }

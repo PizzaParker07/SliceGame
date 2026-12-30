@@ -455,6 +455,7 @@ impl Shell {
             }))
             .children(self.thing_pins())
             .children(self.place_pins(cx))
+            .children(self.death_pins())
             .children(self.markers(cx))
             .children(self.party(cx))
             .children(self.numbers())

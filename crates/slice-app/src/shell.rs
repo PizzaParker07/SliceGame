@@ -52,7 +52,7 @@ pub enum Page {
 
 /// Rust sunucusunda da olan sayfalar.
 pub fn for_rust(page: Page) -> bool {
-    !matches!(page, Page::Damage | Page::Worlds)
+    page != Page::Worlds
 }
 
 const DOCK: [(Page, &str, u32, &str); 9] = [
@@ -1077,7 +1077,7 @@ impl Shell {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(if self.page == Page::Damage {
+                .bottom(px(if self.page == Page::Damage && !self.on_rust() {
                     278.
                 } else {
                     168.
@@ -1097,10 +1097,10 @@ impl Shell {
             .enumerate()
             .filter(move |(_, d)| !rust || for_rust(d.0))
             .flat_map(|(i, &(page, glyph, color, label))| {
-                let label = if page == Page::Plugins {
-                    self.addons()
-                } else {
-                    label
+                let label = match page {
+                    Page::Plugins => self.addons(),
+                    Page::Damage if rust => "Olaylar",
+                    _ => label,
                 };
                 let on = page == self.page;
                 let up = SpringAnimation::new(LIVELY).to(if on { 1.0 } else { 0.0 });
@@ -1110,6 +1110,7 @@ impl Shell {
                     Page::Settings if old && !on => Some(1),
                     Page::Damage if on => None,
                     Page::Damage => match &self.live {
+                        Some(live) if rust => Some(live.fresh_reports as usize).filter(|n| *n > 0),
                         Some(live) => Some(live.harms.open()).filter(|n| *n > 0),
                         None => (!self.restored).then_some(1),
                     },
@@ -1163,7 +1164,10 @@ impl Shell {
                             live.plugins.shop |=
                                 live.plugins.list.as_ref().is_some_and(Vec::is_empty);
                         }
-                        if page == Page::Damage && this.live.is_some() {
+                        if page == Page::Damage
+                            && let Some(live) = &mut this.live
+                        {
+                            live.fresh_reports = 0;
                             this.time = 1.0;
                             this.playing = false;
                         }
@@ -1393,6 +1397,7 @@ impl Shell {
                 },
             ),
             Page::Chat => ("Sohbet".into(), "Yazdığını oyundaki herkes görür".into()),
+            Page::Damage if self.on_rust() => return self.incident_titles(),
             Page::Damage if live.is_some() => return self.harm_titles(),
             Page::Damage => (
                 "Baran'ın evini kim yıktı?".into(),
@@ -1402,8 +1407,11 @@ impl Shell {
             Page::Plugins if let Some(live) = live => {
                 let list = live.plugins.list.as_deref().unwrap_or_default();
                 let on = list.iter().filter(|p| p.on).count();
+                let idle = self.on_rust() && !live.mods.ready();
                 let about = match list.len() {
                     0 => "Henüz kurulu olan yok".into(),
+                    // Carbon kaldırılınca dosyalar durur ama hiçbiri çalışmaz.
+                    all if idle => format!("{all} eklenti Carbon'u bekliyor"),
                     all => format!("{all} tanenin {on} tanesi açık"),
                 };
                 (self.addons().into(), about)
@@ -1568,6 +1576,7 @@ impl Render for Shell {
         let (title, about) = self.titles();
         let live = self.live.is_some();
         let body: AnyElement = match self.page {
+            Page::Damage if self.on_rust() => self.incidents_page(cx),
             Page::Damage if live => self.real_damage_page(cx),
             Page::Plugins if self.on_rust() => self.mods_page(window, cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
