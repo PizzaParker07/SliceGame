@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation'
+current-version: 3502.1.255
+compatibility-version: 300.0.0
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ '_NSKeyValueChangeNewKey', '_NSProcessInfoPowerStateDidChangeNotification', '_NSProcessInfoThermalStateDidChangeNotification' ]
+...

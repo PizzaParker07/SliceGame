@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics'
+current-version: 1889.5.3
+compatibility-version: 64.0.0
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ '_CGBitmapContextCreate', '_CGColorSpaceCreateDeviceGray', '_CGColorSpaceCreateDeviceRGB', '_CGColorSpaceCreateWithName', '_CGContextRelease', '_CGContextScaleCTM', '_CGContextSetAllowsAntialiasing', '_CGContextSetAllowsFontSubpixelPositioning', '_CGContextSetAllowsFontSubpixelQuantization', '_CGContextSetGrayFillColor', '_CGContextSetShouldAntialias', '_CGContextSetShouldSmoothFonts', '_CGContextSetShouldSubpixelPositionFonts', '_CGContextSetShouldSubpixelQuantizeFonts', '_CGContextSetTextDrawingMode', '_CGContextTranslateCTM', '_CGDataProviderCreateWithData', '_CGDisplayBounds', '_CGDisplayCopyDisplayMode', '_CGDisplayModeGetRefreshRate', '_CGDisplayModeRelease', '_CGFontCreateWithDataProvider', '_CGGetActiveDisplayList', '_kCGColorSpaceDisplayP3', '_kCGColorSpaceExtendedLinearSRGB', '_kCGColorSpaceExtendedSRGB', '_kCGColorSpaceSRGB' ]
+...
