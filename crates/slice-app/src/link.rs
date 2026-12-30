@@ -62,6 +62,8 @@ enum Want {
     Harm(ServerId, Shot),
     /// Son alan: 128 blokluk kaba, uzak parça mı?
     Solid(ServerId, World, (i32, i32), bool),
+    /// Rust: 3B zemine serilecek karo.
+    Drape(ServerId, (i32, i32)),
     Atlas(ServerId),
 }
 
@@ -85,6 +87,8 @@ pub enum News {
     Harm(ServerId, Shot, Option<Picture>),
     /// 3B parça. `Ok(None)`: orada dünya yok.
     Solid(ServerId, World, (i32, i32), bool, Result<Option<Piece>, ()>),
+    /// `Ok(None)`: orada karo yok.
+    Drape(ServerId, (i32, i32), Result<Option<RgbaImage>, ()>),
     Atlas(ServerId, Option<RgbaImage>),
 }
 
@@ -158,6 +162,16 @@ impl Link {
                                 bytes.map(|b| Piece::read(&b).ok_or(())).transpose()
                             });
                             News::Solid(server, world, at, far, got)
+                        }
+                        Want::Drape(server, at) => {
+                            let got = door.and_then(|door| {
+                                let path = format!(
+                                    "/v1/servers/{}/worlds/overworld/ground/{}/{}.png",
+                                    server.0, at.0, at.1
+                                );
+                                fetch(&door, &path)
+                            });
+                            News::Drape(server, at, got)
                         }
                         Want::Atlas(server) => {
                             let path = format!("/v1/servers/{}/atlas.png", server.0);
@@ -235,6 +249,10 @@ impl Link {
 
     pub fn solid(&self, server: ServerId, world: World, at: (i32, i32), far: bool) {
         let _ = self.wants.send(Want::Solid(server, world, at, far));
+    }
+
+    pub fn drape(&self, server: ServerId, at: (i32, i32)) {
+        let _ = self.wants.send(Want::Drape(server, at));
     }
 
     pub fn atlas(&self, server: ServerId) {
