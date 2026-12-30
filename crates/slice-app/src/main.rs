@@ -19,6 +19,7 @@ mod motion;
 mod pages;
 mod places;
 mod plugins;
+mod rustgame;
 mod setup;
 mod shell;
 mod solid;

@@ -5,8 +5,8 @@ use std::{collections::HashMap, time::SystemTime};
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
-    LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Server, ServerId,
-    Software, State, Stats, Textures, Thing, Tile, ToClient, World,
+    LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, RustSettings, Server,
+    ServerId, Software, State, Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -59,6 +59,7 @@ pub enum Wait {
     Textures,
     Things,
     Framework,
+    RustSettings,
     PluginFile,
     PluginSettings(String),
     Places(usize),
@@ -87,6 +88,7 @@ pub struct Live {
     pub show_things: bool,
     /// Rust eklentileri.
     pub mods: crate::carbon::Mods,
+    pub rust: Option<RustSettings>,
     /// Tohum haritası için kalan sorma hakkı (üç boyut birlikte).
     patience: u32,
     /// Yapıların en son sorulduğu alan.
@@ -199,6 +201,7 @@ impl Live {
             things: Vec::new(),
             show_things: true,
             mods: Default::default(),
+            rust: None,
             patience: PATIENCE,
             asked_places: [[0; 4]; 3],
             backups: Backups::default(),
@@ -677,6 +680,9 @@ impl Shell {
             }
             (Reply::Places { places }, Some(Wait::Places(dim))) => live.places[dim] = places,
             (Reply::Things { things }, Some(Wait::Things)) => live.things = things,
+            (Reply::RustSettings { settings }, Some(Wait::RustSettings)) => {
+                self.take_rust(settings);
+            }
             (Reply::Framework { framework }, Some(Wait::Framework)) => {
                 live.mods.framework = Some(framework);
             }
@@ -761,6 +767,9 @@ impl Shell {
                 plugins,
                 restart,
             } if mine(&server) => live.plugins.fill(plugins, restart),
+            Event::RustSettings { server, settings } if mine(&server) => {
+                self.take_rust(settings);
+            }
             Event::GameSettings {
                 server,
                 settings,
@@ -901,6 +910,7 @@ impl Shell {
             live.ban.clear();
             live.things.clear();
             live.mods = Default::default();
+            live.rust = None;
             live.patience = PATIENCE;
             live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
@@ -986,6 +996,7 @@ impl Shell {
         if rust {
             self.dim = 0;
             self.ask_mods();
+            self.ask_rust();
             if !for_rust(self.page) {
                 self.page = Page::Map;
             }
