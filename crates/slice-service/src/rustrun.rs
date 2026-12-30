@@ -10,14 +10,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slice_proto::{Event, LineKind, State};
-use tokio::{process::Command, sync::mpsc};
+use slice_proto::{Event, Line, LineKind, State};
+use tokio::{
+    process::Command,
+    sync::{mpsc, oneshot},
+};
 
 use crate::{
     Result, console, facepunch,
+    files::now_ms,
     flood::Skipped,
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
+    rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
     steam,
 };
@@ -241,6 +246,9 @@ struct Watch<'a> {
     next: i64,
     /// Kullanıcının yanıtı beklenen komutları.
     typed: HashMap<i64, Typed>,
+    /// Servisin yanıtını beklediği komutlar.
+    asks: HashMap<i64, (Instant, oneshot::Sender<String>)>,
+    tracker: Tracker,
     closing: Option<Closing>,
     /// Sunucunun kendi söylediği, kendiliğinden kapanmadığı ölümcül hata.
     fatal: Option<String>,
@@ -255,9 +263,18 @@ struct Typed {
     lines: usize,
 }
 
+const CHAT_ID: i64 = -1;
 const SAVE_ID: i64 = 1;
 const QUIT_ID: i64 = 2;
-/// Kullanıcının komutları buradan başlar.
+/// Düzenli sorular; her türden aynı anda tek soru olduğu için numaraları sabittir.
+const ROUTINE: [(i64, What); 5] = [
+    (10, What::Players),
+    (11, What::Status),
+    (12, What::Where),
+    (13, What::Info),
+    (14, What::Direct),
+];
+/// Ötekiler buradan başlar.
 const FIRST: i64 = 1000;
 
 async fn supervise(
@@ -296,6 +313,8 @@ async fn supervise(
         ready: false,
         next: FIRST,
         typed: HashMap::new(),
+        asks: HashMap::new(),
+        tracker: Tracker::default(),
         closing: None,
         fatal: None,
         spoiled: false,
@@ -324,6 +343,7 @@ async fn supervise(
             Some(news) = heard(&mut watch.link) => watch.news(news),
             Some(message) = input.recv() => match message {
                 Input::Console(line) => watch.typed(line),
+                Input::Ask { command, reply } => watch.pass(&command, reply),
                 Input::Stop if deadline.is_none() => {
                     deadline = Some(Instant::now() + stop_after);
                     if watch.ready {
@@ -347,7 +367,9 @@ async fn supervise(
                 }
                 watch.tick();
                 watch.close();
-                if let Some(meter) = &mut meter && let Some(stats) = meter.read(None) {
+                watch.routine();
+                if let Some(meter) = &mut meter && let Some(mut stats) = meter.read(None) {
+                    stats.fps = watch.tracker.fps;
                     instance.send(Event::Stats { server: instance.id.clone(), stats });
                 }
                 if let Some(end) = deadline && !killed {
@@ -505,6 +527,8 @@ impl Watch<'_> {
             }
             News::Closed => {
                 self.linked = false;
+                self.tracker.cut();
+                self.asks.clear();
                 if let Some(Closing::Saving { asked }) = &mut self.closing {
                     *asked = false;
                 }
@@ -532,8 +556,55 @@ impl Watch<'_> {
                     self.quit();
                 }
             }
-            id if id >= FIRST => self.reply(id, &message.text),
-            _ => {}
+            CHAT_ID if message.kind == "Chat" => {
+                if let Some(line) = chat(&message.text) {
+                    self.instance.push(line);
+                }
+            }
+            id if id >= FIRST => match self.asks.remove(&id) {
+                Some((_, reply)) => {
+                    let _ = reply.send(message.text);
+                }
+                None => self.reply(id, &message.text),
+            },
+            id => {
+                if let Some((_, what)) = ROUTINE.iter().find(|(own, _)| *own == id) {
+                    self.tracker.answer(*what, &message.text, now_ms());
+                    self.publish();
+                }
+            }
+        }
+    }
+
+    fn publish(&mut self) {
+        if let Some(players) = self.tracker.take_changed() {
+            self.instance.set_players(players);
+        }
+        if let Some(version) = self.tracker.version.clone() {
+            self.instance.learn_version(&version);
+        }
+    }
+
+    /// Düzenli sorular; kapanırken sorulmaz.
+    fn routine(&mut self) {
+        if !self.ready || !self.linked || self.closing.is_some() {
+            return;
+        }
+        let Some(link) = &self.link else { return };
+        for what in (self.tracker).questions(Instant::now(), self.instance.watched()) {
+            if let Some((id, _)) = ROUTINE.iter().find(|(_, own)| *own == what) {
+                link.ask(*id, what.command());
+            }
+        }
+    }
+
+    /// Servisin komutu. İletilemezse `reply` düşer.
+    fn pass(&mut self, command: &str, reply: oneshot::Sender<String>) {
+        let id = self.next;
+        self.next += 1;
+        let open = self.ready && self.linked;
+        if open && self.link.as_ref().is_some_and(|link| link.ask(id, command)) {
+            self.asks.insert(id, (Instant::now(), reply));
         }
     }
 
@@ -579,6 +650,7 @@ impl Watch<'_> {
 
     fn tick(&mut self) {
         let instance = self.instance;
+        self.asks.retain(|_, (at, _)| at.elapsed() < NO_REPLY);
         self.typed.retain(|_, typed| {
             let waits = typed.at.elapsed() < NO_REPLY;
             if !waits && !typed.answered {
@@ -611,6 +683,23 @@ impl Watch<'_> {
     }
 }
 
+/// Sohbet iletisi. `UserId` 0 sunucunun kendisidir (`say`); kanal 1 takım sohbetidir.
+fn chat(text: &str) -> Option<Line> {
+    let said: serde_json::Value = serde_json::from_str(text).ok()?;
+    let words = console::clean(said["Message"].as_str()?);
+    let server = said["UserId"].as_str() == Some("0");
+    let who = said["Username"].as_str().filter(|_| !server);
+    Some(Line {
+        at_ms: now_ms(),
+        kind: LineKind::Chat,
+        who: who.map(console::clean),
+        text: match said["Channel"].as_i64() {
+            Some(1) => format!("(takım) {words}"),
+            _ => words,
+        },
+    })
+}
+
 /// Konsola konacak satırlar.
 fn shown(text: &str) -> impl Iterator<Item = String> {
     (text.lines())
@@ -639,6 +728,20 @@ mod tests {
         ] {
             assert_eq!(quiet_name(name), clean);
         }
+    }
+
+    #[test]
+    fn chat_is_told_apart() {
+        let real = include_str!("../tests/veri-rust/kendiliginden.jsonl");
+        let message: Message = serde_json::from_str(real).unwrap();
+        let line = chat(&message.text).unwrap();
+        assert_eq!((line.kind, line.who), (LineKind::Chat, None));
+        assert_eq!(line.text, "Merhaba dünya");
+        let team = r#"{"Channel":1,"Message":"gel","UserId":"76561198000000001","Username":"Ali"}"#;
+        let line = chat(team).unwrap();
+        assert_eq!(line.who.as_deref(), Some("Ali"));
+        assert_eq!(line.text, "(takım) gel");
+        assert_eq!(chat("bozuk"), None);
     }
 
     #[test]

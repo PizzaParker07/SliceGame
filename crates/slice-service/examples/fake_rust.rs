@@ -54,6 +54,10 @@ impl Game {
     /// Komutun yanıtları; bilinmeyene hiç yoktur.
     fn answer(&self, id: i64, command: &str) -> Vec<String> {
         let one = |text: &str| vec![message(id, "Generic", text)];
+        let real = |text: &str| {
+            let value: serde_json::Value = serde_json::from_str(text).unwrap();
+            one(value["Message"].as_str().unwrap())
+        };
         match command {
             "server.save" | "quit" => {
                 let mut file = fs::File::options()
@@ -65,6 +69,73 @@ impl Game {
                 ["Saved 987 ents", "Saving complete", ""]
                     .map(|text| message(id, "Generic", text))
                     .into()
+            }
+            "playerlist" => {
+                let list = fs::read_to_string("oyuncular.json").unwrap_or_else(|_| "[]".into());
+                one(&list)
+            }
+            "server.playerlistpos" => one(
+                "SteamID DisplayName POS ROT \n76561198000000001 Ali Veli (0.00, 60.00, -300.00) (0.00, 90.00, 0.00) \n",
+            ),
+            "status" => one(
+                "hostname: x\n\nid                name      ping connected addr owner violation \
+                 kicks entityId \n76561198000000001 \"Ali Veli\" 42 60s 1.2.3.4:5 0.0 0 12299 \n",
+            ),
+            "entity.find_entity player/player" => {
+                real(include_str!("../tests/veri-rust/find_player.jsonl"))
+            }
+            "serverinfo" => real(include_str!("../tests/veri-rust/serverinfo.jsonl")),
+            "server.writecfg" => {
+                fs::create_dir_all("server/dunya/cfg").unwrap();
+                let bans = fs::read_to_string("yasak.txt").unwrap_or_default();
+                fs::write("server/dunya/cfg/bans.cfg", bans).unwrap();
+                one("Config Saved")
+            }
+            "bans" => {
+                let bans = fs::read_to_string("yasak.txt").unwrap_or_default();
+                let bans = bans.lines().map(|line| {
+                    let id: u64 = line.split(' ').nth(1).unwrap().parse().unwrap();
+                    let text = |at| line.split('"').nth(at);
+                    serde_json::json!({"steamid": id, "group": "Banned", "username": text(1),
+                        "notes": text(3), "expiry": -1})
+                });
+                one(&serde_json::Value::from_iter(bans).to_string())
+            }
+            _ if command.starts_with("kick 76561198000000001 ") => {
+                fs::write("oyuncular.json", "[]").unwrap();
+                fs::write("atilan.txt", command).unwrap();
+                one("Kicked: Ali Veli")
+            }
+            _ if command.starts_with("kick ") => one("Player not found"),
+            _ if command.starts_with("banid ") => {
+                let id = command.split(' ').nth(1).unwrap();
+                let old = fs::read_to_string("yasak.txt").unwrap_or_default();
+                if old.contains(id) {
+                    return one(&format!("User {id} is already banned"));
+                }
+                fs::write("yasak.txt", format!("{old}{command} -1\n")).unwrap();
+                one(&format!("Banned User: {id}"))
+            }
+            _ if command.starts_with("unban ") => {
+                let id = command.split(' ').nth(1).unwrap();
+                let old = fs::read_to_string("yasak.txt").unwrap_or_default();
+                let left: String = (old.lines())
+                    .filter(|line| !line.contains(id))
+                    .map(|line| format!("{line}\n"))
+                    .collect();
+                if left == old {
+                    return one(&format!("User {id} isn't banned"));
+                }
+                fs::write("yasak.txt", left).unwrap();
+                one(&format!("Unbanned User: {id}"))
+            }
+            _ if command.starts_with("say ") => {
+                let said = serde_json::json!({"Channel": 2, "Message": &command[4..],
+                    "UserId": "0", "Username": "SERVER", "Color": "#eee", "Time": 1});
+                vec![
+                    message(-1, "Chat", &said.to_string()),
+                    message(id, "Generic", ""),
+                ]
             }
             "uzun" => one(&"satır\n".repeat(2000)),
             "version" => one("Protocol: 2638.291.1\nBranch: release"),

@@ -61,6 +61,11 @@ pub enum Input {
         command: String,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Rust: komutun ilk yanıtı. Yanıt gelmezse gönderici düşer.
+    Ask {
+        command: String,
+        reply: oneshot::Sender<String>,
+    },
     /// Yedek için dünyayı diske yazdırıp kaydı durdurur.
     Hold(hold::Asker),
     Stop,
@@ -281,6 +286,8 @@ pub async fn supervise(
                         instance.say(LineKind::Warn, text.into());
                     }
                 }
+                // Rust'ın.
+                Input::Ask { .. } => {}
                 Input::Stop => if deadline.is_none() {
                     if let Some(command) = watch.hold.take().and_then(Hold::stop) {
                         watch.send(command);

@@ -697,3 +697,130 @@ async fn the_map_opens_when_the_game_writes_it_and_again_after_a_wipe() {
     b.service.answer(delete).await.unwrap();
     assert!(!b.folder(&id).exists());
 }
+
+const ALI: &str = "76561198000000001";
+
+impl Bench {
+    async fn players(&mut self, wanted: impl Fn(&[Player]) -> bool) -> Vec<Player> {
+        let mut last = Vec::new();
+        let wait = async {
+            loop {
+                if let Ok(Event::Players { players, .. }) = self.events.recv().await {
+                    last.clone_from(&players);
+                    if wanted(&players) {
+                        return players;
+                    }
+                }
+            }
+        };
+        let found = timeout(Duration::from_secs(20), wait).await;
+        found.unwrap_or_else(|_| panic!("beklenen oyuncular gelmedi: {last:?}"))
+    }
+
+    async fn bans(&self, id: &ServerId) -> Vec<Ban> {
+        let ask = Ask::Bans { server: id.clone() };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::Bans { bans } => bans,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn players_are_followed_and_can_be_thrown_out() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let list = serde_json::json!([{"SteamID": ALI, "DisplayName": "Ali Veli", "Ping": 42,
+        "Address": "1.2.3.4:5", "ConnectedSeconds": 60, "Health": 87.5}]);
+    fs::write(b.folder(&id).join("oyuncular.json"), list.to_string()).unwrap();
+    let players = b.players(|p| p.iter().any(|p| p.position.is_some())).await;
+    let ali = &players[0];
+    assert_eq!(
+        (ali.name.as_str(), ali.uuid.as_deref()),
+        ("Ali Veli", Some(ALI))
+    );
+    assert_eq!((ali.health, ali.ping), (Some(87.5), Some(42)));
+    let at = ali.position.unwrap();
+    assert_eq!((at.x, at.z), (0.0, 300.0), "z güneye artmalı");
+    assert_eq!(b.view(&id).version, "Rust 2638");
+
+    let stats = async {
+        loop {
+            if let Ok(Event::Stats { stats, .. }) = b.events.recv().await
+                && stats.fps.is_some()
+            {
+                return stats;
+            }
+        }
+    };
+    let stats = timeout(Duration::from_secs(20), stats).await.unwrap();
+    assert_eq!((stats.fps, stats.tps), (Some(236.0), None));
+
+    b.type_in(&id, "say Merhaba dünya").await;
+    for _ in 0..100 {
+        if b.lines(&id)
+            .await
+            .iter()
+            .any(|line| line.kind == LineKind::Chat)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let lines = b.lines(&id).await;
+    let said: Vec<_> = lines
+        .iter()
+        .filter(|line| line.kind == LineKind::Chat)
+        .collect();
+    assert_eq!(said.len(), 1);
+    assert_eq!(
+        (said[0].text.as_str(), &said[0].who),
+        ("Merhaba dünya", &None)
+    );
+    // Düzenli sorular konsolda görünmez.
+    assert!(!lines.iter().any(|line| line.text.contains("Framerate")));
+
+    let ban = |player: &str, reason: &str| Ask::Ban {
+        server: id.clone(),
+        player: player.into(),
+        reason: Some(reason.into()),
+    };
+    b.service.answer(ban(ALI, "hile\" \"quit")).await.unwrap();
+    b.players(<[Player]>::is_empty).await;
+    let bans = b.bans(&id).await;
+    assert_eq!(bans.len(), 1);
+    assert_eq!(bans[0].name.as_deref(), Some("Ali Veli"));
+    assert_eq!(bans[0].reason.as_deref(), Some("hile' 'quit"));
+    let again = b.service.answer(ban(ALI, "")).await.unwrap_err();
+    assert!(again.contains("zaten"), "{again}");
+    for bad in ["1", "76561198000000001; quit", ""] {
+        assert!(b.service.answer(ban(bad, "")).await.is_err());
+    }
+    let kick = Ask::Kick {
+        server: id.clone(),
+        player: "76561198000000009".into(),
+        reason: None,
+    };
+    let absent = b.service.answer(kick).await.unwrap_err();
+    assert!(absent.contains("oyunda değil"), "{absent}");
+
+    // Kapalıyken de liste görünür.
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert_eq!(b.bans(&id).await, bans);
+    assert!(
+        b.service
+            .answer(ban("76561198000000009", ""))
+            .await
+            .is_err()
+    );
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let unban = Ask::Unban {
+        server: id.clone(),
+        player: ALI.into(),
+    };
+    b.service.answer(unban.clone()).await.unwrap();
+    assert!(b.bans(&id).await.is_empty());
+    assert!(b.service.answer(unban).await.is_err());
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}

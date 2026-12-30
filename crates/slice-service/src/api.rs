@@ -218,6 +218,11 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                         ask:
                             Ask::Inventory { .. }
                             | Ask::Map { .. }
+                            | Ask::Kick { .. }
+                            | Ask::Ban { .. }
+                            | Ask::Unban { .. }
+                            | Ask::Bans { .. }
+                            | Ask::Things { .. }
                             | Ask::Delete { .. }
                             | Ask::Allow { .. }
                             | Ask::Harms { .. }

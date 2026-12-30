@@ -261,6 +261,22 @@ impl Instance {
         let _ = fs::remove_file(self.folder.join(RUNNING));
     }
 
+    /// Rust sunucusu sürümünü açılınca söyler.
+    pub fn learn_version(&self, version: &str) {
+        let mut data = self.lock();
+        match &mut data.record.installed {
+            Some(installed) if installed.version != version => {
+                installed.version = version.to_owned();
+            }
+            _ => return,
+        }
+        if let Err(e) = self.save(&data.record) {
+            eprintln!("{e}");
+        }
+        let state = data.state.clone();
+        self.set(&mut data, state);
+    }
+
     pub fn mark_saving_off(&self, off: bool) {
         let path = self.folder.join(SAVING_OFF);
         let _ = if off {
@@ -775,13 +791,18 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
-            Ask::Kick { server, .. }
-            | Ask::Ban { server, .. }
-            | Ask::Unban { server, .. }
-            | Ask::Bans { server } => {
-                self.instance(&server)?;
-                Err("Bu işlem henüz yapılamıyor.".into())
-            }
+            Ask::Kick {
+                server,
+                player,
+                reason,
+            } => self.kick(&server, &player, reason.as_deref()).await,
+            Ask::Ban {
+                server,
+                player,
+                reason,
+            } => self.ban(&server, &player, reason.as_deref()).await,
+            Ask::Unban { server, player } => self.unban(&server, &player).await,
+            Ask::Bans { server } => self.bans(&server).await,
             // Rust servisi yazılana kadar boş.
             Ask::Things { server } => {
                 self.instance(&server)?;
@@ -1421,7 +1442,7 @@ impl Service {
         Ok(Reply::Done)
     }
 
-    fn input(&self, id: &ServerId) -> Result<mpsc::Sender<Input>> {
+    pub(crate) fn input(&self, id: &ServerId) -> Result<mpsc::Sender<Input>> {
         let instance = self.instance(id)?;
         let input = instance.lock().input.clone();
         input.ok_or_else(|| "Sunucu kapalı.".into())

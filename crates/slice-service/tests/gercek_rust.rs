@@ -109,6 +109,58 @@ async fn stop(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
     println!("{:?} içinde kapandı", asked.elapsed());
 }
 
+/// Kare hızı, sürüm, sohbet ve yasaklar.
+async fn talk(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
+    const ALI: &str = "76561198000000001";
+    let say = Ask::Console {
+        server: id.clone(),
+        line: "say Merhaba dünya".into(),
+    };
+    service.answer(say).await.unwrap();
+    let (mut fps, mut said) = (None, None);
+    while fps.is_none() || said.is_none() {
+        let event = timeout(Duration::from_secs(30), events.recv()).await;
+        match event.expect("kare hızı ya da sohbet gelmedi") {
+            Ok(Event::Stats { stats, .. }) => {
+                println!("{stats:?}");
+                fps = stats.fps;
+            }
+            Ok(Event::Line { line, .. }) if line.kind == LineKind::Chat => said = Some(line),
+            _ => {}
+        }
+    }
+    assert_eq!(said.unwrap().text, "Merhaba dünya");
+    println!("{}", service.servers()[0].version);
+    let bans = || async {
+        let ask = Ask::Bans { server: id.clone() };
+        match service.answer(ask).await.unwrap() {
+            Reply::Bans { bans } => bans,
+            other => panic!("{other:?}"),
+        }
+    };
+    let ban = Ask::Ban {
+        server: id.clone(),
+        player: ALI.into(),
+        reason: Some("kötü \"söz\"".into()),
+    };
+    service.answer(ban.clone()).await.unwrap();
+    println!("{:?}", bans().await);
+    assert_eq!(bans().await[0].reason.as_deref(), Some("kötü 'söz'"));
+    println!("{:?}", service.answer(ban).await.unwrap_err());
+    let kick = Ask::Kick {
+        server: id.clone(),
+        player: ALI.into(),
+        reason: None,
+    };
+    println!("{:?}", service.answer(kick).await.unwrap_err());
+    let unban = Ask::Unban {
+        server: id.clone(),
+        player: ALI.into(),
+    };
+    service.answer(unban).await.unwrap();
+    assert!(bans().await.is_empty());
+}
+
 /// Kayıt dosyasının son yazıldığı an.
 fn saved(id: &ServerId) -> Option<std::time::SystemTime> {
     let folder = home().join("servers").join(&id.0).join("server/dunya");
@@ -129,6 +181,7 @@ fn the_real_server_installs_opens_and_survives_a_crash_of_the_service() {
         let (service, mut events) = open();
         let id = installed(&service, &mut events).await;
         start(&service, &mut events, &id).await;
+        talk(&service, &mut events, &id).await;
         stop(&service, &mut events, &id).await;
         assert!(saved(&id).is_some(), "dünya kaydedilmedi");
         // Oyunun yazdığı gerçek harita çizilir.

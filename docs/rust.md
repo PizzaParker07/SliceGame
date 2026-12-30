@@ -93,6 +93,22 @@ Portlar:
 
 `entity.find_entity` hem oyuncuyu (`assets/prefabs/player/player`), hem dolabı (`cupboard.tool.deployed`), hem araçları buluyor. **Konumlar için eklenti gerekmez.** Denemede oyuncu varlığını konsoldan ürettik; gerçek oyuncu henüz denenmedi. Boş listede `find_entity` yalnız başlık satırı döner.
 
+### Servisin sordukları
+
+`src/rusttrack.rs`. Arayüz bağlı değilken yalnızca 15 saniyede bir `playerlist` sorulur.
+
+| Komut | Sıklık | Bedeli (3000 metre, 43.673 varlık) |
+|---|---|---|
+| `playerlist`, `server.playerlistpos` | 2 sn (ikincisi biri oyundayken) | 0,3 ms |
+| `serverinfo` (kare hızı, sürüm) | 5 sn | 0,4 ms |
+| `entity.find_entity ...` | yalnızca `playerlistpos` okunamazsa, 5 sn | **13 ms**, varlık sayısıyla artar; `find_id` de 8 ms |
+
+- `server.playerlistpos` bağlı oyuncuları yerleriyle verir, varlıkları taramaz (`SteamID DisplayName POS ROT`). **Dolu hâli gerçek oyuncuyla görülmedi**; üç kez okunamazsa `status` + `find_entity` yoluna geçilir.
+- `playerlist` alanları yayımlanmış örneklerden: `SteamID`, `DisplayName`, `Ping`, `ConnectedSeconds`, `Health`, `Address`... Oyuncunun IP adresi alınmaz.
+- Sohbet: `Channel` 0 herkes, 1 takım, 2 sunucu (`say`; `UserId` 0).
+- `banid <kimlik> "ad" "neden"` → `Banned User: ...` ya da `... is already banned`. `unban` → `Unbanned User` ya da `... isn't banned`. `kick` bulamazsa `Player not found`; bulunca ne dediği görülmedi.
+- Yasaklar `server/dunya/cfg/bans.cfg` dosyasına yalnızca `server.writecfg` ya da `quit` ile yazılır; biz her değişiklikten sonra yazdırırız.
+
 ## Harita
 
 - Konumun ortası (0, 0); x doğu, z kuzey. Dünya `-boy/2..boy/2`. **Minecraft'ta z güneye artar**: karoda ve arayüzde z ters çevrilir.
