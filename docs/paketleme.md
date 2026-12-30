@@ -78,7 +78,9 @@ cargo build --release -p slice-app -p slice-service
 python3 tools/paket/duman.py target/release/slicegame goruntu.png
 ```
 
-`tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta protokol 2 konuşan ilk sürümle ve 0.1.1 ile yapar. 0.1.1 ile bir de sunucu açıkken denenir; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
+`tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta bir önceki sürümle, sunucu kapalıyken ve açıkken yapar; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
+
+`tools/paket/rust_deneme.py`, Rust sunucusunu Steam'den gerçekten indirip açar: boşluklu ve Türkçe yolda `Bundles` bağı, harita karosu, `say`, kaydederek kapanış, kapalıyken yedek, geri dönüş ve dönülen dünyanın açılışı. ~7 GB disk ister. Actions'ta yalnız Windows paketiyle çalışır; paket ondan önce yüklenir.
 
 `tools/paket/icerik.py`, pakette yalnız beklenen dosyalar olduğunu ve programlara gömülü her resim ile sesin depodan geldiğini denetler. Oyunun dosyası pakete giremez.
 

@@ -18,6 +18,20 @@ Sunucuların ve yedeklerin yeri: %LOCALAPPDATA%\SliceGame
 3B görünüm için haritada "3B görünüme in" düğmesine bas. Ekran kartı ister;
 kart yetersizse uygulama söyler, harita yine çalışır.
 
+RUST SUNUCUSU
+Oyun dosyaları ilk kurulumda Valve'ın adresinden iner (1,4 GB) ve yaklaşık
+6 GB disk tutar. 12 GB boş bellek önerilir. İlk açılış birkaç dakika sürer.
+
+Aynı bilgisayardan girmek için Rust'ta F1'e bas ve şunu yaz:
+    client.connect localhost:28015
+Arkadaşların için:
+    client.connect <internet IP adresin>:28015
+Arkadaşlarının girebilmesi için modeminde UDP 28015 ve 28016 portlarını bu
+bilgisayara yönlendir. Windows güvenlik duvarı sorarsa izin ver.
+
+Facepunch ya da Valve ile bağlantısı yoktur.
+
+MİNECRAFT
 Mojang ya da Microsoft ile bağlantısı yoktur; dokular Mojang'a aittir ve
 isteyince onun adresinden iner. Kullanılan açık kaynak parçaların lisansları
 LISANSLAR.txt dosyasındadır.
