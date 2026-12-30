@@ -7,7 +7,7 @@ use crate::file::{LineKind, MapFile, biome, splat};
 use crate::lines::{self, Frame, Near, Traces};
 use crate::noise;
 use crate::rocks::{Rock, Stone};
-use crate::terrain::{BIOMES, CHANNELS, CLIFF, FOREST, Terrain, resample, spots};
+use crate::terrain::{BIOMES, CHANNELS, CLIFF, FOREST, FRESH, Terrain, resample, spots};
 
 /// Karonun kenarı, piksel.
 pub const SIDE: usize = 512;
@@ -259,13 +259,11 @@ impl<'a> Tile<'a> {
                     + (heights[at + WIDE][0] - heights[at - WIDE][0]).abs();
                 // Kıyı pikselinin ne kadarı su.
                 let wet = (depth / (slope / 2.0).max(0.02) + 0.5).clamp(0.0, 1.0);
+                // Deniz yüzeyindeki su, kıyıdan uzak olsa da denizdir.
+                let fresh = cover[at][FRESH] / 255.0 * smooth(0.02, 0.3, water.abs());
                 let waves = [swell.row[i + 1], coarse.row[i + 1]];
                 let colour = if wet > 0.0 {
-                    mix(
-                        c,
-                        sea(c, depth.max(0.0), smooth(0.05, 1.2, water), waves),
-                        wet,
-                    )
+                    mix(c, sea(c, depth.max(0.0), fresh, waves), wet)
                 } else {
                     // Islak kum.
                     let damp = smooth(0.9, 0.0, -depth) * (1.0 - smooth(0.3, 0.5, water));
@@ -704,7 +702,7 @@ fn soil(cover: &[f32; CHANNELS], [patches, coarse, middle, fine, grain]: [f32; 5
     out
 }
 
-/// Suyun rengi. `ground` altındaki aydınlatılmış zemin, `inland` denizden ne kadar yukarıda olduğu:
+/// Suyun rengi. `ground` altındaki aydınlatılmış zemin, `inland` tatlı suyun payı:
 /// nehir ağzında renk yavaşça denize döner.
 fn sea(ground: Rgb, depth: f32, inland: f32, [swell, ripple]: [f32; 2]) -> Rgb {
     let shine = 1.0 + swell * 0.012 + ripple * 0.012;

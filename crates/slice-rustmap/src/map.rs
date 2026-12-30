@@ -14,7 +14,7 @@ pub const METRES: i32 = 128;
 /// Deniz dünyanın dışında bu kadar sürer. Oyunun kendi haritasında 500 metredir.
 pub const SEA: i32 = 1024;
 /// Çizim değişince artar: eski önbellek kullanılmaz.
-const DRAWING: u32 = 1;
+const DRAWING: u32 = 2;
 
 /// Çizilmeye hazır harita. Birden çok iş parçacığından aynı anda kullanılabilir.
 pub struct RustMap {
