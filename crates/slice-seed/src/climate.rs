@@ -9,9 +9,9 @@ use serde_json::Value;
 /// Sıcaklık, nem, kıtasallık, aşınma, derinlik, tuhaflık. Oyundaki gibi on binle çarpılmış tam
 /// sayılardır.
 pub type Target = [i32; 6];
+pub const EROSION: usize = 3;
 pub const DEPTH: usize = 4;
 const DIMENSIONS: usize = 7;
-const CHILDREN: usize = 19;
 
 pub fn quantize(value: f32) -> i32 {
     (value * 10_000.0) as i32
@@ -91,7 +91,8 @@ pub struct Climate {
 
 impl Climate {
     /// `open_end`: 26.4'ten beri aralığın üst ucu aralığa dahil değildir.
-    pub fn new(rules: &[Rule], open_end: bool) -> Self {
+    /// `width`: bir dalın en çok çocuğu. Sonucu yalnız eşitlikte değiştirir.
+    pub fn new(rules: &[Rule], width: usize, open_end: bool) -> Self {
         let mut biomes: Vec<String> = Vec::new();
         let mut leaves = Vec::with_capacity(rules.len());
         for rule in rules {
@@ -103,7 +104,7 @@ impl Climate {
             leaves.push(Branch::Leaf(rule.range, id as u16));
         }
         let mut nodes = Vec::with_capacity(rules.len() * 11 / 10);
-        flatten(vec![build(leaves)], &mut nodes);
+        flatten(vec![build(leaves, width)], &mut nodes);
         if open_end {
             for node in &mut nodes {
                 node.range.iter_mut().for_each(|range| range[1] -= 1);
@@ -150,6 +151,32 @@ impl Climate {
                 }
             }
         }
+    }
+
+    /// Bulunan yaprağa tam eşit uzaklıkta başka biyom var mı? Varsa oyun, önceki aramasının
+    /// sonucuna yakın duranı seçer.
+    pub fn is_tied(&self, target: &Target, leaf: u32) -> bool {
+        let mut wide = [0; DIMENSIONS];
+        wide[..6].copy_from_slice(target);
+        let own = &self.nodes[leaf as usize];
+        self.has_rival(0, &wide, distance(own, &wide), own.first)
+    }
+
+    fn has_rival(&self, node: u32, target: &[i32; DIMENSIONS], least: i64, biome: u32) -> bool {
+        let node = &self.nodes[node as usize];
+        (node.first..node.first + node.count).any(|at| {
+            let child = &self.nodes[at as usize];
+            distance(child, target) <= least
+                && if child.count == 0 {
+                    child.first != biome
+                } else {
+                    self.has_rival(at, target, least, biome)
+                }
+        })
+    }
+
+    pub fn biome_of(&self, leaf: u32) -> u16 {
+        self.nodes[leaf as usize].first as u16
     }
 
     /// [`Self::find`] ile aynı sonuç, yüzeyde çok daha hızlı.
@@ -218,7 +245,7 @@ fn flatten(level: Vec<Branch>, nodes: &mut Vec<Node>) {
     }
 }
 
-fn build(mut children: Vec<Branch>) -> Branch {
+fn build(mut children: Vec<Branch>, width: usize) -> Branch {
     if children.len() == 1 {
         return children.remove(0);
     }
@@ -226,7 +253,7 @@ fn build(mut children: Vec<Branch>) -> Branch {
         let [low, high] = branch.range()[d];
         (low + high) / 2
     };
-    if children.len() <= CHILDREN {
+    if children.len() <= width {
         children.sort_by_key(|branch| {
             (0..DIMENSIONS)
                 .map(|d| i64::from(center(branch, d).abs()))
@@ -234,8 +261,8 @@ fn build(mut children: Vec<Branch>) -> Branch {
         });
         return Branch::tree(children);
     }
-    let count = (children.len() as f64 - 0.01).ln() / (CHILDREN as f64).ln();
-    let size = CHILDREN.pow(count.floor() as u32);
+    let count = (children.len() as f64 - 0.01).ln() / (width as f64).ln();
+    let size = width.pow(count.floor() as u32);
     let (mut best, mut least) = (0, i64::MAX);
     // Sıralama kararlıdır ve üst üste yapılır; eşitlerin sırası önceki turdan kalır.
     let mut order: Vec<usize> = (0..children.len()).collect();
@@ -267,7 +294,7 @@ fn build(mut children: Vec<Branch>) -> Branch {
         std::array::from_fn(|k| center(bucket, (best + k) % DIMENSIONS).abs())
     });
     let build_bucket = |bucket| match bucket {
-        Branch::Tree(_, children) => build(children),
+        Branch::Tree(_, children) => build(children, width),
         leaf @ Branch::Leaf(..) => leaf,
     };
     Branch::tree(buckets.into_iter().map(build_bucket).collect())
@@ -398,7 +425,7 @@ mod tests {
     fn tree_finds_the_nearest_rule() {
         for open_end in [false, true] {
             let rules = rules();
-            let climate = Climate::new(&rules, open_end);
+            let climate = Climate::new(&rules, 6, open_end);
             let mut random = crate::random::Legacy::new(5);
             let mut next =
                 |span: i32| crate::random::Random::next_int(&mut random, span * 2) - span;
