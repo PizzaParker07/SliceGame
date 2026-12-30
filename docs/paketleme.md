@@ -76,6 +76,15 @@ cargo build --release -p slice-app -p slice-service
 
 `.cargo/config.toml`, Linux'tan derlenebilsin diye depodaki hazır çizim kodlarını seçer. Actions bu ayarı kaldırıp kodları kendi `fxc`'siyle derler, sonra `tools/paket/denetle.py` ile her birinin `.exe` içinde olduğuna ve temiz bir Windows'ta bulunmayan DLL istenmediğine bakar. Visual C++ kitaplığı programın içindedir; 3B görünüm Windows'la gelen `d3dcompiler_47.dll`'i kullanır.
 
+### Windows paketini Linux'ta yapmak (araştırma, paket yapılmıyor)
+
+30 Aralık 2026'da denendi, 0.2.0:
+
+- **DirectX çizim kodları engel değil.** `tools/windows/shaders` içindeki 16 dosya, Actions'taki Windows makinesinin 0.1.2 için kendi `fxc`'siyle derledikleriyle bayt bayt aynı. GPUI sürümü değişince yenilenmeleri gerekir; eskisi derlemede hata vermez, bu yüzden denetim şarttır.
+- **MinGW ile derleniyor:** `apt install gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64`, sonra `cargo build --release --target x86_64-pc-windows-gnu -p slice-app -p slice-service`. Microsoft'un aracı ya da SDK'sı gerekmez. 16 kod programın içinde, yalnız Windows'un kendi DLL'leri isteniyor.
+- **Eksikler:** Simge ve sürüm bilgisi yalnız msvc'de gömülüyor (`crates/slice-app/build.rs`); MinGW'nin `windres`'i ile eklenebilir. `denetle.py` msvc'nin klasör düzenini bekliyor.
+- **Sınama:** Servis Wine 9'da açıldı. Pencere Wine'da açılamıyor, ama gerçek Windows'ta çalışan 0.1.2 de açılamıyor: Wine'da `icuuc.dll` ve Direct Manipulation yok. `GPUI_DISABLE_DIRECT_COMPOSITION=1` ile DirectX çizicisi kuruldu. **Gerçek Windows'ta hiç denenmedi**; Linux'ta pencere sınanamadığı için böyle bir paket ilk kez kullanıcının bilgisayarında açılmış olur.
+
 ## Duman denemesi
 
 `tools/paket/duman.py` paketten çıkan uygulamayı boş bir veri klasörüyle açar. Uygulamanın kendi servisini başlattığını, sürüm listesinin geldiğini, pencerenin yaşadığını ve arayüz kapanınca servisin sürdüğünü denetler. Minecraft sunucusu kurmaz: EULA'yı yalnızca kullanıcı onaylar.
