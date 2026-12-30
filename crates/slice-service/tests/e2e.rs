@@ -311,6 +311,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         sessions: root.clone(),
         skins: root.clone(),
         steam: "http://127.0.0.1:9".into(),
+        wine: "http://127.0.0.1:9".into(),
         carbon_builds: root.clone(),
         carbon_release: root.clone(),
         carbon_files: root.clone(),

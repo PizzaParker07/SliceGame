@@ -1,5 +1,5 @@
 //! Rust oyununun sunucusu: sahte SteamCMD ve sahte sunucuyla (`examples/fake_rust.rs`).
-#![cfg(not(target_os = "macos"))] // Rust sunucusu Mac'te yok.
+#![cfg(not(target_os = "macos"))] // Mac'te gerçek Wine ister.
 
 #[path = "../../slice-rustmap/tests/synth/mod.rs"]
 mod synth;
@@ -38,6 +38,16 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        // Yarıda kalan test sahte sunucusunu açık bırakmasın.
+        let kind = sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always);
+        if let Ok(mut system) = sysinfo::System::new() {
+            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, kind);
+            for process in system.processes().values() {
+                if process.exe().is_some_and(|exe| exe.starts_with(&self.0)) {
+                    process.kill();
+                }
+            }
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -2026,4 +2036,69 @@ async fn deaths_of_players_are_told_and_kept_until_the_wipe() {
     assert_eq!(b.work_done(&id).await, None);
     let after = b.service.answer(ask).await;
     assert_eq!(after, Ok(Reply::Deaths { deaths: Vec::new() }));
+}
+
+/// Mac'teki yol: Windows sunucusu Wine ile. Burada Wine'ın yerine, `S:` yolunu çözüp programı açan
+/// bir betik var.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_windows_server_is_opened_with_wine() {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = Home::new();
+    let write = |name: &str, text: &str| {
+        let path = tools.0.join(name);
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nmkdir -p \"$WINEPREFIX\"\nprintf '%s\\n' \"{name} $*\" >> \"$WINEPREFIX/../olan.txt\"\n{text}"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let wine = write(
+        "wine",
+        r#"case "$1" in
+wineboot) mkdir -p "$WINEPREFIX/dosdevices" && ln -s / "$WINEPREFIX/dosdevices/z:";;
+reg) ;;
+S:*) printf '%s' "$WINEDLLOVERRIDES" > wine-ortam.txt; shift
+     exec "$WINEPREFIX/dosdevices/s:/rust/RustDedicated.exe" "$@";;
+*) exit 9;;
+esac"#,
+    );
+    write("wineserver", "");
+    let mut b = bench(|config| config.rust_wine = Some(wine)).await;
+    let first = b.installed("Bir", "").await;
+    let second = b.installed("İki", "").await;
+    assert!(b.home.0.join("rust/RustDedicated.exe").is_file());
+    assert!(
+        !b.home.0.join("wine/onek/dosdevices/z:").exists(),
+        "bütün disk açık"
+    );
+    let calls = |b: &Bench| fs::read_to_string(b.home.0.join("wine/olan.txt")).unwrap();
+    assert_eq!(
+        calls(&b).matches("wineboot").count(),
+        1,
+        "önek bir kez hazırlanır"
+    );
+
+    let rests = calls(&b).matches("wineserver -k").count();
+    assert!(matches!(b.start(&first).await, State::Running { .. }));
+    assert!(matches!(b.start(&second).await, State::Running { .. }));
+    assert!(calls(&b).contains(r"wine S:\rust\RustDedicated.exe -batchmode"));
+    assert!(b.read(&first, "wine-ortam.txt").contains("winhttp=n,b"));
+    b.type_in(&first, "version").await;
+    b.line(&first, "Protocol: 2638").await;
+    b.service
+        .answer(Ask::BackUp {
+            server: first.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(b.work_done(&first).await, None);
+    // Öteki sunucu açıkken Wine kapatılmaz.
+    assert_eq!(b.stop(&first).await, State::Stopped);
+    assert_eq!(calls(&b).matches("wineserver -k").count(), rests);
+    assert!(matches!(b.view(&second).state, State::Running { .. }));
+    assert_eq!(b.stop(&second).await, State::Stopped);
+    assert_eq!(calls(&b).matches("wineserver -k").count(), rests + 1);
 }

@@ -35,11 +35,23 @@ const COMMAND: &str = if cfg!(windows) {
 } else {
     "steamcmd.sh"
 };
-pub const GAME: &str = if cfg!(windows) {
-    "RustDedicated.exe"
-} else {
-    "RustDedicated"
-};
+const WINDOWS_GAME: &str = "RustDedicated.exe";
+const LINUX_GAME: &str = "RustDedicated";
+
+/// Kurulu oyun Windows için mi? Wine ile açılan da öyledir. Henüz kurulu değilse bu bilgisayara
+/// kurulacak olan.
+pub fn is_windows_game(game: &Path) -> bool {
+    cfg!(any(windows, target_os = "macos")) || game.join(WINDOWS_GAME).is_file()
+}
+
+/// Oyunun programı.
+pub fn program(game: &Path) -> PathBuf {
+    game.join(if is_windows_game(game) {
+        WINDOWS_GAME
+    } else {
+        LINUX_GAME
+    })
+}
 
 /// Oyun dosyalarının bozuk olduğu anlaşıldı; sonraki kurulum onarır.
 const SPOILED: &str = "slice-onar";
@@ -51,15 +63,9 @@ pub fn game_folder(home: &Path) -> PathBuf {
 
 /// Facepunch sunucuyu yalnız 64 bit x86 Windows ve Linux için yayımlıyor.
 pub fn supported(system: &str, processor: &str) -> Result<()> {
-    if system == "macos" {
-        return Err(
-            "Rust sunucusu Mac'te çalışmıyor: Facepunch onu yalnızca Windows ve Linux \
-                    için yayımlıyor."
-                .into(),
-        );
-    }
-    // Windows, ARM işlemcide x86 programlarını kendisi çalıştırabiliyor.
-    if system != "windows" && processor != "x86_64" {
+    // Windows ve (Rosetta ile) Mac, ARM işlemcide x86 programlarını çalıştırabiliyor. Mac'te
+    // Windows sunucusu Wine ile açılır.
+    if !matches!(system, "windows" | "macos") && processor != "x86_64" {
         return Err("Rust sunucusu bu işlemcide çalışmıyor, 64 bit Intel ya da AMD ister.".into());
     }
     Ok(())
@@ -73,7 +79,7 @@ pub fn mark_spoiled(home: &Path) {
 pub fn installed(home: &Path) -> Option<u32> {
     let folder = game_folder(home);
     if folder.join(SPOILED).exists()
-        || !folder.join(GAME).is_file()
+        || !program(&folder).is_file()
         || !folder.join("Bundles").is_dir()
     {
         return None;
@@ -272,11 +278,14 @@ fn prepare(home: &Path) -> Result<PathBuf> {
 /// Oyunu kurar ya da eksiğini tamamlar, yapı numarasını verir. Beklenirken düşürülürse SteamCMD
 /// kapatılır; inenler durur ve sonraki deneme kaldığı yerden sürer.
 ///
+/// `foreign`: Wine ile açılacak, bu sistemin değil Windows'un dosyaları istenir.
+///
 /// Aynı anda tek kurulum olmalı; kilidi çağıran tutar.
 pub async fn install(
     web: &Web,
     home: &Path,
     free: fn(&Path) -> Option<u64>,
+    foreign: bool,
     mut report: impl FnMut(&str, f32),
 ) -> Result<u32> {
     supported(std::env::consts::OS, std::env::consts::ARCH)?;
@@ -291,7 +300,7 @@ pub async fn install(
     let mut trouble = Trouble::last("SteamCMD çalıştırılamadı.");
     for attempt in 1..=TRIES {
         fetch(web, &steam, &mut report).await?;
-        match run(&steam, &game, free, &mut report).await {
+        match run(&steam, &game, free, foreign, &mut report).await {
             Ok(()) => {
                 let _ = fs::remove_file(game.join(SPOILED));
                 return installed(home).ok_or_else(|| {
@@ -322,6 +331,8 @@ async fn fetch(web: &Web, steam: &Path, report: &mut impl FnMut(&str, f32)) -> R
     report("SteamCMD indiriliyor", 0.0);
     let name = if cfg!(windows) {
         "steamcmd.zip"
+    } else if cfg!(target_os = "macos") {
+        "steamcmd_osx.tar.gz"
     } else {
         "steamcmd_linux.tar.gz"
     };
@@ -441,9 +452,13 @@ async fn run(
     steam: &Path,
     game: &Path,
     free: fn(&Path) -> Option<u64>,
+    foreign: bool,
     report: &mut impl FnMut(&str, f32),
 ) -> Result<(), Trouble> {
     let mut command = command(steam);
+    if foreign {
+        command.args(["+@sSteamCmdForcePlatformType", "windows"]);
+    }
     command
         .arg("+force_install_dir")
         .arg(game)
@@ -585,8 +600,8 @@ mod tests {
     }
 
     #[test]
-    fn macs_are_told_before_anything_is_downloaded() {
-        assert!(supported("macos", "aarch64").unwrap_err().contains("Mac"));
+    fn odd_processors_are_told_before_anything_is_downloaded() {
+        assert!(supported("macos", "aarch64").is_ok());
         assert!(supported("linux", "aarch64").is_err());
         assert!(supported("linux", "x86_64").is_ok());
         assert!(supported("windows", "aarch64").is_ok());
