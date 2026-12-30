@@ -99,6 +99,7 @@ pub struct Live {
     /// Rust eklentileri.
     pub mods: crate::carbon::Mods,
     pub rust: Option<RustSettings>,
+    pub watch: Option<crate::bring::Watch>,
     pub staff: Vec<Staff>,
     /// Carbon'la gelen çarpanlar; Carbon yoksa bilinmez.
     pub boosts: Option<Modules>,
@@ -220,6 +221,7 @@ impl Live {
             show_things: true,
             mods: Default::default(),
             rust: None,
+            watch: None,
             staff: Vec::new(),
             boosts: None,
             deaths: Vec::new(),
@@ -639,6 +641,9 @@ impl Shell {
                     self.take_harms(Recorder::Broken { reason }, Vec::new());
                     return;
                 }
+                if matches!(wait, Some(Wait::PluginFile)) {
+                    live.mods.path = None;
+                }
                 // Yazılamayan ayarın gerçek hâli gösterilsin.
                 if matches!(wait, Some(Wait::BoostSet)) {
                     self.tell(message);
@@ -660,7 +665,15 @@ impl Shell {
                 // Arka plan soruları kullanıcıyı ilgilendirmez.
                 if matches!(
                     wait,
-                    Some(Wait::Create | Wait::Find(..) | Wait::Offer | Wait::Other)
+                    Some(
+                        Wait::Create
+                            | Wait::Find(..)
+                            | Wait::Offer
+                            | Wait::PluginFile
+                            | Wait::PluginSettings(_)
+                            | Wait::StaffSet
+                            | Wait::Other
+                    )
                 ) {
                     sound::play(Sound::Fail);
                     self.tell(message);
@@ -739,7 +752,15 @@ impl Shell {
                     sha256,
                 },
                 Some(Wait::PluginFile),
-            ) => live.mods.offered(plugin, replaces, sha256),
+            ) => {
+                let name = plugin.name.clone();
+                live.mods.offered(plugin, replaces, sha256);
+                // Tarayıcıdan dönünce başka bir sayfa açık olabilir.
+                if self.page != Page::Plugins {
+                    let page = self.addons();
+                    self.tell(format!("{name} indi, {page} sayfasında onayını bekliyor"));
+                }
+            }
             (Reply::PluginSettings { text, stamp }, Some(Wait::PluginSettings(file))) => {
                 live.mods.opened(file, &text, stamp);
             }
@@ -973,6 +994,7 @@ impl Shell {
             live.things.clear();
             live.mods = Default::default();
             live.rust = None;
+            live.watch = None;
             live.staff.clear();
             live.boosts = None;
             live.deaths.clear();

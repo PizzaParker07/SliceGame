@@ -2,6 +2,7 @@
 
 mod art;
 mod backups;
+mod bring;
 mod carbon;
 mod coast;
 mod data;
@@ -41,6 +42,7 @@ use gpui::{
 fn main() {
     // Sunucu kurmadan gezmek için: slicegame --ornek
     let sample = std::env::args().any(|a| a == "--ornek");
+    bring::sweep();
     gpui_platform::application()
         .with_assets(icons::Icons)
         // Tek penceremiz var. macOS'ta da pencere kapanınca uygulama kapansın; sunucular serviste.

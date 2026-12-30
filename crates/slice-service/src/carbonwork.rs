@@ -202,12 +202,12 @@ impl Service {
             | Ask::InstallPlugin { server, .. }
             | Ask::UpdatePlugin { server, .. }
             | Ask::SwitchPlugin { server, .. }
+            | Ask::ReadPlugin { server, .. }
+            | Ask::AddPlugin { server, .. }
             | Ask::DeletePlugin { server, .. } => (server, false),
             Ask::Framework { server }
             | Ask::InstallFramework { server, .. }
             | Ask::RemoveFramework { server }
-            | Ask::ReadPlugin { server, .. }
-            | Ask::AddPlugin { server, .. }
             | Ask::PluginSettings { server, .. }
             | Ask::SavePluginSettings { server, .. }
             | Ask::Modules { server }
