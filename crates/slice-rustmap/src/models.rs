@@ -15,6 +15,10 @@ use crate::scatter::{Species, Tree};
 const LOOSE: u8 = 6;
 /// Atlastaki düz beyaz kare.
 pub const WHITE: [u16; 2] = [8, 8];
+/// Aynı beyaz karenin başka noktaları: çizen taraf yüzün malzemesini buradan anlar ve üstüne kendi
+/// dokusunu katar. Renk her durumda `tint`'tedir.
+pub const STONE: [u16; 2] = [2, 8];
+pub const LEAF: [u16; 2] = [4, 8];
 const TURN: f32 = std::f32::consts::TAU;
 
 type Point = [f32; 3];
@@ -49,12 +53,17 @@ fn light(normal: Point) -> f32 {
     0.56 + 0.44 * sun.max(0.0) + 0.17 * normal[1]
 }
 
-fn quad(out: &mut Vec<Vertex>, four: [(Point, Rgb); 4]) {
-    out.extend(four.map(|(at, tint)| vertex(at, tint, LOOSE, WHITE, 0)));
+fn quad(out: &mut Vec<Vertex>, four: [(Point, Rgb); 4], skin: [u16; 2]) {
+    out.extend(four.map(|(at, tint)| vertex(at, tint, LOOSE, skin, 0)));
 }
 
 /// Düz yüz. `inner` verilirse yüz o noktadan dışarı bakar, yoksa köşelerin sırası geçerlidir.
-pub fn facet(out: &mut Vec<Vertex>, mut four: [(Point, Rgb); 4], inner: Option<Point>) {
+pub fn facet(
+    out: &mut Vec<Vertex>,
+    mut four: [(Point, Rgb); 4],
+    inner: Option<Point>,
+    skin: [u16; 2],
+) {
     let [a, b, c, d] = four.map(|(at, _)| at);
     let mut normal = unit(cross(sub(c, a), sub(d, b)));
     if let Some(inner) = inner {
@@ -75,12 +84,12 @@ pub fn facet(out: &mut Vec<Vertex>, mut four: [(Point, Rgb); 4], inner: Option<P
             _ => 4,
         };
         let shade = 0.93 + 0.18 * light(normal);
-        out.extend(four.map(|(at, colour)| vertex(at, dim(colour, shade), face, WHITE, 0)));
+        out.extend(four.map(|(at, colour)| vertex(at, dim(colour, shade), face, skin, 0)));
         return;
     }
     // Yüzler arası fark yumuşasın: biraz da ortak ışık.
     let shade = 0.25 + 0.75 * light(normal);
-    quad(out, four.map(|(at, colour)| (at, dim(colour, shade))));
+    quad(out, four.map(|(at, colour)| (at, dim(colour, shade))), skin);
 }
 
 /// Dönel biçimin bir halkası.
@@ -115,6 +124,7 @@ struct Lathe<'a> {
     lean: [f32; 2],
     /// Ortaları yumuşak (yaprak) ya da her yüzü düz (kaya).
     flat: bool,
+    skin: [u16; 2],
     chance: &'a dyn Fn(u32) -> f32,
 }
 
@@ -169,10 +179,10 @@ impl Lathe<'_> {
                     corner(level, side + 1),
                 ];
                 if self.flat {
-                    facet(out, four, None);
+                    facet(out, four, None, self.skin);
                     continue;
                 }
-                quad(out, four);
+                quad(out, four, self.skin);
             }
         }
         // Ucu kapanmamış biçimin üstü.
@@ -184,7 +194,7 @@ impl Lathe<'_> {
                     let (at, _) = corner(top, side.min(self.sides));
                     (at, dim(last.colour, light([0.0, 1.0, 0.0])))
                 });
-                quad(out, four);
+                quad(out, four, self.skin);
             }
         }
     }
@@ -228,6 +238,7 @@ pub fn tree(out: &mut Vec<Vertex>, tree: &Tree, foot: Point, detail: Detail) {
         way: [1.0, 0.0],
         lean,
         flat: false,
+        skin: LEAF,
         chance: &chance,
     };
     let trunk = |out: &mut Vec<Vertex>, tall: f32, wide: f32, colour: Rgb, lean: [f32; 2]| {
@@ -237,7 +248,7 @@ pub fn tree(out: &mut Vec<Vertex>, tree: &Tree, foot: Point, detail: Detail) {
             ring(tall, wide * 0.6, colour, 0.0),
         ];
         let mut lathe = lathe(foot, sides, lean);
-        lathe.flat = false;
+        lathe.skin = WHITE;
         lathe.draw(out, &rings);
     };
     let dark = dim(leaf, 0.62);
@@ -374,7 +385,9 @@ pub fn tree(out: &mut Vec<Vertex>, tree: &Tree, foot: Point, detail: Detail) {
                     ring(high - wide, wide, green, 0.0),
                     ring(high, 0.0, dim(green, 1.12), 0.0),
                 ];
-                lathe(foot, sides, [0.0; 2]).draw(out, &rings);
+                let mut lathe = lathe(foot, sides, [0.0; 2]);
+                lathe.skin = WHITE;
+                lathe.draw(out, &rings);
             };
             column([0.0; 3], wide, -0.4, tall);
             for i in 0..if near { 2 } else { 1 } {
@@ -414,6 +427,7 @@ fn frond(out: &mut Vec<Vertex>, top: Point, angle: f32, long: f32, leaf: Rgb, ne
         quad(
             out,
             [edge(a, 1.0), edge(a, -1.0), edge(b, -1.0), edge(b, 1.0)],
+            LEAF,
         );
     }
 }
@@ -448,6 +462,7 @@ pub fn rock(
             (chance(6) - 0.5) * wide * 0.3,
         ],
         flat: true,
+        skin: if ice { WHITE } else { STONE },
         chance: &chance,
     };
     let berg = ice && wide > 12.0;
@@ -506,5 +521,41 @@ pub fn rock(
     } else {
         lathe.sides = 5;
         lathe.draw(out, &[rings[0], last]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rocks_are_stone_and_ice_is_plain() {
+        for (stone, skin) in [
+            (Stone::Grey, STONE),
+            (Stone::Sand, STONE),
+            (Stone::Ice, WHITE),
+        ] {
+            for detail in [Detail::Near, Detail::Far] {
+                let mut out = Vec::new();
+                let one = Rock {
+                    at: [10.0, 20.0],
+                    long: 9.0,
+                    wide: 6.0,
+                    way: [1.0, 0.0],
+                    stone,
+                    base: 5.0,
+                    cliff: false,
+                };
+                rock(
+                    &mut out,
+                    &one,
+                    [0.0; 3],
+                    ([120.0; 3], 0.0),
+                    [60.0; 3],
+                    detail,
+                );
+                assert!(!out.is_empty() && out.iter().all(|v| v.uv == skin && v.spare == 0));
+            }
+        }
     }
 }
