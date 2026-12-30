@@ -1498,6 +1498,7 @@ async fn settings_are_applied_at_once_and_survive_a_restart() {
         "kapalıyken de bilinmeli"
     );
     let clear = RustSettings {
+        description: Some(String::new()),
         website: Some(String::new()),
         ..RustSettings::default()
     };
@@ -1511,6 +1512,12 @@ async fn settings_are_applied_at_once_and_survive_a_restart() {
     assert!(
         !args.contains("server.url") && !args.contains("server.radiation"),
         "{args}"
+    );
+    let shown = b.settings(&id).await.description;
+    assert_eq!(
+        shown.as_deref(),
+        Some(""),
+        "oyunun yer tutucusu boş sayılır"
     );
     assert_eq!(b.stop(&id).await, State::Stopped);
 }
