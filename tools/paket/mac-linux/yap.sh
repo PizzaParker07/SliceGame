@@ -21,7 +21,7 @@ for need in rustup cargo cc curl tar xz patch python3 sha256sum; do
 done
 
 work=$root/target/mac-linux
-tools=$work/arac sdk=$work/sdk-$arch source=$work/kaynak apple=$work/gpui_platform_apple
+tools=$work/arac sdk=$work/sdk-$arch source=$work/kaynak apple=$work/yama/gpui_platform_apple
 bin=$work/bin
 mkdir -p "$tools" "$bin"
 
@@ -57,10 +57,15 @@ for alias in libSystem.B libc libm; do ln -sf libSystem.tbd "$sdk/usr/lib/$alias
 rm -rf "$source" && mkdir -p "$source"
 git ls-files -z --cached --others --exclude-standard | tar -c --null -T - --ignore-failed-read 2>/dev/null | tar -x -C "$source"
 cargo fetch --locked --target "$rust"
-crate=$(cargo metadata --locked --format-version 1 --filter-platform "$rust" | python3 -c '
+where() { # crate adı: indiği klasör
+    cargo metadata --locked --format-version 1 --filter-platform "$rust" | python3 -c '
 import json, os, sys
-print(*[os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"] == "gpui_platform_apple"])')
-rm -rf "$apple" && cp -r "$crate" "$apple"
+print(*[os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"] == sys.argv[1]])' "$1"
+}
+rm -rf "$work/yama" && mkdir -p "$work/yama"
+cp -r "$(where gpui_platform_apple)" "$apple"
+# Derleme betiği GPUI'nin kaynağını önce yanında arar.
+ln -s "$(where gpui)" "$work/yama/gpui"
 # Yama bu sürüme göredir; GPUI değişince uymazsa burada durur.
 patch -s -p1 -d "$apple" <"$here/gpui_platform_apple.patch"
 
