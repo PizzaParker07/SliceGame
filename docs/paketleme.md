@@ -66,6 +66,8 @@ tools/paket/mac.sh target/release SliceGame-mac
 
 Xcode 26 Metal derleyicisini ayrı indirir: `xcodebuild -downloadComponent MetalToolchain`
 
+Mac olmadan, Linux'ta: `tools/paket/mac-linux/BENIOKU.md`.
+
 Windows (Visual Studio Build Tools ve Windows SDK):
 
 ```bash

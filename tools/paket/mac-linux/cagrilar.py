@@ -23,10 +23,13 @@ SYSTEM = "/usr/lib/libSystem.B.dylib"
 
 
 def tool(name: str, *args: object) -> str:
-    root = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
-    host = re.search(r"host: (\S+)", subprocess.run(["rustc", "-vV"], capture_output=True, text=True).stdout)[1]
-    path = f"{root}/lib/rustlib/{host}/bin/{name}"
-    return subprocess.run([path, *map(str, args)], capture_output=True, text=True, check=True).stdout
+    # Depo klasöründe sorulur: araçlar `rust-toolchain.toml`daki sürümden gelsin.
+    def ask(*command: str) -> str:
+        return subprocess.run(command, cwd=LIST.parent, capture_output=True, text=True, check=True).stdout
+
+    host = re.search(r"host: (\S+)", ask("rustc", "-vV"))[1]
+    path = f"{ask('rustc', '--print', 'sysroot').strip()}/lib/rustlib/{host}/bin/{name}"
+    return ask(path, *(str(Path(arg).resolve()) if isinstance(arg, Path) else str(arg) for arg in args))
 
 
 def short(library: str) -> str:
