@@ -138,6 +138,46 @@ Portlar:
 | `idle_kick_minutes` | `server.idlekick` | 30 |
 | `max_team` | `relationshipmanager.maxteamsize` | 8 |
 
+## Yetkililer
+
+`src/ruststaff.rs`, `Ask::Staff` ve `Ask::SetStaff`. Kayıt `server/dunya/cfg/users.cfg`: `ownerid 7656... "ad" "neden"`, `moderatorid ...`.
+
+- `Owner` (yetki 2) her şeyi yapar, yetki de verir; `Moderator` (yetki 1) veremez. Bir oyuncunun tek rolü olur, yenisi eskisinin yerine geçer.
+- Oyunda listeyi söyleyen komut yok. Açıkken `server.writecfg` yazdırılıp dosya okunur, kapalıyken dosya değiştirilir; oyun açılınca onu tanıyor.
+- SteamID64 17 hanelidir ve `7656119` ile başlar. Oyuncu kendisininkini Steam'de **Hesap ayrıntıları** sayfasının başında görür.
+- Kendini sahip yapan oyuncu: oyundaysa çıkıp yeniden girsin, F1 ile konsolu açıp yetki isteyen bir komut yazsın (`status` gibi). Yetkisi varsa sunucunun yanıtı gelir. **Bu adım oyunda denenmedi,** burada istemci yok.
+- Yedeğe dönünce yetkililer de yedekteki hâline döner.
+
+## İhbarlar (F7)
+
+`src/rustreport.rs`, `Event::Report`, `Ask::Reports`. Son 100 ihbar `slice-ihbarlar.json` dosyasındadır.
+
+- **Biçim gerçek ihbarla doğrulanmadı.** [Belge](https://wiki.facepunch.com/rust/receiving-reports) yalnızca `server.printreportstoconsole` açıkken konsola özet yazıldığını söylüyor. İki yol da dinlenir: içinde `reported` ve SteamID geçen satır, RCON'un `Type: "Report"` iletisi. İkisi birden gelirse birleştirilir, okunamayan alan boş kalır, satırın aslı saklanır.
+- Belgeye göre oyuncu ihbarları konsola, hata ve öneri bildirimleri `server.reportsserverendpoint` adresine gidiyor. İkincisi dinlenmiyor.
+
+## Ölümler (araştırma)
+
+Konsola kendiliğinden düşüyor, ayar gerekmiyor. Oyuncu varlığı öldürülerek görülenler:
+
+```
+65[65] was killed by Scientist[64] at (42.00, 40.00, 40.00)
+61[61] was killed by Suicide at (5.00, 60.00, -9.00)
+```
+
+- Köşeli ayraçta gerçek oyuncuda SteamID64 beklenir (yayımlanmış örnekler öyle), burada botun numarası var. Oyunun içinde ` was killed by fall at ` ve ` died (` parçaları da var; bu biçimler görülmedi.
+- Satırda silah ve uzaklık yok.
+- `player.deaths` veritabanı her ölümün ayrıntısını tutuyor (`born`, `died`, protobuf), ama sunucu açıkken kilitli ve biçimi belgesiz.
+
+## Steam adı ve yüzü: yapılmadı
+
+`steamcommunity.com/profiles/<id>?xml=1` anahtarsız yanıt verir, ama uygun değil:
+
+- Steam Abonelik Sözleşmesi 4.C, Steam'le insan denetiminde olmayan sistemlerle etkileşimi yasaklıyor; topluluk sayfalarının buna girip girmediği açık değil. Yaptırımı kullanıcının kendi hesabına olur.
+- Valve bu XML'i "kullanımdan kalktı" diye işaretliyor, Web API'yi öneriyor.
+- Web API kişisel anahtar ister; anahtar gizli tutulmalı, uygulamaya gömülemez. İstenirse kullanıcı kendi anahtarını girer.
+
+Adlar oyunun kendisinden gelir (`playerlist`), yüz yoktur.
+
 ## WebRCON
 
 `ws://127.0.0.1:<port>/<parola>`, `{"Identifier":n,"Message":"komut","Name":"SliceGame"}`.

@@ -571,6 +571,53 @@ pub struct Ban {
     pub reason: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Bütün komutlar, yetki vermek dahil.
+    Owner,
+    Moderator,
+}
+
+/// Rust sunucusunun yetkilisi.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Staff {
+    /// SteamID64
+    pub player: String,
+    pub name: Option<String>,
+    pub role: Role,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    General,
+    Bug,
+    Cheat,
+    Abuse,
+    Idea,
+}
+
+/// Oyuncunun F7 ile yaptığı ihbar. Biçimi gerçek ihbarla doğrulanmadı: okunamayan alan `None`
+/// olur, `raw` her zaman doludur.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// Sunucu içinde benzersiz. Aynı kimlikle ikinci kez gelirse öncekinin tamamlanmışıdır.
+    pub id: u64,
+    pub at_ms: u64,
+    /// İhbar eden, SteamID64.
+    pub by: Option<String>,
+    pub by_name: Option<String>,
+    /// İhbar edilen, SteamID64.
+    pub target: Option<String>,
+    pub target_name: Option<String>,
+    pub kind: Option<ReportKind>,
+    pub subject: Option<String>,
+    pub message: Option<String>,
+    /// Sunucunun yazdığının aslı.
+    pub raw: String,
+}
+
 /// Rust haritasında yeri değişebilen ya da oyuncunun kurduğu şey: araç, helikopter, dolap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Thing {
@@ -716,6 +763,24 @@ pub enum Ask {
         world_size: Option<u32>,
     },
     Bans {
+        server: ServerId,
+    },
+    /// Rust sunucusunun yetkilileri.
+    Staff {
+        server: ServerId,
+    },
+    /// `role` yoksa yetkisini alır. Açık sunucuda hemen geçerli olur.
+    SetStaff {
+        server: ServerId,
+        /// SteamID64
+        player: String,
+        /// Boşsa bilinen adı kalır.
+        #[serde(default)]
+        name: Option<String>,
+        role: Option<Role>,
+    },
+    /// Rust: son 100 ihbar, eskiden yeniye.
+    Reports {
         server: ServerId,
     },
     RustSettings {
@@ -950,6 +1015,12 @@ pub enum Reply {
     RustSettings {
         settings: RustSettings,
     },
+    Staff {
+        staff: Vec<Staff>,
+    },
+    Reports {
+        reports: Vec<Report>,
+    },
     Things {
         things: Vec<Thing>,
     },
@@ -1046,6 +1117,10 @@ pub enum Event {
     RustSettings {
         server: ServerId,
         settings: RustSettings,
+    },
+    Report {
+        server: ServerId,
+        report: Report,
     },
     /// İzin listesinin son hâli.
     Allowed {
