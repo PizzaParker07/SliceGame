@@ -43,6 +43,7 @@ Denenen yollar:
 - `+server.autouploadmap false +server.autouploadmapimages false`: açık bırakılırsa sunucu haritayı Facepunch'a yüklemeye çalışır, yükleyemezse açılış dakikalarca durur (9 deneme görüldü). Veri dışarı gitmesin diye de kapalı tutulur.
 - Hazır olduğunu `Server startup complete` satırı söyler. Aşamalar günlükte `[3.3s] Terrain Erosion` biçimindedir.
 - `+rcon.ip 127.0.0.1` işe yarar: RCON yalnızca bu bilgisayara açılır. Her sunucuya 48 karakterlik rastgele parola verilir (`slice-rcon.json`, yalnız sahibi okur). Parola komut satırında durur, aynı bilgisayardaki başka kullanıcılar süreç listesinde görebilir.
+- Steam bağlantısı `Server.steam` ile gider; bağlı olmayan sunucuya oyuncu giremez. Gerçek Linux sunucusunun bağlantısı kesilip geri verilerek görülen satırlar: `SteamServer Connected`; kesilince 0,2 sn içinde `SteamServer Disconnected (NoConnection)`, her başarısız denemede `SteamServer Connection Failure (NoConnection)`, geri gelince yine `Connected`. `Failure` tek başına kopma sayılmaz; açılıştan sonra 60 sn içinde `Connected` gelmezse `false` olur. `+server.ip 127.0.0.1` bağlantıyı bozmuyor. Steam'in kendi günlüğü: `<veri klasörü>/rust/logs/connection_log_<port>.txt`.
 - `server.secure 0` verilse de `status` "secure" dedi; anlamı araştırılmadı.
 - `-logfile -` ile satırlar Linux'ta da Windows'ta da (Wine) boruya gelir. RCON'a da aynı satırlar düzeyiyle (`Generic`, `Warning`, `Error`) gelir; bağlantı varken konsol oradan beslenir. RCON, dünya kurulmaya başlamadan (~11. saniye) bağlanır.
 - `[2.5s] Terrain Erosion` satırı **biten** aşamayı ve süresini söyler.
@@ -357,7 +358,7 @@ Amaç gerçek bir sunucu değil: bir iki kişinin kendi Mac'inde eklenti ve öze
 
 Bilinmeyenler, önem sırasıyla:
 
-1. **Steam bağlantısı Wine'da görülmedi** (`SteamServer Connected` satırı). Deneme ortamı Steam'e doğrudan çıkışa izin vermiyor; Linux sunucusu da orada vekil ayarı olmadan aynı hatayı veriyor, yani neden Wine olmayabilir. Bağlanamayan sunucuya oyuncu giremez.
+1. Steam bağlantısı Mac'te. Linux'ta Wine 9.0 ve 11.0 ile `SteamServer Connected` geldi (21-22. saniye, Linux sunucusuyla aynı). Buradaki önceki başarısızlık bulut ortamının araya giren sertifikasındandı; ortam TLS'i açmadan geçirince düzeldi. **Mac ve Rosetta için kanıt değil.**
 2. Hile korumasının (EAC) sunucu tarafı Wine'da oyuncu kabul ediyor mu? Günlükte hata yok, oyuncuyla denenmedi. Mac'te Rust sunucusunu Wine ile açtığını yazan kimse bulunamadı.
 3. Wine paketi indirilip bakıldı: özeti Homebrew'unkiyle aynı, `wine` x86_64 ve yeri kodun beklediği gibi (açılmış hâli 816 MB). Dosyanın adı Homebrew'dakinden farklıdır: `wine-stable-11.0_1-macos-x64.tar.xz`. **Mac'te açılmadı.**
 4. SteamCMD'nin Mac sürümü, Rosetta denetimi ve Mac'teki hız denenmedi. Kodun Mac için derlendiği tür denetimiyle görüldü.

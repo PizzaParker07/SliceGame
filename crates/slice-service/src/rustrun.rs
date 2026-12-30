@@ -29,7 +29,7 @@ use crate::{
     rustreport, rustset,
     rustthings::Things,
     rusttrack::{Tracker, What},
-    service::{Instance, Record, Service},
+    service::{Config, Instance, Record, Service},
     steam,
     wine::Wine,
     wipe, wipeplan,
@@ -220,7 +220,7 @@ impl Service {
             Ok(launched) => launched,
             Err(reason) => return State::Crashed { reason },
         };
-        let end = supervise(instance, child, input, &access, self.config().stop_after).await;
+        let end = supervise(instance, child, input, &access, self.config()).await;
         instance.forget();
         self.rest_wine().await;
         if end.spoiled {
@@ -364,6 +364,8 @@ struct Watch<'a> {
     booted: bool,
     early: VecDeque<String>,
     ready: bool,
+    /// Steam bağlantısı bu ana kadar kurulmazsa kurulamadı sayılır.
+    steam_until: Option<Instant>,
     /// Ayarlar açılıştan sonra konsoldan da verildi; bazısı komut satırından alınmıyor.
     applied: bool,
     /// Kendi isteğiyle kapanıyor.
@@ -417,7 +419,7 @@ async fn supervise(
     mut child: tokio::process::Child,
     input: &mut mpsc::Receiver<Input>,
     access: &Access,
-    stop_after: Duration,
+    config: &Config,
 ) -> End {
     let pid = child.id();
     let (send_line, mut lines) = mpsc::channel(1024);
@@ -439,6 +441,8 @@ async fn supervise(
         ));
     }
     drop(send_line);
+    let stop_after = config.stop_after;
+    instance.show_steam(None);
     let mut watch = Watch {
         instance,
         link: None,
@@ -446,6 +450,7 @@ async fn supervise(
         booted: false,
         early: VecDeque::new(),
         ready: false,
+        steam_until: None,
         applied: false,
         left: false,
         asked: None,
@@ -512,6 +517,10 @@ async fn supervise(
                     instance.say(LineKind::Warn, text);
                 }
                 watch.tick();
+                if watch.ready && watch.steam_until.is_none() {
+                    watch.steam_until = Some(Instant::now() + config.steam_after);
+                }
+                watch.wait_for_steam();
                 watch.close();
                 watch.routine();
                 if let Some(meter) = &mut meter && let Some(mut stats) = meter.read(None) {
@@ -606,6 +615,16 @@ fn fatal(line: &str) -> Option<(String, bool)> {
             false,
         ));
     }
+    // Oyun bunun ardından yalnızca `NullReferenceException` yazıp kapanıyor.
+    if let Some(rest) = line.strip_prefix("Couldn't initialize Steam Server (InitGameServer(") {
+        let port = rest.split(',').nth(2).unwrap_or("");
+        return Some((
+            format!(
+                "Steam başlatılamadı. {port} portunu (UDP) başka bir program kullanıyor olabilir."
+            ),
+            false,
+        ));
+    }
     // Oyunun Mono'su Intel kodunu işlemcinin adres sınırına sığdıramadı. Rosetta'da görülmüş.
     if line.contains("Assertion at ") && line.contains("x86-codegen.h") {
         let text = "Oyunun içindeki Mono çöktü (x86-codegen.h). Bu hata Intel programlarını \
@@ -636,6 +655,7 @@ impl Watch<'_> {
         if let Some(death) = rustdeath::read(&line, now_ms()) {
             self.death(death);
         }
+        self.hear_steam(&line);
         self.last.clone_from(&line);
         let failed = line.contains("Exception") && !line.starts_with(' ');
         if failed {
@@ -675,6 +695,23 @@ impl Watch<'_> {
                 LineKind::Info
             };
             self.instance.say(kind, line);
+        }
+    }
+
+    /// Satır hem süreçten hem konsol bağlantısından gelir; biri atlansa da öteki yeter.
+    /// `Connection Failure` oyunun yeniden denemesidir, tek başına kopma sayılmaz.
+    fn hear_steam(&self, line: &str) {
+        if line == "SteamServer Connected" {
+            self.instance.show_steam(Some(true));
+        } else if line.starts_with("SteamServer Disconnected (") {
+            self.instance.show_steam(Some(false));
+        }
+    }
+
+    fn wait_for_steam(&self) {
+        let late = self.steam_until.is_some_and(|end| Instant::now() > end);
+        if late && self.instance.lock().steam.is_none() {
+            self.instance.show_steam(Some(false));
         }
     }
 
@@ -733,6 +770,7 @@ impl Watch<'_> {
                     _ => LineKind::Info,
                 };
                 for line in shown(&message.text) {
+                    self.hear_steam(&line);
                     self.instance.hear_plugins(&line);
                     self.instance.say(kind, line);
                 }
@@ -1052,6 +1090,9 @@ mod tests {
                 .unwrap()
                 .1
         );
+        let steam = "Couldn't initialize Steam Server (InitGameServer(2130706433,28415,28416,3,\
+                     \"2638\") returned false - error: InitGameServer failed)";
+        assert!(fatal(steam).unwrap().0.contains("28416 portunu"));
         let mono = "* Assertion at ../mono/arch/x86/x86-codegen.h:410, condition \
                     `offset == (gint32)offset' not met";
         let (text, spoiled) = fatal(mono).unwrap();

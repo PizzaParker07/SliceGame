@@ -238,6 +238,14 @@ impl Game {
                     message(id, "Generic", ""),
                 ]
             }
+            "steam-kes" => {
+                self.log("Warning", "SteamServer Disconnected (NoConnection)");
+                Vec::new()
+            }
+            "steam-ver" => {
+                self.log("Generic", "SteamServer Connected");
+                Vec::new()
+            }
             "derle" => {
                 BROKEN.iter().for_each(|line| self.log("Error", line));
                 Vec::new()
@@ -366,6 +374,11 @@ async fn game(args: Vec<String>) {
     game.log("Warning", "Missing EnvSync - creating");
     game.log("Generic", "Server startup complete");
     game.ready.send_replace(true);
+    if game.order == "steam-yok" {
+        game.log("Warning", "SteamServer Connection Failure (NoConnection)");
+    } else {
+        game.log("Generic", "SteamServer Connected");
+    }
     forever().await;
 }
 

@@ -2107,3 +2107,43 @@ esac"#,
     }
     assert!(!b.home.0.join("rust/server").exists(), "dünya ortak");
 }
+
+/// Steam'e bağlı olmayan sunucuya oyuncu giremez; ekran bunu bilsin, erken bağırmasın.
+#[tokio::test]
+async fn the_connection_to_steam_is_told() {
+    async fn steam(b: &Bench, id: &ServerId, wanted: Option<bool>) {
+        for _ in 0..200 {
+            if b.view(id).steam == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{wanted:?} beklenirken {:?}", b.view(id).steam);
+    }
+    let mut b = bench(|config| config.steam_after = Duration::from_secs(2)).await;
+    let first = b.installed("Bir", "").await;
+    let second = b.installed("İki", "steam-yok").await;
+    assert_eq!(b.view(&first).steam, None);
+
+    assert!(matches!(b.start(&first).await, State::Running { .. }));
+    steam(&b, &first, Some(true)).await;
+    b.type_in(&first, "steam-kes").await;
+    steam(&b, &first, Some(false)).await;
+    b.type_in(&first, "steam-ver").await;
+    steam(&b, &first, Some(true)).await;
+    assert_eq!(b.stop(&first).await, State::Stopped);
+    assert_eq!(
+        b.view(&first).steam,
+        None,
+        "kapalı sunucunun bağlantısı yok"
+    );
+
+    assert!(matches!(b.start(&second).await, State::Running { .. }));
+    b.line(&second, "Connection Failure").await;
+    assert_eq!(b.view(&second).steam, None, "süre dolmadan söylendi");
+    steam(&b, &second, Some(false)).await;
+    // Geç de olsa bağlanırsa düzelir.
+    b.type_in(&second, "steam-ver").await;
+    steam(&b, &second, Some(true)).await;
+    assert_eq!(b.stop(&second).await, State::Stopped);
+}
