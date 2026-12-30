@@ -26,7 +26,7 @@ use crate::{
     rustthings::Things,
     rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
-    steam, wipe,
+    steam, wipe, wipeplan,
 };
 
 /// Oyunun verisi `server/<IDENTITY>/` altındadır.
@@ -106,6 +106,14 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
     }
     if let Some(size) = record.world_size {
         set("server.worldsize", size.to_string());
+    }
+    if let (Some(plan), Some(at)) = (&record.wipe_plan, record.wipe_at) {
+        // Oyuncular oyunun kendi sayacında ve sunucu listesinde görsün.
+        set(
+            "wipetimer.wipeunixtimestampoverride",
+            (at / 1000).to_string(),
+        );
+        set("server.tags", wipeplan::tag(plan).into());
     }
     // Açık kalırsa haritayı Facepunch'a yüklemeye çalışır ve açılış dakikalarca durabilir.
     set("server.autouploadmap", "false".into());

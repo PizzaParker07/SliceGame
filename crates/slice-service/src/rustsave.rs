@@ -7,7 +7,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -29,7 +29,7 @@ const SAVE: Duration = Duration::from_secs(5 * 60);
 const TRIES: u32 = 20;
 const PAUSE: Duration = Duration::from_millis(250);
 /// Yeni sürüm var mı diye bakma aralığı.
-const LOOK: Duration = Duration::from_secs(6 * 60 * 60);
+const LOOK: Duration = Duration::from_secs(60 * 60);
 
 /// Yarım kopyası işe yaramayanlar; ötekiler (günlük gibi) kopyalanırken büyüyebilir.
 const WHOLE: [&str; 5] = [".sav", ".map", ".navmesh", ".dat", ".db"];
@@ -156,6 +156,13 @@ impl Service {
         all
     }
 
+    /// `own` dışındaki Rust sunucuları kapalı mı?
+    pub(crate) fn others_closed(&self, own: &ServerId) -> Result<()> {
+        let mut others = self.rust_servers();
+        others.retain(|other| other.id != *own);
+        others.iter().try_for_each(|other| idle(&other.lock()))
+    }
+
     /// Ortak dosyaları yeniler. Dosyalar bütün Rust sunucularının olduğu için hepsi kapalı olmalı;
     /// önce her birinin yedeği alınır, biri bile alınamazsa güncellenmez.
     pub(crate) fn update_rust(&self, server: &ServerId, version: Option<&str>) -> Result<Reply> {
@@ -221,11 +228,11 @@ impl Service {
         let latest = {
             let _one = self.0.steam.lock().await;
             tokio::select! {
-                latest = steam::latest(self.web(), self.home()) => latest?,
+                latest = self.ask_steam() => latest?,
                 () = until_cancelled(first) => return first.check().map(|()| false),
             }
         };
-        if steam::installed(self.home()).is_some_and(|now| now >= latest) {
+        if steam::installed(self.home()).is_some_and(|now| now >= latest.build) {
             return Ok(false);
         }
         for job in jobs {
@@ -241,12 +248,35 @@ impl Service {
         first.check().map(|()| true)
     }
 
+    /// Steam'deki en yeni yapı; rozetleri de tazeler. Kilidi çağıran tutar.
+    pub(crate) async fn ask_steam(&self) -> Result<steam::Latest> {
+        let latest = steam::latest(self.web(), self.home()).await?;
+        self.0.rust_latest.store(latest.build, Ordering::Relaxed);
+        self.mark_outdated();
+        Ok(latest)
+    }
+
+    /// `Server.outdated`'ı kurulu ve son görülen yapıya göre yeniler.
+    pub(crate) fn mark_outdated(&self) {
+        let latest = self.0.rust_latest.load(Ordering::Relaxed);
+        let installed = steam::installed(self.home()).filter(|_| latest > 0);
+        let outdated = installed.map(|installed| latest > installed);
+        for server in self.rust_servers() {
+            let mut data = server.lock();
+            if data.outdated != outdated {
+                data.outdated = outdated;
+                let state = data.state.clone();
+                server.set(&mut data, state);
+            }
+        }
+    }
+
     /// Ara sıra yeni sürüm var mı diye bakar ve konsola yazar: oyuncuların oyunu güncellenince eski
     /// sunucuya giremezler. Kendiliğinden güncellemez.
     pub async fn watch_rust(self) {
         let mut told = None;
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
             let asked = Instant::now();
             if self.look_for_update(&mut told).await {
                 tokio::time::sleep(LOOK.saturating_sub(asked.elapsed())).await;
@@ -264,14 +294,14 @@ impl Service {
             let Ok(_one) = self.0.steam.try_lock() else {
                 return false;
             };
-            steam::latest(self.web(), self.home()).await
+            self.ask_steam().await
         };
-        // Ağ yoksa birkaç saat sonra yine bakılır.
+        // Ağ yoksa bir saat sonra yine bakılır.
         if let Ok(latest) = latest
-            && latest > now
-            && *told != Some(latest)
+            && latest.build > now
+            && *told != Some(latest.build)
         {
-            *told = Some(latest);
+            *told = Some(latest.build);
             for server in servers {
                 server.say(
                     LineKind::Warn,

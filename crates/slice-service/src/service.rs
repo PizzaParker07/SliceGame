@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -105,6 +105,14 @@ pub struct Record {
     /// Rust haritasının kenarı, metre.
     #[serde(default)]
     pub world_size: Option<u32>,
+    #[serde(default)]
+    pub wipe_plan: Option<slice_proto::WipePlan>,
+    /// Sıradaki planlı sıfırlama, ms.
+    #[serde(default)]
+    pub wipe_at: Option<u64>,
+    /// Bu takvimle yapılmış sıfırlama sayısı.
+    #[serde(default)]
+    pub wipes: u32,
 }
 
 fn paper() -> Software {
@@ -141,6 +149,16 @@ pub struct Data {
     pub refresh: bool,
     /// Rust: sıfırlama için biz kapattık, bitince açılmalı.
     pub reopen: bool,
+    /// Sıfırlamaya ne kala duyurulduğu.
+    pub told: Option<u64>,
+    /// Planlı sıfırlamanın son denendiği an.
+    pub wipe_tried: Option<Instant>,
+    /// Zorunlu güncelleme için Steam'e son bakılan an.
+    pub looked: Option<Instant>,
+    /// Sıfırlamadan önceki güncelleme başlatıldı.
+    pub updating: bool,
+    /// Rust: Steam'deki yapı kurulu olandan yeni mi?
+    pub outdated: Option<bool>,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -332,6 +350,9 @@ impl Instance {
             seed: record.seed.clone(),
             state: data.state.clone(),
             world_size: record.world_size,
+            wipe: record.wipe_plan.clone(),
+            wipe_at_ms: record.wipe_at,
+            outdated: data.outdated,
         }
     }
 
@@ -451,6 +472,8 @@ pub struct Inner {
     java: tokio::sync::Mutex<()>,
     /// Rust sunucularının ortak dosyalarına aynı anda tek SteamCMD dokunsun.
     pub(crate) steam: tokio::sync::Mutex<()>,
+    /// Steam'de son görülen yapı; 0: bakılmadı.
+    pub(crate) rust_latest: AtomicU32,
     closing: AtomicBool,
     retired: tokio::sync::Notify,
     maps: Arc<Maps>,
@@ -518,6 +541,7 @@ impl Service {
             events,
             java: tokio::sync::Mutex::new(()),
             steam: tokio::sync::Mutex::new(()),
+            rust_latest: AtomicU32::new(0),
             closing: AtomicBool::new(false),
             retired: tokio::sync::Notify::new(),
             maps,
@@ -830,6 +854,7 @@ impl Service {
                 seed,
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
+            Ask::PlanWipe { server, plan } => self.plan_wipe(&server, plan).await,
             Ask::Things { server } => self.things(&server).await,
             Ask::Places {
                 server,
@@ -920,6 +945,9 @@ impl Service {
             played_ms: None,
             seed: land.map(|(seed, _)| seed.to_string()),
             world_size: land.map(|(_, size)| size),
+            wipe_plan: None,
+            wipe_at: None,
+            wipes: 0,
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -1009,6 +1037,8 @@ impl Service {
         record.played_ms = data.record.played_ms;
         record.seed.clone_from(&data.record.seed);
         record.world_size = data.record.world_size;
+        record.wipe_plan.clone_from(&data.record.wipe_plan);
+        (record.wipe_at, record.wipes) = (data.record.wipe_at, data.record.wipes);
         instance.save(&record)?;
         data.record = record;
         let state = data.state.clone();
@@ -1581,6 +1611,11 @@ impl Data {
             loaded: None,
             refresh: false,
             reopen: false,
+            told: None,
+            wipe_tried: None,
+            looked: None,
+            updating: false,
+            outdated: None,
             invite_only: false,
             tps: None,
             restart: false,

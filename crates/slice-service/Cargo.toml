@@ -42,6 +42,8 @@ zip = { version = "8", default-features = false, features = ["deflate-flate2-zli
 # gpui'nin çektiği 0.31, Linux'ta tek sürecin işlemci kullanımını hep 0 veriyor.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
+# Sıfırlama takvimi: yerel saat ve yaz saati. Arayüz de bunu kullanır.
+jiff = "0.2"
 # Yerine geçilen eski servisle konuşmak için; axum da bunu kullanır.
 tokio-tungstenite = "0.29"
 

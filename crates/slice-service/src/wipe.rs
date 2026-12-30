@@ -14,6 +14,7 @@ use crate::{
     process::Running,
     rustmaps::data_folder,
     service::{Instance, Service},
+    wipeplan::next_here,
     work::{Job, Kind, end_job, not_busy},
 };
 
@@ -31,10 +32,13 @@ const BLUEPRINTS: &str = "player.blueprints.";
 
 /// Yapılacak sıfırlama; tohum ve boy seçilmiştir.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Intent {
-    blueprints: bool,
-    seed: String,
-    world_size: u32,
+pub struct Intent {
+    pub blueprints: bool,
+    pub seed: String,
+    pub world_size: u32,
+    /// Takvimden geldi.
+    #[serde(default)]
+    pub planned: bool,
 }
 
 fn doomed(name: &str, blueprints: bool) -> bool {
@@ -77,6 +81,14 @@ pub fn finish(instance: &Instance) -> Result<()> {
         let mut data = instance.lock();
         data.record.seed = Some(intent.seed);
         data.record.world_size = Some(intent.world_size);
+        if intent.planned {
+            data.record.wipes += 1;
+            let plan = data.record.wipe_plan.as_ref();
+            // Saat geri alınırsa aynı tarihe ikinci kez kurulmasın.
+            let done = files::now_ms().max(data.record.wipe_at.unwrap_or_default());
+            data.record.wipe_at = plan.and_then(|plan| next_here(plan, done));
+            (data.told, data.wipe_tried, data.looked) = (None, None, None);
+        }
         instance.save(&data.record)?;
     }
     fs::remove_file(&path).map_err(|e| format!("{INTENT} silinemedi: {e}"))
@@ -96,8 +108,7 @@ impl Service {
         if instance.game != Game::Rust {
             return Err("Sıfırlama yalnızca Rust sunucularında var.".into());
         }
-        let mut data = instance.lock();
-        let record = &data.record;
+        let record = instance.lock().record.clone();
         let seed = match seed.map(str::trim) {
             None => record.seed.clone(),
             Some("") => None,
@@ -109,7 +120,14 @@ impl Service {
             blueprints,
             seed: seed.to_string(),
             world_size,
+            planned: false,
         };
+        self.begin_wipe(&instance, intent)?;
+        Ok(Reply::Done)
+    }
+
+    pub(crate) fn begin_wipe(&self, instance: &Arc<Instance>, intent: Intent) -> Result<()> {
+        let mut data = instance.lock();
         not_busy(&data)?;
         match data.state {
             State::Starting { .. } => return Err("Sunucu açılıyor. Açılınca deneyin.".into()),
@@ -120,7 +138,7 @@ impl Service {
             }
             _ => {}
         }
-        let job = Job::begin(&instance, &mut data, "Hazırlanıyor", Kind::Wipe)?;
+        let job = Job::begin(instance, &mut data, "Hazırlanıyor", Kind::Wipe)?;
         drop(data);
         let (service, job) = (self.clone(), Arc::new(job));
         tokio::spawn(async move {
@@ -143,7 +161,7 @@ impl Service {
                 );
             }
         });
-        Ok(Reply::Done)
+        Ok(())
     }
 
     async fn carry_out_wipe(&self, job: &Arc<Job>, intent: &Intent) -> Result<()> {

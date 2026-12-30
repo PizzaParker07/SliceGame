@@ -88,7 +88,7 @@ Portlar:
 
 - Steam'deki en yeni yapı `+app_info_update 1 +app_info_print 258550` ile öğrenilir (`branches` → `public` → `buildid`), 4 saniye sürer. Valve'ın `UpToDateCheck` adresi işe yaramıyor: eski sürüme de "güncel" diyor.
 - `Update` bütün Rust sunucuları kapalıyken çalışır, önce her birinin yedeğini alır, biri alınamazsa güncellemez.
-- Altı saatte bir bakılır, yeni sürüm varsa bütün Rust sunucularının konsoluna uyarı yazılır. Kendiliğinden güncellenmez.
+- Saatte bir bakılır (ilki servis açıldıktan 15 saniye sonra). Yeni sürüm varsa `Server.outdated` yanar ve bütün Rust sunucularının konsoluna bir kez uyarı yazılır. Kendiliğinden güncellenmez.
 - **Güncelleme dünyayı sıfırlayabilir.** 2636'dan 2638'e geçerken kayıt biçiminin numarası 290'dan 291'e çıktı; oyun `...290.sav`'ı açmadı, yeni dünya kurdu. Dosya ve yedek duruyor ama yeni sürüm onları açamaz. Olunca konsola uyarı yazılır; öncesinden bilinemiyor.
 
 ## Sıfırlama (wipe)
@@ -106,6 +106,17 @@ Portlar:
 - Ne silineceği önce `slice-sifirlama.json` dosyasına yazılır; yarıda kesilirse servis ya da sunucu açılırken tamamlanır.
 - 1000 metrede, sunucu açıkken istenip yeniden açılması 100 saniye sürdü.
 - Rust `quit` sonrasında kendini SIGKILL ile kapatır. Kapanışın olağan olduğu `Server Shutting Down (quit)` satırından anlaşılır.
+
+### Takvim
+
+`src/wipeplan.rs`, `Ask::PlanWipe`. Sıradaki an `Server.wipe_at_ms`'tedir, servis on saniyede bir bakar.
+
+- Haftalık, iki haftalık ve aylık planlarda gün ve saat servisin çalıştığı bilgisayarındır; yaz saatine geçişte saat yerinde kalır (`jiff`). İki haftalık, oyunun kendi sayacındaki gibi ayın birinci, üçüncü ve varsa beşinci haftasıdır.
+- `Forced`: ayın ilk perşembesi 19.00 Londra saati (<https://wiki.facepunch.com/rust/Server-Wipe-Timer>), Türkiye'de kışın 22.00, yazın 21.00. Güncelleme çıkınca önce o kurulur. Son bir gün içinde yayımlanmış yapı kuruluysa hemen, güncelleme çıkmadıysa en çok altı saat beklenip sıfırlanır. Öteki Rust sunucuları açıksa kapatılmaz, konsola yazılıp beklenir.
+- Sohbete 24 saat, 1 saat, 10 dakika ve 1 dakika kala yazılır; sunucu arada açıldıysa kalan gerçek süre söylenir.
+- Servis kapalıyken geçen sıfırlama, servis açılınca bir kez yapılır (sunucu kapalı da olsa). Yapılamazsa yarım saat sonra yeniden denenir.
+- Yedeğe dönmek takvimi değiştirmez: yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
+- Oyunun kendi sayacına da söylenir (`wipetimer.wipeunixtimestampoverride`, `server.tags`). Değeri alıyor ama `printwipe` "WipeTimer not found!" dedi; oyunda göründüğü doğrulanmadı.
 
 ## WebRCON
 

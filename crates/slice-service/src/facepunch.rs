@@ -182,6 +182,7 @@ impl Service {
         if refresh {
             self.forget_versions(build);
         }
+        self.mark_outdated();
         Ok(())
     }
 

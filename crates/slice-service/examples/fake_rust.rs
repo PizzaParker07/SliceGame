@@ -29,7 +29,10 @@ fn main() {
     } else if args.iter().any(|arg| arg == "+app_info_print") {
         // Çalışma dizini `<veri klasörü>/steam/komut`.
         let build = latest(Path::new("../.."));
-        println!("\"branches\"\n{{\n\"public\"\n{{\n\"buildid\"\t\t\"{build}\"\n}}\n}}");
+        println!(
+            "\"branches\"\n{{\n\"public\"\n{{\n\"buildid\"\t\t\"{build}\"\n\"timeupdated\"\t\t\"{}\"\n}}\n}}",
+            fs::read_to_string("../../yayim.txt").unwrap_or_else(|_| "1".into())
+        );
     } else if args.iter().any(|arg| arg == "+app_update") {
         steam(&args);
     } else {

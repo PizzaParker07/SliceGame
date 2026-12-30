@@ -211,8 +211,16 @@ fn explain(
     }
 }
 
+/// Yayımlanmış yapı.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Latest {
+    pub build: u32,
+    /// Yayımlandığı an; bilinmiyorsa 0.
+    pub updated_ms: u64,
+}
+
 /// Steam'deki yayımlanmış en yeni yapı. Birkaç saniye sürer. Kilidi çağıran tutar.
-pub async fn latest(web: &Web, home: &Path) -> Result<u32> {
+pub async fn latest(web: &Web, home: &Path) -> Result<Latest> {
     let steam = prepare(home)?;
     fetch(web, &steam, &mut |_, _| {}).await?;
     let mut command = command(&steam);
@@ -233,12 +241,18 @@ pub async fn latest(web: &Web, home: &Path) -> Result<u32> {
 
 /// `"branches"` içindeki `"public"` dalının `"buildid"`'si. Depo bilgisinde de "public" geçer ama
 /// orada yapı numarası yoktur.
-fn public_build(text: &str) -> Option<u32> {
+fn public_build(text: &str) -> Option<Latest> {
     let branches = &text[text.find("\"branches\"")?..];
     let public = &branches[branches.find("\"public\"")?..];
     let public = &public[..public.find('}')?];
-    let build = &public[public.find("\"buildid\"")? + 9..];
-    build.split('"').nth(1)?.parse().ok()
+    let value = |name: &str| {
+        let rest = &public[public.find(&format!("\"{name}\""))? + name.len() + 2..];
+        rest.split('"').nth(1)?.parse::<u64>().ok()
+    };
+    Some(Latest {
+        build: value("buildid")?.try_into().ok()?,
+        updated_ms: value("timeupdated").unwrap_or_default() * 1000,
+    })
 }
 
 /// SteamCMD'nin klasörünü hazırlar. Servis çöktüyse eski SteamCMD aynı dosyalara yazıyor
@@ -548,9 +562,13 @@ mod tests {
     #[test]
     fn the_public_build_is_found() {
         let text = "\"depots\" { \"manifests\" { \"public\" { \"gid\" \"1\" } }\n\"branches\"\n{\n\
-                    \t\"public\"\n\t{\n\t\t\"buildid\"\t\t\"27502668\"\n\t}\n\t\"last-month\"\n\t{\n\
+                    \t\"public\"\n\t{\n\t\t\"buildid\"\t\t\"27502668\"\n\t\t\"timeupdated\"\t\t\"1797599682\"\n\t}\n\t\"last-month\"\n\t{\n\
                     \t\t\"buildid\"\t\t\"26921919\"\n\t}\n}";
-        assert_eq!(public_build(text), Some(27_502_668));
+        let latest = Latest {
+            build: 27_502_668,
+            updated_ms: 1_797_599_682_000,
+        };
+        assert_eq!(public_build(text), Some(latest));
         assert_eq!(public_build("No app info"), None);
     }
 
