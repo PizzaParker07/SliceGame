@@ -45,7 +45,7 @@ def read(arch: str) -> dict[str, tuple[str, str, set[str]]]:
         if line.startswith("/"):
             names = set()
             found[words[0]] = (words[1], words[2], names)
-        elif len(words) == 1 or words[1] == arch:
+        elif len(words) == 1 or words[1] in (arch, "bağ"):
             names.add(words[0])
     return found
 
@@ -145,12 +145,19 @@ def extract(apps: dict[str, Path]) -> None:
             full = {short(path): path for path in used}
             for one, place in calls(program).items():
                 rows[full[place]][one].add(arch)
+    # Yalnız bağlarken aranan adlar bitmiş programda görünmez; elle eklenmişlerdir, kalırlar.
+    place = ""
+    for line in LIST.read_text(encoding="utf-8").splitlines():
+        if line.startswith("/"):
+            place = line.split()[0]
+        elif line.endswith(" bağ") and not line.startswith("#"):
+            rows[place].setdefault(line.split()[0], {"bağ"})
     comment = [line for line in LIST.read_text(encoding="utf-8").splitlines() if line.startswith("#")]
     out = [*comment, ""]
     for path in sorted(rows, key=lambda path: (path.startswith("/usr"), path)):
         out.append(" ".join((path, *versions[path])))
         for one in sorted(rows[path]):
-            only = "" if len(rows[path][one]) == len(apps) else f" {min(rows[path][one])}"
+            only = "" if set(apps) <= rows[path][one] else f" {min(rows[path][one])}"
             out.append(f"  {one}{only}")
     LIST.write_text("\n".join(out) + "\n", encoding="utf-8")
 

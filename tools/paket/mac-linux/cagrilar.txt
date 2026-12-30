@@ -2,7 +2,8 @@
 # çağırdığımız adlar. Bağlama da denetim de bu listeyi kullanır; listede olmayan çağrı paketi düşürür.
 # 0.1.2'nin Mac'te derlenmiş programlarından çıkarıldı (cikar.py); Apple'ın SDK'sından bir şey
 # kopyalanmadı. Yanında mimari yazan ad yalnız onda vardır. libSystem'ın tanımını Zig verir, adları
-# burada yalnız denetim içindir.
+# burada yalnız denetim içindir. "bağ" yazan ad bitmiş programda kalmaz, yalnız bağlarken aranır;
+# yeri, onu tanımlayan crate'in `#[link(...)]` satırından doğrulanıp elle eklenir.
 
 /System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation 1.0.0 1.0.0
 /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit 45.0.0 2575.60.5
@@ -237,14 +238,32 @@
   _kCTFontAttributeName
   _kCTFontCascadeListAttribute
   _kCTFontCollectionRemoveDuplicatesOption
+  _kCTFontCopyrightNameKey bağ
+  _kCTFontDescriptionNameKey bağ
+  _kCTFontDesignerNameKey bağ
+  _kCTFontDesignerURLNameKey bağ
   _kCTFontFamilyNameAttribute
+  _kCTFontFamilyNameKey bağ
   _kCTFontFeatureSettingsAttribute
+  _kCTFontFullNameKey bağ
+  _kCTFontLicenseNameKey bağ
+  _kCTFontLicenseURLNameKey bağ
+  _kCTFontManufacturerNameKey bağ
   _kCTFontOpenTypeFeatureTag
   _kCTFontOpenTypeFeatureValue
+  _kCTFontPostScriptCIDNameKey bağ
+  _kCTFontPostScriptNameKey bağ
+  _kCTFontSampleTextNameKey bağ
   _kCTFontSlantTrait
+  _kCTFontStyleNameKey bağ
+  _kCTFontSubFamilyNameKey bağ
   _kCTFontSymbolicTrait
+  _kCTFontTrademarkNameKey bağ
   _kCTFontTraitsAttribute
   _kCTFontURLAttribute
+  _kCTFontUniqueNameKey bağ
+  _kCTFontVendorURLNameKey bağ
+  _kCTFontVersionNameKey bağ
   _kCTFontWeightTrait
   _kCTFontWidthTrait
   _kCTParagraphStyleAttributeName
