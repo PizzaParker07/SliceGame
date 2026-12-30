@@ -51,6 +51,7 @@ impl Shell {
                 this.rush(e.delta, at);
                 cx.notify();
             }))
+            .children(self.grid_lines())
             .child(self.trail())
             .children(self.place_pins(cx))
             .children(self.markers(cx))
