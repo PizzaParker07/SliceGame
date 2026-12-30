@@ -32,8 +32,9 @@ pub struct Vertex {
     /// - 0: olağan yüz.
     /// - 1: su yüzeyi (akan ve duran).
     /// - 2: ışık yayan yüz (lav, ateş, meşale, fener...).
-    /// - 3: üstüne 2B harita karosu serilen zemin. Yalnızca 128 blokluk uzak parçanın `solid`
-    ///   listesinde. `uv` okunmaz, karodaki yer köşenin `x` ve `z`'sidir; `tint` karo gelene
+    /// - 3: üstüne 2B harita karosu serilen zemin. Yalnızca `solid` listesinde. Karo uzak
+    ///   parçayla aynı 128 blokluk alandır; yakın parça onun on altıda biridir. `uv` okunmaz,
+    ///   karodaki yer köşenin `x` ve `z`'sidir; `tint` karo gelene
     ///   kadar görünür.
     pub spare: u8,
 }

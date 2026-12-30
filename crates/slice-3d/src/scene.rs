@@ -43,14 +43,17 @@ pub struct Prepared {
 /// köşesi denk gelir; oradaki yuvarlama farkından arka görünmesin diye gölgelendirici her köşeyi
 /// kıl payı dışarı iter. İtilecek yön `spare`'in üst altı bitinde taşınır.
 fn pack_quad(quad: &[Vertex; 4]) -> [Packed; 4] {
+    // Eğik üst yüz (arazi, akan su) komşusuyla köşe paylaşır, arada zaten boşluk yoktur; itilirse
+    // iki kenar başka yükseklikte kalır ve asıl delik o zaman açılır. Giydirilen arazinin düz
+    // dörtgeni de eğik komşusuna uysun.
+    let sloped = quad.iter().any(|v| v.at[1] != quad[0].at[1]);
+    if quad[0].spare == DRAPED || matches!(quad[0].face & 7, 2 | 3) && sloped {
+        return quad.map(|v| pack(&v));
+    }
     let sum = [0, 1, 2].map(|axis| quad.iter().map(|v| i32::from(v.at[axis])).sum::<i32>());
     quad.map(|v| {
         let mut out = pack(&v);
         for (axis, sum) in sum.iter().enumerate() {
-            // Eğik üst yüz (arazi, akan su) dikeyde itilirse komşusuyla arasında basamak olur.
-            if axis == 1 && matches!(v.face & 7, 2 | 3) {
-                continue;
-            }
             let way = match (i32::from(v.at[axis]) * 4).cmp(sum) {
                 std::cmp::Ordering::Less => 2,
                 std::cmp::Ordering::Equal => 0,
@@ -83,7 +86,11 @@ impl Prepared {
             let low = quad.iter().map(|v| v.at[1]).min().unwrap_or(0);
             let dark = quad.iter().all(|v| v.light == 0);
             let floor = i32::from(low).div_euclid(32 * i32::from(UNIT));
-            (dark, (quad[0].face & 7).min(6), floor)
+            // Eğik yüz söylediği yönün arkasından da görülebilir (yukarı bakan yamaç, aşağıdan).
+            let face = (quad[0].face & 7).min(6);
+            let axis = usize::from(face / 2);
+            let flat = axis > 2 || quad.iter().all(|v| v.at[axis] == quad[0].at[axis]);
+            (dark, if flat { face } else { 6 }, floor)
         };
         let mut order: Vec<_> = solid
             .iter()
@@ -527,6 +534,21 @@ mod tests {
         assert_eq!(next, 3);
         assert!(ready.groups.last().unwrap().dark);
         assert_eq!((ready.low, ready.high), (-10.0, 66.0));
+    }
+
+    #[test]
+    fn sloped_faces_are_never_skipped_by_direction() {
+        let slope = quad([[0, 64, 0], [0, 64, 4], [4, 70, 4], [4, 70, 0]], 3, 0xF0);
+        let ready = Prepared::new(&Piece {
+            solid: [
+                slope,
+                quad([[8, 64, 0], [8, 64, 4], [9, 64, 4], [9, 64, 0]], 3, 0xF0),
+            ]
+            .concat(),
+            clear: Vec::new(),
+        });
+        let faces: Vec<u8> = ready.groups.iter().map(|g| g.face).collect();
+        assert_eq!(faces, [3, 6]);
     }
 
     #[test]

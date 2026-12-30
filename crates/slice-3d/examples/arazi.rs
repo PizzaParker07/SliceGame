@@ -108,11 +108,11 @@ fn island() -> Vec<u8> {
     synth::wrap(&out)
 }
 
-/// Arazi dörtgenlerini giydirilecek diye işaretler (4 metrelik ızgaraya oturanlar).
-/// `slice-rustmap` işareti kendisi yazınca gereksizdir.
+/// Yakın parçanın 2 metrelik ızgaraya oturan arazisini giydirilecek diye işaretler; örücü işareti
+/// kendisi yazıyorsa bir şey değişmez.
 fn marked(mut piece: Piece) -> Piece {
     for quad in piece.solid.as_chunks_mut::<4>().0 {
-        let land = |v: &Vertex| v.face & 7 == 3 && v.at[0] % 64 == 0 && v.at[2] % 64 == 0;
+        let land = |v: &Vertex| v.face & 7 == 3 && v.at[0] % 32 == 0 && v.at[2] % 32 == 0;
         if quad.iter().all(land) {
             quad.iter_mut().for_each(|v| v.spare = 3);
         }
@@ -190,7 +190,11 @@ fn main() {
                 }
                 let far = viewer.wanted_far();
                 for (x, z) in &far {
-                    viewer.put_far(*x, *z, marked(map.far(*x, *z).unwrap_or_default()));
+                    viewer.put_far(*x, *z, map.far(*x, *z).unwrap_or_default());
+                }
+                let near = viewer.wanted();
+                for (x, z) in &near {
+                    viewer.put(*x, *z, marked(map.solid(*x, *z).unwrap_or_default()));
                 }
                 let drapes = if sheets {
                     viewer.wanted_drapes()
@@ -203,7 +207,7 @@ fn main() {
                         scope.spawn(move || {
                             for (x, z) in drapes.iter().skip(part).step_by(4) {
                                 let image =
-                                    map.tile(0, *x, *z).map_or_else(Default::default, |png| {
+                                    map.ground(*x, *z).map_or_else(Default::default, |png| {
                                         image::load_from_memory(&png).expect("karo").to_rgba8()
                                     });
                                 viewer.put_drape(*x, *z, image);
@@ -211,7 +215,7 @@ fn main() {
                         });
                     }
                 });
-                if !far.is_empty() || !drapes.is_empty() {
+                if !far.is_empty() || !near.is_empty() || !drapes.is_empty() {
                     continue;
                 }
                 if quality == Quality::High {

@@ -217,7 +217,7 @@ fn sloped_ground_has_no_pinholes() {
     viewer.animate(false);
     let height = |x: i32, z: i32| {
         let (x, z) = (x as f32 * 0.05, z as f32 * 0.05);
-        ((40.0 + 9.0 * (x + 0.4 * z).sin() + 7.0 * (z * 1.3).cos()) * 16.0) as i16
+        ((40.0 + 34.0 * (x + 0.4 * z).sin() + 7.0 * (z * 1.3).cos()) * 16.0) as i16
     };
     for tile in (0..64).map(|i| (i % 8 - 4, i / 8 - 4)) {
         let mut piece = Piece::default();
@@ -236,7 +236,7 @@ fn sloped_ground_has_no_pinholes() {
                     tint: [230, 30, 30],
                     face: 3 | 3 << 3,
                     light: 0xF0,
-                    spare: 0,
+                    spare: 3,
                 });
             }
         }

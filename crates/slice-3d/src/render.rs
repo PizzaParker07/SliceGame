@@ -69,15 +69,6 @@ struct Row {
     sheets: Vec4,
 }
 
-impl Row {
-    fn bare(at: Vec4) -> Self {
-        Self {
-            at,
-            sheets: Vec4::NEG_ONE,
-        }
-    }
-}
-
 /// Bir kare için gereken her şey.
 pub struct Shot<'a> {
     pub view: View,
@@ -1161,6 +1152,20 @@ impl Renderer {
         (age.min(edge as f32), true)
     }
 
+    /// Yakın parçanın altında kaldığı karo; parçanın karodaki yeri katman numarasına eklenir.
+    fn near_sheets(&self, place: Place) -> Vec4 {
+        let count = FAR_SIDE / slice_proto::solid::SIDE;
+        let mut row = self
+            .drapes
+            .row((place.0.div_euclid(count), place.1.div_euclid(count)));
+        if row[0] < 0.0 {
+            return Vec4::NEG_ONE;
+        }
+        let zone = place.1.rem_euclid(count) * count + place.0.rem_euclid(count);
+        row[0] += (zone * 256) as f32;
+        row.into()
+    }
+
     /// Kaba parçaların çizilecek kareleri. Satırları `rows`a ekler.
     fn far_draws(
         &self,
@@ -1414,13 +1419,17 @@ impl Renderer {
         for (place, mesh) in &self.meshes {
             let at = (corner_of(*place) - anchor).as_vec3();
             let (part, over_far) = self.presence(*place, mesh, shot.focus);
-            rows.push(Row::bare(if over_far {
+            let at = if over_far {
                 // Kaba parçanın üstüne serpilerek gelir; yükselirse iki kat zemin görünürdü.
                 at.extend(if part >= 1.0 { 1.0 } else { -part.max(0.001) })
             } else {
                 let left = (1.0 - part).powi(3);
                 (at - Vec3::Y * left * 12.0).extend(part * part * (3.0 - 2.0 * part))
-            }));
+            };
+            rows.push(Row {
+                at,
+                sheets: self.near_sheets(*place),
+            });
         }
         let far = self.far_draws(shot, anchor, &planes, &mut rows);
         let bytes: &[u8] = cast_slice(&rows);

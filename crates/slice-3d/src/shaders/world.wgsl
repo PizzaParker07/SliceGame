@@ -25,8 +25,11 @@ fn vs_solid(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>, @locati
     out.at += c.outward * length(out.at - g.eye.xyz) * g.base.w * 0.00012;
     out.clip = g.view_proj * vec4(out.at, 1.0);
     // Giydirilen yüzde dokunun yeri köşenin parçadaki yeridir.
-    out.uv = select(c.uv, c.at.xz * SHEET / 128.0, c.kind == 3u);
-    out.sheets = sheets;
+    // Yakın parça karonun on altıda biridir; hangisi olduğu katman numarasının üstünde gelir.
+    let zone = floor(max(sheets.x, 0.0) / 256.0);
+    let corner = vec2(zone - 4.0 * floor(zone / 4.0), floor(zone / 4.0)) * 32.0;
+    out.uv = select(c.uv, (c.at.xz + corner) * SHEET / 128.0, c.kind == 3u);
+    out.sheets = vec4(sheets.x - zone * 256.0, sheets.yzw);
     out.tint = pow(c.tint, vec3(2.2));
     out.light = vec3(c.sky, c.lamp, c.ao);
     out.face = c.face;

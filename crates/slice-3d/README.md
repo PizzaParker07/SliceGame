@@ -26,6 +26,14 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 - Işık yayan bloğun yüzleri `spare = 2` taşır ya da blok ışığı 15'tir; ışıma buna bakar.
 - `spare`'in yalnızca alt iki biti okunur.
 
+## Giydirme (Rust arazisi)
+
+![Karosuz ve karolu](ornekler/giydirme-once-sonra.jpg)
+
+- `put_drape(x, z, resim)`: 128 metrelik zemin karosu (`slice-rustmap`'in `ground`'ı), adresi `put_far` ile aynı. `spare = 3` yüzlere serilir, yakın parçada da. `wanted_drapes()` eksikleri söyler; yaklaşılan yeri tam boy için yeniden isteyebilir.
+- Bellek sabittir: 256 yarı boy ve 48 tam boy karo, ~157 MB ekran kartı belleği. İlk karoya kadar ayrılmaz.
+- Yakında karonun rengine göre ot, kum, kar ve taş dokusu üretilir; pikselden küçülen desen söner.
+
 ## Bilinmesi gerekenler
 
 - Kare alınmadan yenisi çizilmez. Ekranda su varsa ve `animate` açıksa saniyede en çok 30 kare su için çizilir.
@@ -40,6 +48,7 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 ```
 cargo run -p slice-3d --example snapshot -- <klasör> gunduz gece inis
 cargo run --release -p slice-3d --example bench
+cargo run --release -p slice-3d --example arazi -- <klasör> [dosya.map]
 cargo run --release -p slice-3d --example dunya -- <dünya klasörü> <çıktı.png>
 ```
 
