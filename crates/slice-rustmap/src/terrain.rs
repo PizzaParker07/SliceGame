@@ -33,7 +33,7 @@ impl Terrain {
     pub fn new(mut map: MapFile) -> Self {
         string_wires(&mut map);
         let mut ground = ground(&map);
-        let water = surface(&map.water);
+        let water = surface(&map);
         sweeten(&map, &mut ground);
         let heights = map.ground.cells.iter().zip(&water);
         let height = Grid {
@@ -123,7 +123,8 @@ fn string_wires(map: &mut MapFile) {
 
 /// Su olmayan hücreye en yakın suyun yüzeyi, su uzaksa deniz yazılır: kıyı böylece hücre hücre
 /// değil, yüzeyin zemini kestiği yerden geçer.
-fn surface(water: &Grid<i16>) -> Vec<i16> {
+fn surface(map: &MapFile) -> Vec<i16> {
+    let water = &map.water;
     let sea = MapFile::steps(0.0).round() as i16;
     let side = water.side;
     let mut now: Vec<i16> = water
@@ -135,14 +136,7 @@ fn surface(water: &Grid<i16>) -> Vec<i16> {
     for _ in 0..3 {
         let mut found = Vec::new();
         for i in rim {
-            let (x, z) = (i % side, i / side);
-            let near = [
-                (x > 0).then(|| i - 1),
-                (x + 1 < side).then(|| i + 1),
-                (z > 0).then(|| i - side),
-                (z + 1 < side).then(|| i + side),
-            ];
-            for next in near.into_iter().flatten() {
+            for next in neighbours(i, side) {
                 if now[next] == 0 {
                     now[next] = now[i];
                     found.push(next);
@@ -151,8 +145,54 @@ fn surface(water: &Grid<i16>) -> Vec<i16> {
         }
         rim = found;
     }
-    now.iter_mut().for_each(|w| *w = (*w).max(sea));
-    now
+    let salty = salty(map, sea);
+    let cells = now.iter().zip(&salty).zip(&map.ground.cells);
+    let level = cells.map(|((water, salty), ground)| {
+        if *salty || *ground >= sea {
+            (*water).max(sea)
+        } else if *water > 0 {
+            *water
+        } else {
+            // Kuru çukur: suyu zeminin bir metre altındadır.
+            ground.saturating_sub(33)
+        }
+    });
+    level.collect()
+}
+
+/// Denizin kapladığı köşeler: deniz topolojisinden, sıfırın altındaki zemin boyunca yayılır. Fırlatma
+/// rampasının çukuru gibi denize bağlı olmayan alçak yerler kurudur.
+fn salty(map: &MapFile, sea: i16) -> Vec<bool> {
+    let side = map.ground.side;
+    let low = |i: usize| map.ground.cells[i] < sea;
+    let bits = |i: usize| {
+        let scale = |v: usize| (v * map.topology.side / side) as i64;
+        map.topology.at(scale(i % side), scale(i / side))
+    };
+    let start = |i: &usize| low(*i) && bits(*i) & topology::OCEAN != 0;
+    let mut rim: Vec<usize> = (0..side * side).filter(start).collect();
+    let mut seen = vec![false; side * side];
+    rim.iter().for_each(|i| seen[*i] = true);
+    while let Some(i) = rim.pop() {
+        for next in neighbours(i, side) {
+            if !seen[next] && low(next) {
+                seen[next] = true;
+                rim.push(next);
+            }
+        }
+    }
+    seen
+}
+
+fn neighbours(i: usize, side: usize) -> impl Iterator<Item = usize> {
+    let (x, z) = (i % side, i / side);
+    let near = [
+        (x > 0).then(|| i - 1),
+        (x + 1 < side).then(|| i + 1),
+        (z > 0).then(|| i - side),
+        (z + 1 < side).then(|| i + side),
+    ];
+    near.into_iter().flatten()
 }
 
 /// [`FRESH`]'i doldurur: denizden nehrin içine doğru adım adım.
@@ -174,14 +214,7 @@ fn sweeten(map: &MapFile, ground: &mut Grid<Ground>) {
     for step in 1..=steps {
         let mut found = Vec::new();
         for i in rim {
-            let (x, z) = (i % side, i / side);
-            let near = [
-                (x > 0).then(|| i - 1),
-                (x + 1 < side).then(|| i + 1),
-                (z > 0).then(|| i - side),
-                (z + 1 < side).then(|| i + side),
-            ];
-            for next in near.into_iter().flatten() {
+            for next in neighbours(i, side) {
                 if !seen[next] {
                     seen[next] = true;
                     ground.cells[next][FRESH] = (step * 255 / steps) as u8;

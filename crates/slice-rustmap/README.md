@@ -84,6 +84,8 @@ let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
 
 ![slice-3d ile çizilmiş orman ve kar](../../docs/gorseller/rustmap-3b.jpg)
 
+![Önemli yerlerin siluetleri](../../docs/gorseller/rustmap-siluet.jpg)
+
 - Biçim `slice_proto::solid`; bir metre bir bloktur (1/16 birim).
 - Arazi eğik dörtgenlerdir (uzakta 4, yakında 2 metre), köşeleri gerçek yüksekliktedir. Yamacın ışığı
   köşe rengine pişirilir, güneş dönünce dönmez.
@@ -93,10 +95,14 @@ let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
 - Ağaç, kaya ve buz `src/models.rs` içinde sayılardan üretilir, oyunun modeli değildir. Türü biyom
   seçer: çam, yapraklı, huş, yağmur ormanı ağacı, palmiye, kaktüs, çalı. Yerleri ve yarıçapları 2B
   karodakilerle aynıdır (`src/scatter.rs`). Kayanın yeri, yönü ve ölçeği gerçek, biçimi bizimdir.
+- Tanınan yerlerin kaba silueti vardır (`src/landmarks.rs`): kubbe, uydu çanakları, deniz feneri, iki
+  petrol platformu, elektrik santrali, fırlatma alanı, havaalanı, dev ekskavatör, iki büyük liman.
+  Biçimler bizim çizimimizdir; büyük yapıların yeri ve yüksekliği gerçek sunucudan ölçüldü. Fırlatma
+  alanında ayakta roket ölçülmedi, çizilmedi. Öteki önemli yerler boştur.
 - Arazi ve su 32 metrelik kareleri aşmaz; yol, ağaç ve kaya birkaç metre taşabilir.
 - Boy ve süre (1500 – 4500 metrelik dört harita, bütün parçalar, tek iş parçacığı): uzak parçanın
-  %90'ı en çok 130 KB, en büyüğü 330 KB (sık orman); yakın parçanın en büyüğü 208 KB. Örme en uzun
-  3,5 ms, medyan 0,3 ms'den az. Ölçmek için `examples/parca.rs`.
+  %90'ı en çok 130 KB, en büyüğü 330 KB (sık orman); yakın parçanın en büyüğü 208 KB. Örme medyanı
+  0,4 ms'den az, en uzunu 10 ms. Ölçmek için `examples/parca.rs`.
 
 ## Okuyucu
 
@@ -122,6 +128,8 @@ Sürüm 2638, 30 Aralık 2026. Yanıtlar `entity.find_entity` ve `world.monument
 - Dosyada iki yükseklik katmanı vardır; varlıkların durduğu `height` okunur. `terrain` bazı yerlerde
   ondan ayrılır (1500 metrede hücrelerin %3'ü), kullanılmaz.
 - Su katmanı yalnızca nehir ve gölleri taşır, denizde boştur. Deniz 0 metredir.
+- Deniz seviyesinin altındaki her yer deniz değildir: fırlatma rampasının çukuru oyunda kurudur.
+  Yalnızca deniz topolojisine bağlı alçak yerler su sayılır.
 - Prefab kimliği, yolun MD5'inin ilk dört baytıdır: `world.monuments`'taki 18 yolun 18'i tuttu.
 - **Ağaçlar ve cevherler dosyada yoktur**: sunucu onları açılınca diker. "Decor" prefab'ları kaya ve
   benzeridir.

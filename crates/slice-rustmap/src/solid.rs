@@ -11,7 +11,8 @@
 use slice_proto::solid::Piece;
 
 use crate::draw::{self, Rgb, dim, mix, smooth};
-use crate::file::{Line, LineKind, MapFile};
+use crate::file::{Line, LineKind, MapFile, splat};
+use crate::landmarks::{self, Landmark};
 use crate::lines::curve;
 use crate::models::{self, Detail, WHITE, vertex};
 use crate::rocks::{Rock, Stone};
@@ -53,6 +54,12 @@ pub fn atlas() -> Vec<u8> {
     out
 }
 
+/// Arazinin üstünde duran, yeri dosyadan gelen şeyler.
+pub struct Props {
+    pub rocks: Vec<Rock>,
+    pub landmarks: Vec<Landmark>,
+}
+
 /// Köşe: yeri, suyu ve renkleri.
 #[derive(Clone, Copy)]
 struct Corner {
@@ -92,17 +99,17 @@ struct Field {
     corners: Vec<Corner>,
 }
 
-pub fn far(terrain: &Terrain, rocks: &[Rock], x: i32, z: i32) -> Piece {
-    build(terrain, rocks, [x, z], 128, 4, Detail::Far)
+pub fn far(terrain: &Terrain, props: &Props, x: i32, z: i32) -> Piece {
+    build(terrain, props, [x, z], 128, 4, Detail::Far)
 }
 
-pub fn near(terrain: &Terrain, rocks: &[Rock], x: i32, z: i32) -> Piece {
-    build(terrain, rocks, [x, z], 32, 2, Detail::Near)
+pub fn near(terrain: &Terrain, props: &Props, x: i32, z: i32) -> Piece {
+    build(terrain, props, [x, z], 32, 2, Detail::Near)
 }
 
 fn build(
     terrain: &Terrain,
-    rocks: &[Rock],
+    props: &Props,
     place: [i32; 2],
     side: usize,
     cell: usize,
@@ -123,7 +130,8 @@ fn build(
         let foot = [x, field.surface(x, z)[0], z];
         models::tree(&mut piece.solid, &tree, foot, detail);
     }
-    field.stones(terrain, rocks, detail, &mut piece);
+    field.stones(terrain, &props.rocks, detail, &mut piece);
+    landmarks::draw(&mut piece.solid, &props.landmarks, origin, side);
     piece
 }
 
@@ -166,8 +174,12 @@ impl Field {
                 // Ormanın dibi gölgelidir.
                 colour = dim(colour, 1.0 - 0.22 * cover[at][FOREST] / 255.0);
                 // Çizenin güneşi de vardır: tamamı pişse yamaç iki kez kararır.
-                let light = 1.0 + (draw::sunlight(east, south) - 1.0) * 0.75;
-                colour = dim(colour, light);
+                // Karda yamaç kendini zor belli eder: orada tamamı, biraz da büyütülerek.
+                let snow = cover[at][splat::SNOW] / 255.0;
+                let relief = 1.0 + 0.6 * snow;
+                let sun = draw::sunlight(east * relief, south * relief);
+                let light = 1.0 + (sun - 1.0) * (0.75 + 0.25 * snow);
+                colour = draw::frosted(dim(colour, light), snow, sun);
                 let water = MapFile::metres(heights[at][1]);
                 let depth = water - ground(at);
                 let fresh = cover[at][FRESH] / 255.0 * smooth(0.02, 0.3, water.abs());
