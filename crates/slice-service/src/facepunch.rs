@@ -6,19 +6,21 @@
 
 use std::{fs, path::Path, sync::Arc};
 
-use slice_proto::{Ask, Game, GameSettings, Reply, ServerId, State, Textures};
+use serde::{Deserialize, Serialize};
+use slice_proto::{Ask, Game, GameSettings, Place, Reply, ServerId, State, Textures, World};
 
 use tokio::sync::oneshot;
 
 use crate::{
     Result, files,
     process::Input,
-    rustmaps::data_folder,
+    rustmaps::{data_folder, map_name},
     rusttrack::{self, quoted, steam_id},
     service::{Installed, Instance, Service},
     steam,
 };
 
+const PLACES: &str = "slice-yerler.json";
 const SHARED: &str = "Bundles";
 const SIZES: std::ops::RangeInclusive<u32> = 1000..=6000;
 const USUAL_SIZE: u32 = 3000;
@@ -91,6 +93,27 @@ fn connect(folder: &Path, to: &Path) -> Result<()> {
         .output()
         .map(|_| ())
         .map_err(|e| format!("Oyun dosyalarına bağ kurulamadı: {e}"))
+}
+
+/// Sunucunun söylediği önemli yerler ve ait oldukları harita; kapalıyken de bilinsin.
+#[derive(Serialize, Deserialize)]
+struct Places {
+    map: String,
+    places: Vec<Place>,
+}
+
+pub fn keep_places(folder: &Path, places: Vec<Place>) -> Result<()> {
+    let map = map_name(folder).ok_or("Harita dosyası yok, önemli yerler saklanmadı.")?;
+    let text = serde_json::to_vec(&Places { map, places }).map_err(|e| e.to_string())?;
+    files::write_atomic(&folder.join(PLACES), &text)
+}
+
+/// Son bilinen liste. Harita değiştiyse boş: eski yerler yeni haritada yanlış olur.
+fn known_places(folder: &Path) -> Vec<Place> {
+    let text = fs::read(folder.join(PLACES)).ok();
+    let kept = text.and_then(|text| serde_json::from_slice::<Places>(&text).ok());
+    kept.filter(|kept| map_name(folder).as_ref() == Some(&kept.map))
+        .map_or_else(Vec::new, |kept| kept.places)
 }
 
 fn check_player(player: &str) -> Result<()> {
@@ -297,9 +320,21 @@ impl Service {
             Ask::GetTextures { server } if rust(server) => {
                 no("Özgün dokular yalnızca Minecraft içindir.")
             }
-            Ask::Places { server, .. } if rust(server) => {
-                Some(Ok(Reply::Places { places: Vec::new() }))
-            }
+            Ask::Places {
+                server,
+                world,
+                area: [x0, z0, x1, z1],
+            } if rust(server) => Some(self.folder(server).map_or_else(
+                || Err("Böyle bir sunucu yok.".into()),
+                |folder| {
+                    let mut places = match world {
+                        World::Overworld => known_places(&folder),
+                        World::Nether | World::End => Vec::new(),
+                    };
+                    places.retain(|p| (*x0..*x1).contains(&p.x) && (*z0..*z1).contains(&p.z));
+                    Ok(Reply::Places { places })
+                },
+            )),
             _ => None,
         }
     }

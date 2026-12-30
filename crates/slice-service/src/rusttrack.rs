@@ -8,7 +8,7 @@ use std::{
 };
 
 use serde_json::Value;
-use slice_proto::{Ban, Player, Position, World};
+use slice_proto::{Ban, Place, Player, Position, World};
 
 const PLAYERS: Duration = Duration::from_secs(2);
 /// Arayüz kapalıyken: yalnızca kimin oynadığı bilinsin.
@@ -32,6 +32,8 @@ pub enum What {
     /// Oyuncu varlıklarının yerleri.
     Where,
     Info,
+    /// Önemli yerler. Dünya açıkken değişmez, bir kez sorulur.
+    Monuments,
 }
 
 impl What {
@@ -42,6 +44,7 @@ impl What {
             Self::Status => "status",
             Self::Where => "entity.find_entity player/player",
             Self::Info => "serverinfo",
+            Self::Monuments => "world.monuments",
         }
     }
 }
@@ -65,6 +68,9 @@ pub struct Tracker {
     /// Sunucunun sürümü, örneğin "2638".
     pub version: Option<String>,
     changed: bool,
+    /// Yeni öğrenilen önemli yerler.
+    pub places: Option<Vec<Place>>,
+    has_places: bool,
 }
 
 impl Tracker {
@@ -80,6 +86,7 @@ impl Tracker {
                 if watched { PLAYERS } else { PLAYERS_UNSEEN },
                 true,
             ),
+            (What::Monuments, GIVE_UP, !self.has_places),
             (What::Info, INFO, watched || self.version.is_none()),
             (What::Direct, PLAYERS, watched && anyone && direct),
             // Yeni giren hemen bulunsun.
@@ -150,6 +157,11 @@ impl Tracker {
                     if player.position != place {
                         (player.position, self.changed) = (place, true);
                     }
+                }
+            }
+            What::Monuments => {
+                if let Some(places) = monuments(text) {
+                    (self.places, self.has_places) = (Some(places), true);
                 }
             }
             What::Info => {
@@ -305,6 +317,28 @@ pub fn entities(text: &str) -> Vec<Entity> {
     text.lines().filter_map(read).collect()
 }
 
+/// `world.monuments`: tür, ad, prefab, yer. Ad ve prefab yolu boşluk içerebilir. Başlık yoksa `None`.
+fn monuments(text: &str) -> Option<Vec<Place>> {
+    const ROOT: &str = " assets/";
+    let mut lines = text.lines();
+    lines.next().filter(|header| header.starts_with("type "))?;
+    let read = |line: &str| {
+        let (head, rest) = line.split_at_checked(line.find(ROOT)?)?;
+        let (prefab, place) = rest.rsplit_once('(')?;
+        let [x, _, z] = triple(place.split(')').next()?)?;
+        let file = prefab.trim().rsplit('/').next()?;
+        let name = head.split_once(' ').map_or("", |(_, name)| name.trim());
+        Some(Place {
+            kind: format!("rust:{}", file.strip_suffix(".prefab").unwrap_or(file)),
+            name: Some(name.to_owned()).filter(|name| !name.is_empty()),
+            x: x.round() as i32,
+            z: -z.round() as i32,
+            guess: false,
+        })
+    };
+    Some(lines.filter_map(read).collect())
+}
+
 /// `bans`
 pub fn bans(text: &str) -> Option<Vec<Ban>> {
     let list: Vec<Value> = serde_json::from_str(text).ok()?;
@@ -401,10 +435,13 @@ mod tests {
     fn a_player_is_found_on_the_map() {
         let mut tracker = Tracker::default();
         let now = Instant::now();
-        assert_eq!(tracker.questions(now, true), [What::Players, What::Info]);
+        assert_eq!(
+            tracker.questions(now, true),
+            [What::Players, What::Monuments, What::Info]
+        );
         // Yanıt gelmeden aynısı sorulmaz, ama sonsuza dek de beklenmez.
         assert_eq!(tracker.questions(now + PLAYERS, true), []);
-        assert_eq!(tracker.questions(now + GIVE_UP, true).len(), 2);
+        assert_eq!(tracker.questions(now + GIVE_UP, true).len(), 3);
 
         tracker.answer(What::Players, &list(87.5), 100_000);
         let player = tracker.take_changed().unwrap().remove(0);
@@ -452,6 +489,27 @@ mod tests {
         tracker.answer(What::Players, &list(50.0), 101_000);
         tracker.answer(What::Players, "hata", 101_000);
         assert_eq!(tracker.players.len(), 1);
+    }
+
+    #[test]
+    fn monuments_are_named_and_placed() {
+        let mut tracker = Tracker::default();
+        let text = message(include_str!("../tests/veri-rust/monuments.jsonl"));
+        tracker.answer(What::Monuments, &text, 0);
+        let places = tracker.places.take().unwrap();
+        assert_eq!(places.len(), 24);
+        let harbor = &places[1];
+        assert_eq!(harbor.kind, "rust:harbor_1");
+        assert_eq!(harbor.name.as_deref(), Some("Harbor"));
+        // Oyunda z 418, yani kuzeyde.
+        assert_eq!((harbor.x, harbor.z), (-313, -418));
+        // Yolunda boşluk olan prefab.
+        let power = &places[10];
+        assert_eq!(power.kind, "rust:power_sub_small_2");
+        assert_eq!(power.name.as_deref(), Some("Substation"));
+        let asked = tracker.questions(Instant::now(), true);
+        assert!(!asked.contains(&What::Monuments));
+        assert_eq!(monuments("Unknown"), None);
     }
 
     #[test]

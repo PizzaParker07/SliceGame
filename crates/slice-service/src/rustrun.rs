@@ -267,12 +267,13 @@ const CHAT_ID: i64 = -1;
 const SAVE_ID: i64 = 1;
 const QUIT_ID: i64 = 2;
 /// Düzenli sorular; her türden aynı anda tek soru olduğu için numaraları sabittir.
-const ROUTINE: [(i64, What); 5] = [
+const ROUTINE: [(i64, What); 6] = [
     (10, What::Players),
     (11, What::Status),
     (12, What::Where),
     (13, What::Info),
     (14, What::Direct),
+    (15, What::Monuments),
 ];
 /// Ötekiler buradan başlar.
 const FIRST: i64 = 1000;
@@ -579,6 +580,11 @@ impl Watch<'_> {
     fn publish(&mut self) {
         if let Some(players) = self.tracker.take_changed() {
             self.instance.set_players(players);
+        }
+        if let Some(places) = self.tracker.places.take()
+            && let Err(e) = facepunch::keep_places(self.instance.folder(), places)
+        {
+            eprintln!("{}: {e}", self.instance.id.0);
         }
         if let Some(version) = self.tracker.version.clone() {
             self.instance.learn_version(&version);

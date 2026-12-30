@@ -363,6 +363,7 @@ impl Maps {
             max_zoom: MAX_ZOOM,
             area: area.flatten(),
             seeded: false,
+            no_build: None,
             spawn: (world == World::Overworld)
                 .then(|| level::spawn(&world_folder(folder)?))
                 .flatten(),
@@ -612,6 +613,7 @@ impl Maps {
         map.map_or_else(rustmaps::nothing, |map| MapInfo {
             max_zoom: map.max_zoom(),
             area: Some(map.area()),
+            no_build: Some(map.no_build_complete()),
             ..rustmaps::nothing()
         })
     }
@@ -619,6 +621,17 @@ impl Maps {
     pub fn refresh_island(&self, server: &ServerId, folder: &Path, watched: bool) {
         let look = || (self.islands).refresh(server, folder, watched, &self.events);
         self.slot(server).work(look);
+    }
+
+    /// Minecraft sunucusunda ve öteki dünyalarda `None`.
+    fn wanted_island(
+        &self,
+        server: &ServerId,
+        folder: &Path,
+        world: World,
+    ) -> Option<Arc<slice_rustmap::RustMap>> {
+        let rust = world == World::Overworld && rustmaps::data_folder(folder).is_dir();
+        rust.then(|| self.island(server, folder))?
     }
 
     fn island(&self, server: &ServerId, folder: &Path) -> Option<Arc<slice_rustmap::RustMap>> {
@@ -656,15 +669,29 @@ impl TileSource for Maps {
         })?
     }
 
+    fn no_build(&self, request: &TileRequest) -> Option<Vec<u8>> {
+        let map = self.wanted_island(&request.server, &request.folder, request.world)?;
+        let draw = || map.no_build(request.zoom, request.x, request.z);
+        self.slot(&request.server).work(draw)?
+    }
+
+    fn ground(&self, request: &PieceRequest) -> Option<Vec<u8>> {
+        let map = self.wanted_island(&request.server, &request.folder, request.world)?;
+        let draw = || map.ground(request.x, request.z);
+        self.slot(&request.server).work(draw)?
+    }
+
     fn piece(&self, request: &PieceRequest) -> Option<Bytes> {
         let slot = self.slot(&request.server);
         if rustmaps::data_folder(&request.folder).is_dir() {
-            // Rust'ta yalnızca uzak parça vardır.
-            if request.world != World::Overworld || !request.far {
+            if request.world != World::Overworld {
                 return None;
             }
             let map = self.island(&request.server, &request.folder)?;
-            let piece = slot.work(|| map.far(request.x, request.z))?;
+            let piece = slot.work(|| match request.far {
+                true => map.far(request.x, request.z),
+                false => map.solid(request.x, request.z),
+            })?;
             return Some(piece?.write().into());
         }
         slot.work(|| {

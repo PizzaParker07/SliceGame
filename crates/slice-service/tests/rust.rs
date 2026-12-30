@@ -15,7 +15,9 @@ use std::{
 
 use axum::{Router, body::Bytes, extract::Request, http::StatusCode, response::IntoResponse};
 use slice_proto::*;
-use slice_service::{Config, Service, TileRequest, TileSource, files, install::Sources};
+use slice_service::{
+    Config, PieceRequest, Service, TileRequest, TileSource, api, files, install::Sources,
+};
 use tokio::{sync::broadcast, time::timeout};
 
 struct Home(PathBuf);
@@ -611,6 +613,18 @@ impl Bench {
         }
     }
 
+    async fn places(&self, id: &ServerId, area: [i32; 4]) -> Vec<Place> {
+        let ask = Ask::Places {
+            server: id.clone(),
+            world: World::Overworld,
+            area,
+        };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::Places { places } => places,
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn tile(&self, id: &ServerId, world: World, zoom: u8, x: i32, z: i32) -> Option<Vec<u8>> {
         self.service.maps().tile(&TileRequest {
             server: id.clone(),
@@ -672,6 +686,73 @@ async fn the_map_opens_when_the_game_writes_it_and_again_after_a_wipe() {
         assert_eq!(b.tile(&id, world, 0, 0, 0), None);
     }
 
+    // Yakın ve uzak 3B parça, zemin ve inşaat yasağı.
+    let piece = |world, far, x| PieceRequest::new(id.clone(), b.folder(&id), world, far, x, 0);
+    let maps = b.service.maps();
+    for far in [false, true] {
+        assert!(maps.piece(&piece(World::Overworld, far, 0)).is_some());
+        assert!(maps.piece(&piece(World::Nether, far, 0)).is_none());
+        assert!(maps.piece(&piece(World::Overworld, far, 500)).is_none());
+    }
+    assert!(maps.ground(&piece(World::Overworld, true, 0)).is_some());
+    assert!(maps.ground(&piece(World::Nether, true, 0)).is_none());
+    assert!(info.no_build.is_some());
+
+    // Aynıları HTTP'den, yalnız anahtarla.
+    let router = api::router(b.service.clone(), "anahtar".into(), b.service.maps());
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let root = format!(
+        "http://{}/v1/servers/{}/worlds",
+        listener.local_addr().unwrap(),
+        id.0
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let web = reqwest::Client::new();
+    let get = async |path: &str, token: &str| {
+        let ask = web.get(format!("{root}/{path}")).bearer_auth(token);
+        ask.send().await.unwrap().status().as_u16()
+    };
+    for path in [
+        "overworld/tiles/0/0/0.png",
+        "overworld/ground/0/0.png",
+        "overworld/solid/0/0.bin",
+        "overworld/far/0/0.bin",
+    ] {
+        assert_eq!(get(path, "anahtar").await, 200, "{path}");
+        assert_eq!(get(path, "yanlis").await, 401, "{path}");
+    }
+    let no_build = maps.no_build(&TileRequest {
+        server: id.clone(),
+        folder: b.folder(&id),
+        world: World::Overworld,
+        zoom: info.max_zoom,
+        x: 0,
+        z: 0,
+    });
+    let path = format!("overworld/nobuild/{}/0/0.png", info.max_zoom);
+    let wanted = if no_build.is_some() { 200 } else { 404 };
+    assert_eq!(get(&path, "anahtar").await, wanted);
+    assert_eq!(get(&path, "yanlis").await, 401);
+    assert_eq!(get("nether/nobuild/0/0/0.png", "anahtar").await, 404);
+
+    // Önemli yerler: sunucu açılınca öğrenilir, kapanınca da bilinir.
+    let everywhere = [-3000, -3000, 3000, 3000];
+    assert!(b.places(&id, everywhere).await.is_empty());
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    for _ in 0..100 {
+        if !b.places(&id, everywhere).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert_eq!(b.places(&id, everywhere).await.len(), 24);
+    let harbor = b.places(&id, [-320, -420, -310, -410]).await;
+    assert_eq!(harbor.len(), 1);
+    assert_eq!(harbor[0].name.as_deref(), Some("Harbor"));
+
     // Temizlik: yeni dosya, yeni boy. Eskinin artan karoları da duyurulur.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let big = synth::Synth {
@@ -685,6 +766,10 @@ async fn the_map_opens_when_the_game_writes_it_and_again_after_a_wipe() {
     let area = b.map(&id, World::Overworld).await.area;
     assert_eq!(area, Some([-2048, -2048, 2048, 2048]));
     assert!(b.tile(&id, World::Overworld, 0, 15, 0).is_some());
+    assert!(
+        b.places(&id, everywhere).await.is_empty(),
+        "eski haritanın yerleri"
+    );
 
     // Haritalar ve önbellekler sunucuya özeldir.
     assert_eq!(b.map(&other, World::Overworld).await.area, None);

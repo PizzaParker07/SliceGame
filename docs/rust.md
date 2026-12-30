@@ -50,8 +50,9 @@ Denenen yollar:
 
 `src/rustmaps.rs`. `servers/<id>/server/dunya/` altında en son yazılan `proceduralmap.*.map` açılır, karolar `servers/<id>/slice-harita/` altında saklanır.
 
-- Karo ve uzak 3B parça adresleri Minecraft'ınkiyle aynıdır, dünya hep `overworld`. `nether` ve `end` boştur.
+- Karo, yakın (`solid`) ve uzak (`far`) 3B parça adresleri Minecraft'ınkiyle aynıdır. Yalnız Rust'ta: `nobuild/{zoom}/{x}/{z}.png` (inşaat yasağı, saydam; yasak yoksa 404) ve `ground/{x}/{z}.png` (ağaçsız zemin). Adreslerde dünya hep `overworld`. `nether` ve `end` boştur.
 - Dosya yokken `Map` boş alan döner; dosya oluşunca ya da değişince (temizlik) bütün karolar `Event::Tiles` ile duyurulur, arayüz `Map`'i yeniden sormalıdır. Yarım yazılmış dosya beklenir.
+- Önemli yerler (`world.monuments`) her açılışta bir kez sorulur, `slice-yerler.json` dosyasında harita dosyasının adıyla saklanır; sunucu kapalıyken de bilinir, harita değişince geçersizdir.
 - Beş dakika bakılmayan harita bellekten çıkar, istenince yeniden açılır.
 
 Portlar:

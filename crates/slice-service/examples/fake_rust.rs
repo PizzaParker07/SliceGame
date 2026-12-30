@@ -84,6 +84,7 @@ impl Game {
             "entity.find_entity player/player" => {
                 real(include_str!("../tests/veri-rust/find_player.jsonl"))
             }
+            "world.monuments" => real(include_str!("../tests/veri-rust/monuments.jsonl")),
             "serverinfo" => real(include_str!("../tests/veri-rust/serverinfo.jsonl")),
             "server.writecfg" => {
                 fs::create_dir_all("server/dunya/cfg").unwrap();

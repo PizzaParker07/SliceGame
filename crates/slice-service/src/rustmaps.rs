@@ -70,6 +70,12 @@ fn newest(folder: &Path) -> Option<Stamp> {
     maps.filter_map(stamp).max_by_key(|Stamp(.., at)| *at)
 }
 
+/// Geçerli harita dosyasının adı; boyu ve tohumu içerir.
+pub fn map_name(folder: &Path) -> Option<String> {
+    let Stamp(file, ..) = newest(folder)?;
+    Some(file.file_name()?.to_str()?.to_owned())
+}
+
 fn every_tile(map: &RustMap) -> Vec<Tile> {
     let [x0, z0, x1, z1] = map.area();
     let zooms = (0..=map.max_zoom()).flat_map(|zoom| {
@@ -87,6 +93,7 @@ pub fn nothing() -> MapInfo {
         area: None,
         spawn: None,
         seeded: false,
+        no_build: None,
     }
 }
 

@@ -201,6 +201,25 @@ fn the_real_server_installs_opens_and_survives_a_crash_of_the_service() {
             x: 0,
             z: 0,
         });
+        let ask = Ask::Places {
+            server: id.clone(),
+            world: World::Overworld,
+            area: [-3000, -3000, 3000, 3000],
+        };
+        let Ok(Reply::Places { places }) = service.answer(ask).await else {
+            panic!("yerler yok");
+        };
+        println!("{} yer, ilki {:?}", places.len(), places.first());
+        assert!(!places.is_empty());
+        let no_build = service.maps().no_build(&TileRequest {
+            server: id.clone(),
+            folder: home().join("servers").join(&id.0),
+            world: World::Overworld,
+            zoom: 3,
+            x: 0,
+            z: -1,
+        });
+        std::fs::write(home().join("yasak.png"), no_build.expect("yasak yok")).unwrap();
         std::fs::write(home().join("karo.png"), png.expect("karo çizilmedi")).unwrap();
         start(&service, &mut events, &id).await;
         id
