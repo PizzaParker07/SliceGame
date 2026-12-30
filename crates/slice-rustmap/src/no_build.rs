@@ -195,7 +195,10 @@ impl NoBuild {
                 let (px, pz) = (east(i), north(row));
                 let inside = px.abs() < half && pz.abs() < half;
                 let ground = inside.then(|| terrain.smooth_height(px, pz));
-                let ground = ground.filter(|ground| *ground >= SHALLOW);
+                let dry = |ground: &f32| {
+                    *ground >= SHALLOW || terrain.water(px.into(), -f64::from(pz)) < *ground
+                };
+                let ground = ground.filter(dry);
                 closed.push(ground.is_some() && self.on_road(terrain.size, px, pz));
                 base.push(ground.map(|ground| ground + LIFT));
             }

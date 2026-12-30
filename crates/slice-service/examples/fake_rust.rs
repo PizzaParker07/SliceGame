@@ -3,8 +3,18 @@
 //!
 //! SteamCMD iken davranışını kurulum klasörünün yanındaki `sahte-steam.txt` belirler, sonra o
 //! klasöre kendisini `RustDedicated` adıyla kopyalar.
+//!
+//! Sunucu iken davranışını çalışma dizinindeki `sahte.txt` belirler; argümanlarını `args.txt`,
+//! kaydettiğini `kayit.txt` dosyasına yazar.
 
-use std::{fs, path::Path, process::exit, time::Duration};
+use std::{fs, io::Write, path::Path, process::exit, sync::Arc, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::{broadcast, watch};
+use tokio_tungstenite::tungstenite::{
+    Message,
+    handshake::server::{ErrorResponse, Request, Response},
+};
 
 const GAME: &str = if cfg!(windows) {
     "RustDedicated.exe"
@@ -16,9 +26,236 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--bekle") {
         std::thread::sleep(Duration::from_secs(60));
+    } else if args.iter().any(|arg| arg == "+app_info_print") {
+        // Çalışma dizini `<veri klasörü>/steam/komut`.
+        let build = latest(Path::new("../.."));
+        println!("\"branches\"\n{{\n\"public\"\n{{\n\"buildid\"\t\t\"{build}\"\n}}\n}}");
     } else if args.iter().any(|arg| arg == "+app_update") {
         steam(&args);
+    } else {
+        tokio::runtime::Runtime::new().unwrap().block_on(game(args));
     }
+}
+
+struct Game {
+    /// Bağlı konsollara giden iletiler.
+    console: broadcast::Sender<String>,
+    ready: watch::Sender<bool>,
+    order: String,
+}
+
+fn message(id: i64, kind: &str, text: &str) -> String {
+    serde_json::json!({"Message": text, "Identifier": id, "Type": kind, "Stacktrace": ""})
+        .to_string()
+}
+
+impl Game {
+    fn log(&self, kind: &str, text: &str) {
+        println!("{text}");
+        let _ = self.console.send(message(0, kind, text));
+    }
+
+    /// Komutun yanıtları; bilinmeyene hiç yoktur.
+    fn answer(&self, id: i64, command: &str) -> Vec<String> {
+        let one = |text: &str| vec![message(id, "Generic", text)];
+        let real = |text: &str| {
+            let value: serde_json::Value = serde_json::from_str(text).unwrap();
+            one(value["Message"].as_str().unwrap())
+        };
+        match command {
+            "server.save" | "quit" => {
+                let mut file = fs::File::options()
+                    .create(true)
+                    .append(true)
+                    .open("kayit.txt")
+                    .unwrap();
+                writeln!(file, "{command}").unwrap();
+                fs::create_dir_all("server/dunya").unwrap();
+                fs::write("server/dunya/x.sav", "dünya").unwrap();
+                ["Saved 987 ents", "Saving complete", ""]
+                    .map(|text| message(id, "Generic", text))
+                    .into()
+            }
+            "playerlist" => {
+                let list = fs::read_to_string("oyuncular.json").unwrap_or_else(|_| "[]".into());
+                one(&list)
+            }
+            "server.playerlistpos" => one(
+                "SteamID DisplayName POS ROT \n76561198000000001 Ali Veli (0.00, 60.00, -300.00) (0.00, 90.00, 0.00) \n",
+            ),
+            "status" => one(
+                "hostname: x\n\nid                name      ping connected addr owner violation \
+                 kicks entityId \n76561198000000001 \"Ali Veli\" 42 60s 1.2.3.4:5 0.0 0 12299 \n",
+            ),
+            "entity.find_entity player/player" => {
+                real(include_str!("../tests/veri-rust/find_player.jsonl"))
+            }
+            "world.monuments" => real(include_str!("../tests/veri-rust/monuments.jsonl")),
+            "serverinfo" => real(include_str!("../tests/veri-rust/serverinfo.jsonl")),
+            "server.writecfg" => {
+                fs::create_dir_all("server/dunya/cfg").unwrap();
+                let bans = fs::read_to_string("yasak.txt").unwrap_or_default();
+                fs::write("server/dunya/cfg/bans.cfg", bans).unwrap();
+                one("Config Saved")
+            }
+            "bans" => {
+                let bans = fs::read_to_string("yasak.txt").unwrap_or_default();
+                let bans = bans.lines().map(|line| {
+                    let id: u64 = line.split(' ').nth(1).unwrap().parse().unwrap();
+                    let text = |at| line.split('"').nth(at);
+                    serde_json::json!({"steamid": id, "group": "Banned", "username": text(1),
+                        "notes": text(3), "expiry": -1})
+                });
+                one(&serde_json::Value::from_iter(bans).to_string())
+            }
+            _ if command.starts_with("kick 76561198000000001 ") => {
+                fs::write("oyuncular.json", "[]").unwrap();
+                fs::write("atilan.txt", command).unwrap();
+                one("Kicked: Ali Veli")
+            }
+            _ if command.starts_with("kick ") => one("Player not found"),
+            _ if command.starts_with("banid ") => {
+                let id = command.split(' ').nth(1).unwrap();
+                let old = fs::read_to_string("yasak.txt").unwrap_or_default();
+                if old.contains(id) {
+                    return one(&format!("User {id} is already banned"));
+                }
+                fs::write("yasak.txt", format!("{old}{command} -1\n")).unwrap();
+                one(&format!("Banned User: {id}"))
+            }
+            _ if command.starts_with("unban ") => {
+                let id = command.split(' ').nth(1).unwrap();
+                let old = fs::read_to_string("yasak.txt").unwrap_or_default();
+                let left: String = (old.lines())
+                    .filter(|line| !line.contains(id))
+                    .map(|line| format!("{line}\n"))
+                    .collect();
+                if left == old {
+                    return one(&format!("User {id} isn't banned"));
+                }
+                fs::write("yasak.txt", left).unwrap();
+                one(&format!("Unbanned User: {id}"))
+            }
+            _ if command.starts_with("say ") => {
+                let said = serde_json::json!({"Channel": 2, "Message": &command[4..],
+                    "UserId": "0", "Username": "SERVER", "Color": "#eee", "Time": 1});
+                vec![
+                    message(-1, "Chat", &said.to_string()),
+                    message(id, "Generic", ""),
+                ]
+            }
+            "uzun" => one(&"satır\n".repeat(2000)),
+            "version" => one("Protocol: 2638.291.1\nBranch: release"),
+            _ => Vec::new(),
+        }
+    }
+}
+
+async fn game(args: Vec<String>) {
+    fs::write("args.txt", args.join("\n")).unwrap();
+    assert!(Path::new("Bundles/Bundles").is_file());
+    let order = fs::read_to_string("sahte.txt").unwrap_or_default();
+    let order = order.trim().to_owned();
+    println!("[UnityMemory] motorun ayrıntısı");
+    println!("Bootstrap Startup");
+    let forever = || std::future::pending::<()>();
+    if order == "bozuk" {
+        println!("Couldn't load root AssetBundle - /x/Bundles/Bundles");
+        return forever().await;
+    }
+    let port = after(&args, "+rcon.port").unwrap();
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    println!("WebSocket RCON Started on 127.0.0.1:{port}");
+    let game = Arc::new(Game {
+        console: broadcast::channel(1024).0,
+        ready: watch::channel(false).0,
+        order,
+    });
+    let password = after(&args, "+rcon.password").unwrap().to_owned();
+    let shared = game.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(client(shared.clone(), socket, password.clone()));
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    game.log("Generic", "[2.5s] Loading Monument Prefabs");
+    match game.order.as_str() {
+        "port-dolu" => {
+            println!("Couldn't create server on port 28215 (Startup Error)");
+            return forever().await;
+        }
+        "yavas" => return forever().await,
+        "coker" => {
+            println!("NullReferenceException: sahte hata");
+            exit(3);
+        }
+        _ => {}
+    }
+    if game.order == "eski-kayit" {
+        game.log(
+            "Warning",
+            "Couldn't load server/dunya/y.sav - file doesn't exist",
+        );
+    }
+    game.log("Warning", "Missing EnvSync - creating");
+    game.log("Generic", "Server startup complete");
+    game.ready.send_replace(true);
+    forever().await;
+}
+
+async fn client(game: Arc<Game>, socket: tokio::net::TcpStream, password: String) {
+    #[allow(clippy::result_large_err)] // Kütüphanenin istediği imza.
+    let check = |request: &Request, response: Response| {
+        if request.uri().path() == format!("/{password}") {
+            Ok(response)
+        } else {
+            Err(ErrorResponse::new(None))
+        }
+    };
+    let Ok(socket) = tokio_tungstenite::accept_hdr_async(socket, check).await else {
+        return;
+    };
+    let (mut send, mut receive) = socket.split();
+    let mut console = game.console.subscribe();
+    let mut ready = game.ready.subscribe();
+    loop {
+        tokio::select! {
+            Ok(text) = console.recv() => {
+                if send.send(Message::text(text)).await.is_err() {
+                    return;
+                }
+            }
+            Some(Ok(Message::Text(text))) = receive.next(), if *ready.borrow() => {
+                let asked: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let id = asked["Identifier"].as_i64().unwrap();
+                let command = asked["Message"].as_str().unwrap();
+                if command == "kopar" {
+                    return;
+                }
+                if game.order == "kaydetmez" && matches!(command, "server.save" | "quit") {
+                    continue;
+                }
+                for text in game.answer(id, command) {
+                    if send.send(Message::text(text)).await.is_err() {
+                        return;
+                    }
+                }
+                if command == "quit" {
+                    exit(0);
+                }
+            }
+            _ = ready.changed() => {}
+            else => return,
+        }
+    }
+}
+
+/// Steam'deki güncel yapı; testler `guncel.txt` ile yükseltir.
+fn latest(home: &Path) -> String {
+    fs::read_to_string(home.join("guncel.txt")).unwrap_or_else(|_| "27502668".into())
 }
 
 fn after<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -68,11 +305,16 @@ fn steam(args: &[String]) {
     fs::create_dir_all(folder.join("Bundles")).unwrap();
     fs::create_dir_all(folder.join("steamapps")).unwrap();
     fs::write(folder.join("Bundles/Bundles"), "sahte").unwrap();
+    // Güncellerken eskisinin yerine geçer.
+    let _ = fs::remove_file(folder.join(GAME));
     fs::copy(std::env::current_exe().unwrap(), folder.join(GAME)).unwrap();
     println!("\u{1b}[0m Update state (0x81) verifying update, progress: 50.00 (1 / 2)");
     fs::write(
         folder.join("steamapps/appmanifest_258550.acf"),
-        "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n\t\"buildid\"\t\t\"27502668\"\n}\n",
+        format!(
+            "\"AppState\"\n{{\n\t\"StateFlags\"\t\t\"4\"\n\t\"buildid\"\t\t\"{}\"\n}}\n",
+            latest(beside)
+        ),
     )
     .unwrap();
     let count = fs::read_to_string(beside.join("kurulum.txt")).unwrap_or_default();

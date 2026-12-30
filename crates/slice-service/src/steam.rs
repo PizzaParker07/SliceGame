@@ -28,6 +28,7 @@ const NEEDED: u64 = 6_500_000_000;
 /// vazgeçmiyor, sonsuza dek "Retrying..." yazıyor.
 const SILENCE: Duration = Duration::from_secs(3 * 60);
 const TRIES: u32 = 3;
+const MARKER: &str = "calisan.json";
 
 const COMMAND: &str = if cfg!(windows) {
     "steamcmd.exe"
@@ -39,6 +40,9 @@ pub const GAME: &str = if cfg!(windows) {
 } else {
     "RustDedicated"
 };
+
+/// Oyun dosyalarının bozuk olduğu anlaşıldı; sonraki kurulum onarır.
+const SPOILED: &str = "slice-onar";
 
 /// Bütün Rust sunucularının paylaştığı oyun klasörü.
 pub fn game_folder(home: &Path) -> PathBuf {
@@ -61,10 +65,17 @@ pub fn supported(system: &str, processor: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn mark_spoiled(home: &Path) {
+    let _ = fs::write(game_folder(home).join(SPOILED), "");
+}
+
 /// Kurulum tamamsa Steam'in yapı numarası.
 pub fn installed(home: &Path) -> Option<u32> {
     let folder = game_folder(home);
-    if !folder.join(GAME).is_file() || !folder.join("Bundles").is_dir() {
+    if folder.join(SPOILED).exists()
+        || !folder.join(GAME).is_file()
+        || !folder.join("Bundles").is_dir()
+    {
         return None;
     }
     let manifest = folder.join(format!("steamapps/appmanifest_{APP}.acf"));
@@ -200,6 +211,50 @@ fn explain(
     }
 }
 
+/// Steam'deki yayımlanmış en yeni yapı. Birkaç saniye sürer. Kilidi çağıran tutar.
+pub async fn latest(web: &Web, home: &Path) -> Result<u32> {
+    let steam = prepare(home)?;
+    fetch(web, &steam, &mut |_, _| {}).await?;
+    let mut command = command(&steam);
+    command
+        .args(["+login", "anonymous", "+app_info_update", "1"])
+        .args(["+app_info_print", APP, "+quit"]);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("SteamCMD başlatılamadı: {e}"))?;
+    let _tree = Tree::watch(&child, &steam);
+    let mut text = String::new();
+    let out = child.stdout.take().ok_or("Boru yok.")?;
+    let mut out = tokio::io::BufReader::new(out);
+    let read = tokio::io::AsyncReadExt::read_to_string(&mut out, &mut text);
+    let _ = tokio::time::timeout(Duration::from_secs(90), read).await;
+    public_build(&text).ok_or_else(|| "Steam'den güncel sürüm öğrenilemedi.".into())
+}
+
+/// `"branches"` içindeki `"public"` dalının `"buildid"`'si. Depo bilgisinde de "public" geçer ama
+/// orada yapı numarası yoktur.
+fn public_build(text: &str) -> Option<u32> {
+    let branches = &text[text.find("\"branches\"")?..];
+    let public = &branches[branches.find("\"public\"")?..];
+    let public = &public[..public.find('}')?];
+    let build = &public[public.find("\"buildid\"")? + 9..];
+    build.split('"').nth(1)?.parse().ok()
+}
+
+/// SteamCMD'nin klasörünü hazırlar. Servis çöktüyse eski SteamCMD aynı dosyalara yazıyor
+/// olabilir, o kapatılır.
+fn prepare(home: &Path) -> Result<PathBuf> {
+    let steam = home.join("steam");
+    fs::create_dir_all(steam.join("ev")).map_err(|e| format!("SteamCMD klasörü açılamadı: {e}"))?;
+    let old = fs::read(steam.join(MARKER)).ok();
+    if let Some(old) = old.and_then(|text| serde_json::from_slice::<Running>(&text).ok())
+        && old.alive()
+    {
+        end_tree(old.pid());
+    }
+    Ok(steam)
+}
+
 /// Oyunu kurar ya da eksiğini tamamlar, yapı numarasını verir. Beklenirken düşürülürse SteamCMD
 /// kapatılır; inenler durur ve sonraki deneme kaldığı yerden sürer.
 ///
@@ -218,21 +273,13 @@ pub async fn install(
     let have = have.await.unwrap_or(0);
     check_space(free(home), NEEDED.saturating_sub(have))?;
 
-    let steam = home.join("steam");
-    fs::create_dir_all(steam.join("ev")).map_err(|e| format!("SteamCMD klasörü açılamadı: {e}"))?;
-    // Servis çöktüyse eski SteamCMD aynı dosyalara yazıyor olabilir.
-    let marker = steam.join("calisan.json");
-    let old = fs::read(&marker).ok();
-    if let Some(old) = old.and_then(|text| serde_json::from_slice::<Running>(&text).ok())
-        && old.alive()
-    {
-        end_tree(old.pid());
-    }
+    let steam = prepare(home)?;
     let mut trouble = Trouble::last("SteamCMD çalıştırılamadı.");
     for attempt in 1..=TRIES {
         fetch(web, &steam, &mut report).await?;
-        match run(&steam, &game, &marker, free, &mut report).await {
+        match run(&steam, &game, free, &mut report).await {
             Ok(()) => {
+                let _ = fs::remove_file(game.join(SPOILED));
                 return installed(home).ok_or_else(|| {
                     "Steam kurulumun bittiğini söyledi ama dosyalar eksik. Yeniden deneyin.".into()
                 });
@@ -310,6 +357,21 @@ struct Tree {
     marker: PathBuf,
 }
 
+impl Tree {
+    fn watch(child: &tokio::process::Child, steam: &Path) -> Self {
+        let marker = steam.join(MARKER);
+        if let Some(running) = child.id().and_then(Running::of)
+            && let Ok(text) = serde_json::to_vec(&running)
+        {
+            let _ = files::write_atomic(&marker, &text);
+        }
+        Self {
+            pid: child.id(),
+            marker,
+        }
+    }
+}
+
 impl Drop for Tree {
     fn drop(&mut self) {
         if let Some(pid) = self.pid {
@@ -341,23 +403,13 @@ fn end_tree(root: u32) {
     }
 }
 
-async fn run(
-    steam: &Path,
-    game: &Path,
-    marker: &Path,
-    free: fn(&Path) -> Option<u64>,
-    report: &mut impl FnMut(&str, f32),
-) -> Result<(), Trouble> {
+fn command(steam: &Path) -> Command {
     let folder = steam.join("komut");
     let mut command = Command::new(folder.join(COMMAND));
     command
         // Yanlışta soru sormadan çıksın.
         .args(["+@ShutdownOnFailedCommand", "1"])
         .args(["+@NoPromptForPassword", "1"])
-        .arg("+force_install_dir")
-        .arg(game)
-        .args(["+login", "anonymous"])
-        .args(["+app_update", APP, "validate", "+quit"])
         .current_dir(&folder)
         // Kullanıcının kendi Steam'ine karışmasın.
         .env("HOME", steam.join("ev"))
@@ -368,19 +420,29 @@ async fn run(
     hide_window(&mut command);
     #[cfg(unix)]
     command.process_group(0);
+    command
+}
+
+async fn run(
+    steam: &Path,
+    game: &Path,
+    free: fn(&Path) -> Option<u64>,
+    report: &mut impl FnMut(&str, f32),
+) -> Result<(), Trouble> {
+    let mut command = command(steam);
+    command
+        .arg("+force_install_dir")
+        .arg(game)
+        .args(["+login", "anonymous"])
+        // Dal adı verilmezse Steam önceden seçilmiş deneme dalında kalır.
+        .args(["+app_update", APP, "-beta", "public", "validate", "+quit"]);
     report("SteamCMD hazırlanıyor", 0.02);
-    let mut child = command
-        .spawn()
-        .map_err(|e| Trouble::last(format!("SteamCMD başlatılamadı: {e}")))?;
-    let tree = Tree {
-        pid: child.id(),
-        marker: marker.to_owned(),
-    };
-    if let Some(running) = child.id().and_then(Running::of)
-        && let Ok(text) = serde_json::to_vec(&running)
-    {
-        let _ = files::write_atomic(marker, &text);
-    }
+    let mut child = command.spawn().map_err(|e| Trouble {
+        // Az önce yazdığımız dosyayı, o anda açılan başka bir süreç kısa süre elinde tutabilir.
+        again: e.kind() == std::io::ErrorKind::ExecutableFileBusy,
+        text: format!("SteamCMD başlatılamadı: {e}"),
+    })?;
+    let tree = Tree::watch(&child, steam);
     let out = child.stdout.take();
     let mut out = tokio::io::BufReader::new(out.ok_or_else(|| Trouble::last("Boru yok."))?);
     let (mut state, mut failed, mut done) = (None, None, false);
@@ -481,6 +543,15 @@ mod tests {
             let missing = explain(None, None, Some(127), None);
             assert!(missing.text.contains("lib32gcc-s1") && !missing.again);
         }
+    }
+
+    #[test]
+    fn the_public_build_is_found() {
+        let text = "\"depots\" { \"manifests\" { \"public\" { \"gid\" \"1\" } }\n\"branches\"\n{\n\
+                    \t\"public\"\n\t{\n\t\t\"buildid\"\t\t\"27502668\"\n\t}\n\t\"last-month\"\n\t{\n\
+                    \t\t\"buildid\"\t\t\"26921919\"\n\t}\n}";
+        assert_eq!(public_build(text), Some(27_502_668));
+        assert_eq!(public_build("No app info"), None);
     }
 
     #[test]

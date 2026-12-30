@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 use crate::{
     PieceRequest, Result, TileRequest, TileSource, harm, level,
     modtex::{self, Jar},
+    rustmaps::{self, Islands},
     seedmap::Guessed,
 };
 
@@ -191,6 +192,8 @@ pub struct Maps {
     atlases: Mutex<HashMap<Vec<PathBuf>, Weak<Atlas>>>,
     /// Açılmış jar'lar; aynı anda tek jar açılır.
     unpacked: Mutex<HashMap<Jar, Option<PathBuf>>>,
+    /// Rust sunucularınınkiler.
+    islands: Islands,
     events: broadcast::Sender<Event>,
 }
 
@@ -205,6 +208,7 @@ impl Maps {
             pieces: Mutex::default(),
             atlases: Mutex::default(),
             unpacked: Mutex::default(),
+            islands: Islands::default(),
             events,
         }
     }
@@ -359,6 +363,7 @@ impl Maps {
             max_zoom: MAX_ZOOM,
             area: area.flatten(),
             seeded: false,
+            no_build: None,
             spawn: (world == World::Overworld)
                 .then(|| level::spawn(&world_folder(folder)?))
                 .flatten(),
@@ -483,6 +488,7 @@ impl Maps {
                     slot.missed.store(true, Ordering::SeqCst);
                 }
                 lock(&self.pieces).drop_server(server);
+                self.islands.put_away(server);
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -542,13 +548,12 @@ impl Maps {
         folder: &Path,
         spot: Option<Position>,
     ) -> Option<Vec<u8>> {
-        const WIDE: i32 = 1536;
-        const HIGH: i32 = 1024;
+        if rustmaps::data_folder(folder).is_dir() {
+            return self.island_picture(server, folder);
+        }
         // Az önce diske yazılanlar da görünsün.
         self.refresh(server, folder);
         let slot = self.slot(server);
-        let mut out = vec![0; (WIDE * HIGH * 4) as usize];
-        let mut any = false;
         slot.work(|| {
             let map = self.open(server, &slot, folder)?;
             let world = spot.map_or(World::Overworld, |p| p.world);
@@ -568,47 +573,75 @@ impl Maps {
             // Resmin sol üst köşesi, haritanın pikseli olarak.
             let left = x.checked_mul(4)?.checked_sub(WIDE / 2)?;
             let top = z.checked_mul(4)?.checked_sub(HIGH / 2)?;
-            for tz in top.div_euclid(SIDE)..=(top + HIGH - 1).div_euclid(SIDE) {
-                for tx in left.div_euclid(SIDE)..=(left + WIDE - 1).div_euclid(SIDE) {
-                    let Some(tile) = map.tile(world, 0, tx, tz).and_then(|png| decode(&png)) else {
-                        continue;
-                    };
-                    any = true;
-                    for y in 0..SIDE {
-                        let to = tz * SIDE + y - top;
-                        let (from, until) = (
-                            (left - tx * SIDE).max(0),
-                            (left + WIDE - tx * SIDE).min(SIDE),
-                        );
-                        if !(0..HIGH).contains(&to) || from >= until {
-                            continue;
-                        }
-                        let source =
-                            (((y * SIDE + from) * 4) as usize)..(((y * SIDE + until) * 4) as usize);
-                        let start = ((to * WIDE + tx * SIDE + from - left) * 4) as usize;
-                        out[start..start + source.len()].copy_from_slice(&tile[source]);
-                    }
-                }
-            }
-            Some(())
-        })??;
-        any.then(|| encode(&out, WIDE as u32, HIGH as u32))?
+            mosaic(left, top, |tx, tz| map.tile(world, 0, tx, tz))
+        })?
+    }
+
+    /// Bütün ada, ortası resmin ortasında.
+    fn island_picture(&self, server: &ServerId, folder: &Path) -> Option<Vec<u8>> {
+        let map = self.island(server, folder)?;
+        let wide = |zoom: u8| (map.size() * 4) >> zoom;
+        let zoom = (0..map.max_zoom()).find(|zoom| wide(*zoom) <= 1100);
+        let zoom = zoom.unwrap_or(map.max_zoom());
+        let slot = self.slot(server);
+        slot.work(|| mosaic(-WIDE / 2, -HIGH / 2, |x, z| map.tile(zoom, x, z)))?
     }
 
     /// Arayüz kalmadı: parçalar bellekte boşuna durmasın.
     pub fn rest(&self) {
         *lock(&self.pieces) = Pieces::default();
+        self.islands.rest();
+    }
+
+    /// Rust haritası: dosyası yoksa boş.
+    pub fn island_info(&self, server: &ServerId, folder: &Path) -> MapInfo {
+        let map = self.island(server, folder);
+        map.map_or_else(rustmaps::nothing, |map| MapInfo {
+            max_zoom: map.max_zoom(),
+            area: Some(map.area()),
+            no_build: Some(map.no_build_complete()),
+            ..rustmaps::nothing()
+        })
+    }
+
+    pub fn refresh_island(&self, server: &ServerId, folder: &Path, watched: bool) {
+        let look = || (self.islands).refresh(server, folder, watched, &self.events);
+        self.slot(server).work(look);
+    }
+
+    /// Minecraft sunucusunda ve öteki dünyalarda `None`.
+    fn wanted_island(
+        &self,
+        server: &ServerId,
+        folder: &Path,
+        world: World,
+    ) -> Option<Arc<slice_rustmap::RustMap>> {
+        let rust = world == World::Overworld && rustmaps::data_folder(folder).is_dir();
+        rust.then(|| self.island(server, folder))?
+    }
+
+    fn island(&self, server: &ServerId, folder: &Path) -> Option<Arc<slice_rustmap::RustMap>> {
+        let slot = self.slot(server);
+        slot.work(|| self.islands.map(server, folder, &self.events))?
     }
 
     /// Kapatılan kayıt atılır; sunucu duruyorsa harita sonraki istekte yeniden açılır.
     pub fn forget(&self, server: &ServerId) {
         lock(&self.slots).remove(server);
+        self.islands.forget(server);
     }
 }
 
 impl TileSource for Maps {
     fn tile(&self, request: &TileRequest) -> Option<Vec<u8>> {
         let slot = self.slot(&request.server);
+        if rustmaps::data_folder(&request.folder).is_dir() {
+            if request.world != World::Overworld {
+                return None;
+            }
+            let map = self.island(&request.server, &request.folder)?;
+            return slot.work(|| map.tile(request.zoom, request.x, request.z))?;
+        }
         slot.work(|| {
             let map = self.open(&request.server, &slot, &request.folder)?;
             map.tile(request.world, request.zoom, request.x, request.z)
@@ -623,8 +656,31 @@ impl TileSource for Maps {
         })?
     }
 
+    fn no_build(&self, request: &TileRequest) -> Option<Vec<u8>> {
+        let map = self.wanted_island(&request.server, &request.folder, request.world)?;
+        let draw = || map.no_build(request.zoom, request.x, request.z);
+        self.slot(&request.server).work(draw)?
+    }
+
+    fn ground(&self, request: &PieceRequest) -> Option<Vec<u8>> {
+        let map = self.wanted_island(&request.server, &request.folder, request.world)?;
+        let draw = || map.ground(request.x, request.z);
+        self.slot(&request.server).work(draw)?
+    }
+
     fn piece(&self, request: &PieceRequest) -> Option<Bytes> {
         let slot = self.slot(&request.server);
+        if rustmaps::data_folder(&request.folder).is_dir() {
+            if request.world != World::Overworld {
+                return None;
+            }
+            let map = self.island(&request.server, &request.folder)?;
+            let piece = slot.work(|| match request.far {
+                true => map.far(request.x, request.z),
+                false => map.solid(request.x, request.z),
+            })?;
+            return Some(piece?.write().into());
+        }
         slot.work(|| {
             let spot = Spot {
                 server: request.server.clone(),
@@ -664,6 +720,9 @@ impl TileSource for Maps {
     }
 
     fn atlas(&self, server: &ServerId, folder: &Path) -> Option<Vec<u8>> {
+        if rustmaps::data_folder(folder).is_dir() {
+            return Some(slice_rustmap::atlas());
+        }
         let slot = self.slot(server);
         slot.work(|| match self.open(server, &slot, folder) {
             Some(map) => map.atlas().png(),
@@ -687,6 +746,39 @@ impl Slot {
         let _busy = self.busy.read().unwrap_or_else(PoisonError::into_inner);
         (!self.closed.load(Ordering::SeqCst)).then(job)
     }
+}
+
+/// Yedek resminin boyu, piksel.
+const WIDE: i32 = 1536;
+const HIGH: i32 = 1024;
+
+/// Karolardan tek resim; `left` ve `top` sol üst köşenin haritadaki pikseli. Hiç karo yoksa `None`.
+fn mosaic(left: i32, top: i32, tile: impl Fn(i32, i32) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let mut out = vec![0; (WIDE * HIGH * 4) as usize];
+    let mut any = false;
+    for tz in top.div_euclid(SIDE)..=(top + HIGH - 1).div_euclid(SIDE) {
+        for tx in left.div_euclid(SIDE)..=(left + WIDE - 1).div_euclid(SIDE) {
+            let Some(tile) = tile(tx, tz).and_then(|png| decode(&png)) else {
+                continue;
+            };
+            any = true;
+            for y in 0..SIDE {
+                let to = tz * SIDE + y - top;
+                let (from, until) = (
+                    (left - tx * SIDE).max(0),
+                    (left + WIDE - tx * SIDE).min(SIDE),
+                );
+                if !(0..HIGH).contains(&to) || from >= until {
+                    continue;
+                }
+                let source =
+                    (((y * SIDE + from) * 4) as usize)..(((y * SIDE + until) * 4) as usize);
+                let start = ((to * WIDE + tx * SIDE + from - left) * 4) as usize;
+                out[start..start + source.len()].copy_from_slice(&tile[source]);
+            }
+        }
+    }
+    any.then(|| encode(&out, WIDE as u32, HIGH as u32))?
 }
 
 fn every_tile(map: &Map, world: World) -> Vec<Tile> {

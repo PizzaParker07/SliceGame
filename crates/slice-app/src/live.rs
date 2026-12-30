@@ -10,15 +10,15 @@ use slice_proto::{
 };
 
 use crate::{
-    art::{Art, face},
+    art::{Art, badge, face},
     backups::Backups,
     data::{Person, Stack},
     game::slider_change,
     harms::Harms,
-    link::{Link, News, TileAsk},
+    link::{Layer, Link, News, TileAsk},
     map::{Room, Spot, View, Walker},
     plugins::Plugins,
-    shell::{Field, LineKind, Page, Shell},
+    shell::{Field, LineKind, Page, Shell, for_rust},
     solid::Deep,
     sound::{self, Sound},
     tiles::Tiles,
@@ -75,6 +75,9 @@ pub struct Live {
     pub tiles: Tiles,
     /// Gezilmemiş yerler: tohumdan hesaplanan, altta duran katman.
     pub seed: Tiles,
+    /// Rust: ev kurulamayan yerler.
+    pub ban: Tiles,
+    pub show_ban: bool,
     /// Tohum haritası için kalan sorma hakkı (üç boyut birlikte).
     patience: u32,
     /// Yapıların en son sorulduğu alan.
@@ -182,6 +185,8 @@ impl Live {
             maps: [None; 3],
             tiles: Tiles::default(),
             seed: Tiles::distant(),
+            ban: Tiles::distant(),
+            show_ban: false,
             patience: PATIENCE,
             asked_places: [[0; 4]; 3],
             backups: Backups::default(),
@@ -322,14 +327,19 @@ impl Live {
         }
     }
 
-    fn ask_tiles(&mut self, dim: usize, tiles: Vec<Tile>, seed: bool) {
+    /// Sunucunun inşaat yasağı haritası var mı?
+    pub fn bans_builds(&self) -> bool {
+        self.maps[0].is_some_and(|m| m.no_build.is_some())
+    }
+
+    fn ask_tiles(&mut self, dim: usize, tiles: Vec<Tile>, layer: Layer) {
         let Some(server) = &self.current else { return };
         for tile in tiles {
             self.link.tile(TileAsk {
                 server: server.clone(),
                 world: WORLDS[dim],
                 tile,
-                seed,
+                layer,
             });
         }
     }
@@ -382,7 +392,8 @@ impl Shell {
         let text = self.text(Field::Plugin).to_owned();
         let Some(live) = &mut self.live else { return };
         if live.status == Status::Online && live.current.is_some() {
-            for dim in 0..3 {
+            let rust = live.server().is_some_and(|s| s.game == Game::Rust);
+            for dim in 0..if rust { 1 } else { 3 } {
                 // Tohum haritası arka planda hazırlanır, haberi gelmez; bir süre arada bir sorulur.
                 let seeding = live.maps[dim].is_some_and(|m| !m.seeded) && live.patience > 0;
                 if (live.area(dim).is_none() || seeding) && frame.is_multiple_of(150) {
@@ -392,21 +403,29 @@ impl Shell {
                 if let Some(tile) = live.cover(dim)
                     && live.tiles.request(dim, tile)
                 {
-                    live.ask_tiles(dim, vec![tile], false);
+                    live.ask_tiles(dim, vec![tile], Layer::Real);
                 }
                 if let Some(tile) = live.cover(dim)
                     && live.maps[dim].is_some_and(|m| m.seeded)
                     && live.seed.request(dim, tile)
                 {
-                    live.ask_tiles(dim, vec![tile], true);
+                    live.ask_tiles(dim, vec![tile], Layer::Seed);
                 }
             }
             if live.area(dim).is_some() {
                 let wanted = live.tiles.want(dim, &view, area, live.most(dim));
-                live.ask_tiles(dim, wanted, false);
+                live.ask_tiles(dim, wanted, Layer::Real);
                 if live.maps[dim].is_some_and(|m| m.seeded) {
                     let wanted = live.seed.want(dim, &view, area, live.most(dim));
-                    live.ask_tiles(dim, wanted, true);
+                    live.ask_tiles(dim, wanted, Layer::Seed);
+                }
+                if live.show_ban && live.bans_builds() {
+                    let wanted = live.ban.want(dim, &view, area, live.most(dim));
+                    live.ask_tiles(dim, wanted, Layer::Ban);
+                }
+                // Rust sunucusu önemli yerlerini açıldıktan biraz sonra öğrenir, haberi gelmez.
+                if rust && live.places[dim].is_empty() && frame.is_multiple_of(300) {
+                    live.asked_places[dim] = [0; 4];
                 }
                 if live.show_places {
                     live.ask_places(dim, &view, area);
@@ -470,6 +489,7 @@ impl Shell {
             .take_trash()
             .into_iter()
             .chain(live.seed.take_trash())
+            .chain(live.ban.take_trash())
         {
             cx.drop_image(picture, None);
         }
@@ -487,6 +507,7 @@ impl Shell {
                 live.creating = false;
                 live.tiles.forget_asks();
                 live.seed.forget_asks();
+                live.ban.forget_asks();
                 if let Some(deep) = &mut live.deep {
                     deep.forget_asks();
                 }
@@ -496,10 +517,10 @@ impl Shell {
             News::Offline(why) => live.status = Status::Trouble(why.into()),
             News::Tile(ask, got) => {
                 if Some(&ask.server) == live.current.as_ref() {
-                    let layer = if ask.seed {
-                        &mut live.seed
-                    } else {
-                        &mut live.tiles
+                    let layer = match ask.layer {
+                        Layer::Real => &mut live.tiles,
+                        Layer::Seed => &mut live.seed,
+                        Layer::Ban => &mut live.ban,
                     };
                     layer.arrive(dim_of(ask.world), ask.tile, got);
                 }
@@ -507,6 +528,11 @@ impl Shell {
             News::Solid(server, world, at, far, got) => {
                 if let Some(deep) = &mut live.deep {
                     deep.arrive((&server, world), (at, far), got, self.turn);
+                }
+            }
+            News::Drape(server, at, got) => {
+                if let Some(deep) = &mut live.deep {
+                    deep.drape(&server, at, got, self.turn);
                 }
             }
             News::Atlas(server, atlas) => {
@@ -650,6 +676,16 @@ impl Shell {
                 if first {
                     self.views[dim] = opening(room, at);
                 }
+                // Rust adası bir bakışta görünsün; karolar metrede 4 noktadır.
+                let size = live.server().and_then(|s| s.world_size);
+                if let Some(size) = size {
+                    let view = &mut self.views[dim];
+                    view.near = 7.0;
+                    if first {
+                        view.center = (0.0, 0.0);
+                        view.scale = self.area.0.min(self.area.1) / (size as f32 * 1.08);
+                    }
+                }
             }
             _ => {}
         }
@@ -791,7 +827,9 @@ impl Shell {
                 // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
                 if opened {
                     sound::play(Sound::Ready);
-                    live.ask(Ask::GameSettings { server: id }, Wait::Game);
+                    if live.server().is_some_and(|s| s.game == Game::Minecraft) {
+                        live.ask(Ask::GameSettings { server: id }, Wait::Game);
+                    }
                 }
             }
             None => live.servers.push(server),
@@ -814,6 +852,7 @@ impl Shell {
         if let Some(live) = &mut self.live {
             live.tiles.clear();
             live.seed.clear();
+            live.ban.clear();
             live.patience = PATIENCE;
             live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
@@ -861,13 +900,12 @@ impl Shell {
             Wait::History,
         );
         live.ask(Ask::Players { server: id }, Wait::Players);
+        let rust = live.server().is_some_and(|s| s.game == Game::Rust);
+        live.tiles.sea = rust;
         if let Some(server) = live.current.clone() {
-            live.ask(
-                Ask::Backups {
-                    server: server.clone(),
-                },
-                Wait::Backups,
-            );
+            live.ask(Ask::Backups { server }, Wait::Backups);
+        }
+        if let Some(server) = live.current.clone().filter(|_| !rust) {
             live.ask(
                 Ask::Plugins {
                     server: server.clone(),
@@ -894,7 +932,13 @@ impl Shell {
             );
             live.ask(Ask::Textures { server }, Wait::Textures);
         }
-        (0..3).for_each(|dim| live.ask_map(dim));
+        (0..if rust { 1 } else { 3 }).for_each(|dim| live.ask_map(dim));
+        if rust {
+            self.dim = 0;
+            if !for_rust(self.page) {
+                self.page = Page::Map;
+            }
+        }
     }
 
     pub fn create_server(&mut self) {
@@ -1079,14 +1123,18 @@ impl Shell {
 
     /// Gelen listeyle eşitler. Çıkanın yeri korunur ki seçimler kaymasın.
     fn seat(&mut self, players: Vec<Player>) {
+        let rust = self.on_rust();
         let mut here = Vec::new();
         for player in players {
-            let i = self.find_person(&player.name);
+            let i = self.find_player(&player, rust);
             here.push(i);
             self.gone.retain(|g| *g != i);
             let person = &mut self.people[i];
             person.minutes = (now_ms().saturating_sub(player.joined_ms) / 60_000) as u32;
-            person.hearts = player.health.map(tenth);
+            // Rust'ta can 100 üzerindendir.
+            let full = if rust { 5.0 } else { 1.0 };
+            person.hearts = player.health.map(|h| tenth(h / full));
+            person.ping = player.ping;
             person.food = player.food.map(|f| tenth(f as f32));
             person.level = player.level;
             person.progress = player.progress.unwrap_or(0.0);
@@ -1122,16 +1170,39 @@ impl Shell {
         }
     }
 
+    /// Rust'ta iki kişinin adı aynı olabilir ve ad değişebilir; kişiyi SteamID ayırır.
+    fn find_player(&mut self, player: &Player, rust: bool) -> usize {
+        let Some(id) = player.uuid.as_ref().filter(|_| rust) else {
+            return self.find_person(&player.name);
+        };
+        let known = |p: &Person| p.steam.as_ref() == Some(id);
+        let i = self.people.iter().position(known).unwrap_or_else(|| {
+            let free = |p: &Person| p.name == player.name && p.steam.is_none();
+            let i = self.people.iter().position(free);
+            i.unwrap_or_else(|| self.add_person(&player.name))
+        });
+        self.people[i].steam = Some(id.clone());
+        self.people[i].name = player.name.clone().into();
+        i
+    }
+
     fn find_person(&mut self, name: &str) -> usize {
         if let Some(i) = self.people.iter().position(|p| p.name == name) {
             return i;
         }
+        self.add_person(name)
+    }
+
+    fn add_person(&mut self, name: &str) -> usize {
+        let rust = self.on_rust();
         let i = self.people.len();
         self.people.push(Person::stranger(name));
         self.walkers.push(Walker::new((0.0, 0.0)));
         self.speech.push(None);
-        self.art.faces.push(face(seed(name)));
-        if let Some(live) = &mut self.live {
+        let look = if rust { badge } else { face };
+        self.art.faces.push(look(seed(name)));
+        // Minecraft yüzü yalnızca Minecraft oyuncusunun olur.
+        if let Some(live) = self.live.as_mut().filter(|_| !rust) {
             live.link.face(name.to_owned().into());
         }
         self.gone.push(i);
@@ -1181,6 +1252,7 @@ pub fn opening(room: Room, center: Spot) -> View {
         scale: 6.0,
         room,
         loose: true,
+        near: 40.0,
     }
 }
 

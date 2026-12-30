@@ -35,6 +35,7 @@ use crate::{
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
+    rustmaps,
     seedmap::SeedMaps,
     software::{self, Release},
     steam, textures,
@@ -59,6 +60,8 @@ pub struct Config {
     pub free_space: fn(&Path) -> Option<u64>,
     /// Eklenti dosyası kilitli mi? İşletim sisteminin verdiği hataya ek; testler için.
     pub plugin_locked: fn(&Path) -> bool,
+    /// Rust sunucusunun oyun portu da yalnız bu bilgisayara açılsın; testler için.
+    pub local_only: bool,
 }
 
 impl Config {
@@ -70,6 +73,7 @@ impl Config {
             stop_after: Duration::from_secs(90),
             free_space: |path| fs4::available_space(path).ok(),
             plugin_locked: |_| false,
+            local_only: false,
         }
     }
 }
@@ -130,6 +134,8 @@ pub struct Data {
     pub backup_tried: Option<Instant>,
     /// Süreç varken dolu: başlarken yüklediği eklentiler.
     pub loaded: Option<Loaded>,
+    /// Rust: sonraki kurulum, dosyalar tamam olsa da en yenisini alsın.
+    pub refresh: bool,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -241,6 +247,36 @@ impl Instance {
 
     pub fn data(&self) -> &Mutex<Data> {
         &self.data
+    }
+
+    /// Servis çökerse açık kalan süreç tanınsın.
+    pub fn remember(&self, pid: Option<u32>) {
+        if let Some(running) = pid.and_then(Running::of)
+            && let Ok(text) = serde_json::to_vec(&running)
+            && let Err(e) = files::write_atomic(&self.folder.join(RUNNING), &text)
+        {
+            eprintln!("{e}");
+        }
+    }
+
+    pub fn forget(&self) {
+        let _ = fs::remove_file(self.folder.join(RUNNING));
+    }
+
+    /// Rust sunucusu sürümünü açılınca söyler.
+    pub fn learn_version(&self, version: &str) {
+        let mut data = self.lock();
+        match &mut data.record.installed {
+            Some(installed) if installed.version != version => {
+                installed.version = version.to_owned();
+            }
+            _ => return,
+        }
+        if let Err(e) = self.save(&data.record) {
+            eprintln!("{e}");
+        }
+        let state = data.state.clone();
+        self.set(&mut data, state);
     }
 
     pub fn mark_saving_off(&self, off: bool) {
@@ -364,6 +400,17 @@ impl Instance {
         let mut data = self.lock();
         if matches!(data.state, State::Starting { .. }) {
             self.set(&mut data, State::Running { since_ms: now_ms() });
+        }
+    }
+
+    /// Açılışın aşaması.
+    pub fn show_step(&self, step: &str) {
+        let mut data = self.lock();
+        if let State::Starting { step: old } = &data.state
+            && old.as_deref() != Some(step)
+        {
+            let step = Some(step.to_owned());
+            self.set(&mut data, State::Starting { step });
         }
     }
 
@@ -596,6 +643,13 @@ impl Service {
     async fn map(&self, id: ServerId, world: World) -> Result<MapInfo> {
         let folder = self.map_folder(&id).ok_or("Böyle bir sunucu yok.")?;
         let maps = self.maps();
+        if self.instance(&id)?.game == Game::Rust {
+            if world != World::Overworld {
+                return Ok(rustmaps::nothing());
+            }
+            let info = tokio::task::spawn_blocking(move || maps.island_info(&id, &folder));
+            return info.await.map_err(|_| "Harita okunamadı.".into());
+        }
         let (drawer, server, place) = (maps.clone(), id.clone(), folder.clone());
         let seeded = self.seeded(&self.instance(&id)?, world);
         let info = tokio::task::spawn_blocking(move || maps.info(&id, &folder, world))
@@ -626,6 +680,12 @@ impl Service {
             }
             for instance in self.all() {
                 if instance.game == Game::Rust {
+                    let maps = self.maps();
+                    let look = move || {
+                        let watched = instance.map_watched();
+                        maps.refresh_island(&instance.id, &instance.folder, watched);
+                    };
+                    let _ = tokio::task::spawn_blocking(look).await;
                     continue;
                 }
                 let open = matches!(
@@ -733,13 +793,18 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
-            Ask::Kick { server, .. }
-            | Ask::Ban { server, .. }
-            | Ask::Unban { server, .. }
-            | Ask::Bans { server } => {
-                self.instance(&server)?;
-                Err("Bu işlem henüz yapılamıyor.".into())
-            }
+            Ask::Kick {
+                server,
+                player,
+                reason,
+            } => self.kick(&server, &player, reason.as_deref()).await,
+            Ask::Ban {
+                server,
+                player,
+                reason,
+            } => self.ban(&server, &player, reason.as_deref()).await,
+            Ask::Unban { server, player } => self.unban(&server, &player).await,
+            Ask::Bans { server } => self.bans(&server).await,
             // Rust servisi yazılana kadar boş.
             Ask::Things { server } => {
                 self.instance(&server)?;
@@ -804,7 +869,9 @@ impl Service {
         if seed.is_some_and(|s| s.chars().count() > 100 || s.chars().any(char::is_control)) {
             return Err("Tohum en çok 100 karakterlik tek satır olabilir.".into());
         }
-        check_limits(new.port, new.slots, new.memory_mb)?;
+        // Rust sunucusuna bellek sınırı verilemiyor.
+        let memory = land.is_none().then_some(new.memory_mb);
+        check_limits(new.port, new.slots, memory)?;
         let mut servers = self
             .0
             .servers
@@ -889,7 +956,8 @@ impl Service {
         record.port = change.port.unwrap_or(record.port);
         record.slots = change.slots.unwrap_or(record.slots);
         record.memory_mb = change.memory_mb.unwrap_or(record.memory_mb);
-        check_limits(record.port, record.slots, record.memory_mb)?;
+        let memory = (instance.game == Game::Minecraft).then_some(record.memory_mb);
+        check_limits(record.port, record.slots, memory)?;
         check_port(&servers, id, record.port)?;
         let mut data = instance.lock();
         not_restoring(&data)?;
@@ -1137,6 +1205,8 @@ impl Service {
 
     fn start(&self, instance: &Arc<Instance>) -> Result<Reply> {
         self.not_closing()?;
+        // Kendi kilidinden önce: iki sunucu birbirini beklemesin.
+        let replacing = instance.game == Game::Rust && self.game_files_busy(&instance.id);
         let mut data = instance.lock();
         match data.state {
             State::Stopped | State::Crashed { .. } | State::Failed { .. } | State::NeedsEula => {}
@@ -1161,14 +1231,16 @@ impl Service {
             self.begin_install(instance, &mut data, None);
             return Ok(Reply::Done);
         }
+        if replacing {
+            return Err(
+                "Rust'ın ortak dosyaları kuruluyor ya da güncelleniyor. Bitmesini bekleyin.".into(),
+            );
+        }
         if instance.game == Game::Minecraft && !instance.eula_accepted() {
             if data.state != State::NeedsEula {
                 instance.set(&mut data, State::NeedsEula);
             }
             return Err("Önce Minecraft EULA'sını onaylamanız gerekiyor.".into());
-        }
-        if instance.game == Game::Rust {
-            return Err("Rust sunucuları henüz açılamıyor.".into());
         }
         let (send, receive) = mpsc::channel(64);
         data.input = Some(send);
@@ -1179,7 +1251,14 @@ impl Service {
     }
 
     async fn run(self, instance: Arc<Instance>, mut input: mpsc::Receiver<Input>) {
-        let state = match self.launch(&instance).await {
+        let launched = match instance.game {
+            Game::Minecraft => self.launch(&instance).await,
+            Game::Rust => {
+                let state = self.run_rust(&instance, &mut input).await;
+                return self.settle_run(&instance, state).await;
+            }
+        };
+        let state = match launched {
             Ok(child) => {
                 let (service, started) = (self.clone(), instance.clone());
                 tokio::spawn(async move { service.publish_plugins(&started).await });
@@ -1190,21 +1269,20 @@ impl Service {
                     }
                     service.settle_world(started).await;
                 });
-                let marker = instance.folder.join(RUNNING);
-                if let Some(running) = child.id().and_then(Running::of)
-                    && let Ok(text) = serde_json::to_vec(&running)
-                    && let Err(e) = files::write_atomic(&marker, &text)
-                {
-                    eprintln!("{e}");
-                }
+                instance.remember(child.id());
                 let stop_after = self.0.config.stop_after;
                 let state = process::supervise(&instance, child, &mut input, stop_after).await;
                 settled.abort();
-                let _ = fs::remove_file(marker);
+                instance.forget();
                 state
             }
             Err(reason) => State::Crashed { reason },
         };
+        self.settle_run(&instance, state).await;
+    }
+
+    /// Süreç bitti: sonucu duyurur, istendiyse yeniden başlatır.
+    async fn settle_run(&self, instance: &Arc<Instance>, state: State) {
         // Oyun dosyaları bıraktı: bekleyen eklenti değişiklikleri şimdi uygulanır.
         let settled = instance.clone();
         let _ = tokio::task::spawn_blocking(move || settle_changes(&settled)).await;
@@ -1218,14 +1296,14 @@ impl Service {
             instance.set(&mut data, state);
             std::mem::take(&mut data.restart)
         };
-        self.publish_plugins(&instance).await;
+        self.publish_plugins(instance).await;
         // Kapanış yedeği yarıda bıraktırdı; iş birazdan biter.
         let mut waits = 0;
         while again && instance.lock().busy.is_some() && waits < 600 {
             waits += 1;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if again && let Err(e) = self.start(&instance) {
+        if again && let Err(e) = self.start(instance) {
             instance.say(LineKind::Error, format!("Yeniden başlatılamadı: {e}"));
         }
     }
@@ -1237,7 +1315,7 @@ impl Service {
         };
         if let Some(orphan) = orphan.filter(|o| o.alive()) {
             instance.say(LineKind::Warn, "Önceki süreç kapatılıyor.".into());
-            orphan.close(self.0.config.stop_after).await;
+            self.close_orphan(instance, orphan).await;
         }
         let installed = record.installed.as_ref().ok_or("Sunucu kurulu değil.")?;
         let java = self.ensure_java(installed.java, |_| {}).await?;
@@ -1328,10 +1406,10 @@ impl Service {
                     return Err("Sunucu zaten kapalı.".into());
                 };
                 instance.set(&mut data, State::Stopping);
-                let (instance, patience) = (instance.clone(), self.0.config.stop_after);
+                let instance = instance.clone();
                 let service = self.clone();
                 tokio::spawn(async move {
-                    orphan.close(patience).await;
+                    service.close_orphan(&instance, orphan).await;
                     let again = {
                         let mut data = instance.lock();
                         instance.set(&mut data, instance.resting());
@@ -1373,7 +1451,7 @@ impl Service {
         Ok(Reply::Done)
     }
 
-    fn input(&self, id: &ServerId) -> Result<mpsc::Sender<Input>> {
+    pub(crate) fn input(&self, id: &ServerId) -> Result<mpsc::Sender<Input>> {
         let instance = self.instance(id)?;
         let input = instance.lock().input.clone();
         input.ok_or_else(|| "Sunucu kapalı.".into())
@@ -1478,6 +1556,7 @@ impl Data {
             busy: None,
             backup_tried: None,
             loaded: None,
+            refresh: false,
             invite_only: false,
             tps: None,
             restart: false,
@@ -1603,13 +1682,16 @@ fn checked_name(name: &str) -> Result<String> {
     Ok(name.into())
 }
 
-fn check_limits(port: u16, slots: u32, memory_mb: u32) -> Result<()> {
+fn check_limits(port: u16, slots: u32, memory_mb: Option<u32>) -> Result<()> {
     if port < 1024 {
         return Err("Port 1024 ile 65535 arasında olmalı.".into());
     }
     if !(1..=10_000).contains(&slots) {
         return Err("Oyuncu sayısı 1 ile 10000 arasında olmalı.".into());
     }
+    let Some(memory_mb) = memory_mb else {
+        return Ok(());
+    };
     if memory_mb < 512 {
         return Err("Bellek en az 512 MB olmalı.".into());
     }

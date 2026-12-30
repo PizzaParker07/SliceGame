@@ -51,6 +51,22 @@ pub struct PieceRequest {
     pub z: i32,
 }
 
+impl PieceRequest {
+    /// Tahminsiz istek.
+    pub fn new(server: ServerId, folder: PathBuf, world: World, far: bool, x: i32, z: i32) -> Self {
+        Self {
+            server,
+            folder,
+            world,
+            far,
+            guess: None,
+            stop: Arc::default(),
+            x,
+            z,
+        }
+    }
+}
+
 /// Harita karosu çizen ve 3B parça ören bölüm. Hepsi engelleyen işlere ayrılmış iş
 /// parçacığında çağrılır.
 pub trait TileSource: Send + Sync + 'static {
@@ -60,6 +76,14 @@ pub trait TileSource: Send + Sync + 'static {
     fn piece(&self, request: &PieceRequest) -> Option<Bytes>;
     /// Özgün dokulu yakın karo, 512×512 PNG; dokular inmemişse `None`.
     fn close(&self, request: &PieceRequest) -> Option<Vec<u8>>;
+    /// Rust'ta inşaat yasağı olan yerler, saydam PNG.
+    fn no_build(&self, _request: &TileRequest) -> Option<Vec<u8>> {
+        None
+    }
+    /// Rust'ta zoom 0 karosunun ağaçsız ve kayasız hâli.
+    fn ground(&self, _request: &PieceRequest) -> Option<Vec<u8>> {
+        None
+    }
     /// Parçaların dokusu, PNG. Dünya yokken de vardır.
     fn atlas(&self, server: &ServerId, folder: &std::path::Path) -> Option<Vec<u8>>;
 }
@@ -97,6 +121,14 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         .route(
             "/v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{file}",
             get(tile),
+        )
+        .route(
+            "/v1/servers/{server}/worlds/{world}/nobuild/{zoom}/{x}/{file}",
+            get(no_build),
+        )
+        .route(
+            "/v1/servers/{server}/worlds/{world}/ground/{x}/{file}",
+            get(ground),
         )
         .route(
             "/v1/servers/{server}/worlds/{world}/solid/{x}/{file}",
@@ -218,6 +250,11 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                         ask:
                             Ask::Inventory { .. }
                             | Ask::Map { .. }
+                            | Ask::Kick { .. }
+                            | Ask::Ban { .. }
+                            | Ask::Unban { .. }
+                            | Ask::Bans { .. }
+                            | Ask::Things { .. }
                             | Ask::Delete { .. }
                             | Ask::Allow { .. }
                             | Ask::Harms { .. }
@@ -391,12 +428,41 @@ async fn backup_picture(
     }
 }
 
-async fn tile(
-    State(api): State<Arc<Api>>,
-    headers: HeaderMap,
-    Path((server, world, zoom, x, file)): Path<(String, String, u8, i32, String)>,
-) -> Response {
+/// Karonun adresi: sunucu, dünya, zoom, x ve uzantısıyla z.
+type Address = Path<(String, String, u8, i32, String)>;
+
+async fn tile(State(api): State<Arc<Api>>, headers: HeaderMap, address: Address) -> Response {
+    draw_tile(&api, &headers, address, |tiles, request| {
+        tiles.tile(request)
+    })
+    .await
+}
+
+async fn no_build(State(api): State<Arc<Api>>, headers: HeaderMap, address: Address) -> Response {
+    draw_tile(&api, &headers, address, |tiles, request| {
+        tiles.no_build(request)
+    })
+    .await
+}
+
+async fn ground(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> Response {
     if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(request) = piece_request(&api, spot, ".png") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tiles = api.tiles.clone();
+    in_turn(&api.near, "image/png", move || tiles.ground(&request)).await
+}
+
+async fn draw_tile(
+    api: &Api,
+    headers: &HeaderMap,
+    Path((server, world, zoom, x, file)): Address,
+    draw: fn(&dyn TileSource, &TileRequest) -> Option<Vec<u8>>,
+) -> Response {
+    if !api.trusts(headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let request = || {
@@ -415,7 +481,7 @@ async fn tile(
     };
     let queue = if zoom <= 2 { &api.near } else { &api.far };
     let tiles = api.tiles.clone();
-    in_turn(queue, "image/png", move || tiles.tile(&request)).await
+    in_turn(queue, "image/png", move || draw(&*tiles, &request)).await
 }
 
 /// Yolun son üç parçası: dünya, x ve uzantısıyla z.

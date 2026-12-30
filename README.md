@@ -1,8 +1,8 @@
 # SliceGame
 
-Birden fazla oyunu destekleyen oyun sunucusu yöneticisi. Minecraft çalışıyor, Rust yapılıyor. Arayüz native Rust ile, [GPUI](https://gpui.rs) üzerinde.
+Birden fazla oyunu destekleyen oyun sunucusu yöneticisi. Minecraft ve Rust. Arayüz native Rust ile, [GPUI](https://gpui.rs) üzerinde.
 
-> **Durum:** Geliştiriliyor. Minecraft sunucusu kurar, yönetir ve haritasını gösterir. Rust desteği henüz yok.
+> **Durum:** Geliştiriliyor. Minecraft sunucusu kurar, yönetir ve haritasını gösterir. Rust sunucusu kurar, açar, haritasını 2B ve 3B gösterir, yedekler ve günceller.
 
 ![Harita](docs/gorseller/harita.png)
 
@@ -31,6 +31,8 @@ Alttaki dock ile gezilir. Haritada sürükle ve tekerlekle yakınlaş; yüze tı
 - `crates/slice-app`: Arayüz. Servise bağlanır; `--ornek` ile sunucusuz gezilir.
 - `crates/slice-service`: Paper kurar, çalıştırır ve izler.
 - `crates/slice-mcmap`: Dünya dosyasından harita çizer.
+- `crates/slice-rustmap`: Rust oyununun haritasını çizer.
+- `crates/slice-seed`: Minecraft dünyasını tohumdan hesaplar.
 - `crates/slice-proto`: Arayüz ile servisin ortak dili.
 - `crates/slice-map`, `tools/harita`: Rust oyunu için ilk denemeler. Uygulama kullanmaz.
 - `docs`: Mimari, görsel dil, tasarım taslakları ve kararlar.
@@ -46,8 +48,9 @@ Geist ve Geist Mono (OFL), Phosphor simgeleri (MIT). Yüzler, eşyalar ve harita
 ## Hangi adreslere bağlanır?
 
 - Sunucu, Java ve eklenti dosyaları: PaperMC, Mojang, Fabric, Forge, NeoForge, Adoptium, Modrinth.
+- Rust sunucusu: Valve'ın SteamCMD'si ve Steam.
 - Oyuncu yüzleri: oyuncunun adı ya da kimliği Mojang'a sorulur.
 - Özgün dokular: yalnızca sen "İndir" deyince, Mojang'dan.
 - Eşya simgeleri: mcitemgallery.com.
 
-SliceGame'in Mojang ya da Microsoft ile bağlantısı yoktur. Sunucu verilerin hiçbir yere yüklenmez.
+SliceGame'in Mojang, Microsoft, Facepunch ya da Valve ile bağlantısı yoktur. Sunucu verilerin hiçbir yere yüklenmez.

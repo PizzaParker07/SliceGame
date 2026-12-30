@@ -482,7 +482,7 @@ impl Shell {
             // Dünya henüz üretilmedi: harita gelene kadar ada durur.
             State::Running { .. } if !self.charted() => card
                 .child(title(30., "Harita hazırlanıyor"))
-                .child(note("Dünyanın tohumu okunuyor. Harita birazdan burada görünecek.")),
+                .child(note("Dünya okunuyor. Harita birazdan burada görünecek.")),
             State::Running { .. } => return None,
             State::Installing { step, done } => card
                 .child(title(30., format!("{} kuruluyor", server.name)))
@@ -696,7 +696,9 @@ impl Shell {
             .child(note(
                 "Açık sunucuda değişiklik yeniden başlatınca geçerli olur.",
             ));
-        let guests = self.guests_card(server.invite_only, window, cx);
+        // Rust'ta izin listesi eklenti ister.
+        let guests = (server.game == Game::Minecraft)
+            .then(|| self.guests_card(server.invite_only, window, cx));
         let power = self
             .glass(30.)
             .relative()
@@ -801,6 +803,27 @@ impl Shell {
                         })),
                     )
             });
+        let refresh = (server.game == Game::Rust && closed).then(|| {
+            self.glass(30.)
+                .relative()
+                .p(px(30.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(title(25., "Oyunu güncelle"))
+                .child(note(
+                    "Rust güncellenince oyuncular eski sunucuya giremez. Bütün Rust sunucuların kapalı olmalı; önce hepsinin yedeği alınır.",
+                ))
+                .child(
+                    calm("refresh", "Steam'den güncelle").on_click(cx.listener(|this, _, _, cx| {
+                        this.order(|server| Ask::Update {
+                            server,
+                            version: None,
+                        });
+                        cx.notify();
+                    })),
+                )
+        });
         let typed = self.text(Field::Erase) == server.name;
         let erase = self
             .glass(30.)
@@ -872,9 +895,9 @@ impl Shell {
                     .flex()
                     .items_start()
                     .gap(px(16.))
-                    .child(column().child(power).children(move_up))
+                    .child(column().child(power).children(move_up).children(refresh))
                     .child(column().child(left))
-                    .child(column().child(guests).child(erase)),
+                    .child(column().children(guests).child(erase)),
             )
             .into_any_element()
     }

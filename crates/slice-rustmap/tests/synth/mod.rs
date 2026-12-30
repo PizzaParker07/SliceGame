@@ -73,8 +73,11 @@ pub fn step(metres: f32) -> i16 {
     ((metres + 500.0) / 1000.0 * 32766.0).round() as i16
 }
 
-/// Ortası 60 metre, denize inen, doğusu batısından alçak ada.
+/// Ortası 60 metre, denize inen, doğusu batısından alçak ada; batısında denizden alçak kuru çukur.
 pub fn island(x: f32, z: f32) -> f32 {
+    if (x + 200.0).hypot(z - 100.0) < 20.0 {
+        return -15.0;
+    }
     60.0 - (x * x + z * z).sqrt() * 0.2 - x * 0.02
 }
 
@@ -108,7 +111,7 @@ impl Synth {
                 place(i % self.side, self.side),
                 place(i / self.side, self.side),
             );
-            let sea = island(x, z) < 0.0;
+            let sea = island(x, z) < 0.0 && x.hypot(z) > 250.0;
             let road = (z + 60.0).abs() < 5.0 && x.abs() < 150.0;
             let road = if road { 1_u32 << 11 } else { 0 };
             bits.extend((road | if sea { 1 << 7 } else { 1 }).to_le_bytes());

@@ -98,6 +98,18 @@ fn north_is_up_and_sea_goes_on() {
 }
 
 #[test]
+fn a_pit_below_the_sea_is_dry() {
+    let folder = Folder::new("cukur");
+    let map = folder.open(&Synth::default());
+    // Çukur (-200, kuzey 100)'de; karo batıda -256..-128, kuzeyde 0..128.
+    let picture = Picture::new(&map.tile(0, -2, -1).unwrap());
+    let pixel = picture.at((256 - 200) * 4, (128 - 100) * 4);
+    assert!(pixel[1] > pixel[2] + 10, "{pixel:?}");
+    let piece = map.far(-2, -1).unwrap();
+    assert!(piece.clear.is_empty());
+}
+
+#[test]
 fn every_zoom_covers_the_map() {
     let folder = Folder::new("zoom");
     let map = folder.open(&Synth::default());

@@ -332,8 +332,11 @@ impl Service {
         // Sunucuya dokunmadan önce: yer var mı, bağ var mı?
         job.report("Hazırlanıyor", 0.0);
         let (root, dir) = (folder.clone(), self.home().to_owned());
+        let rust = instance.game == Game::Rust;
         blocking(job, move |_| {
-            backup::check_space(free(&dir), backup::size(&root)?)
+            // Rust'ta önce yana kopyalanır.
+            let copies = if rust { 2 } else { 1 };
+            backup::check_space(free(&dir), backup::size(&root)? * copies)
         })
         .await?;
 
@@ -343,7 +346,15 @@ impl Service {
             let input = data.input.clone().filter(|_| open);
             (input, instance.view(&data).version, data.players.clone())
         };
+        let mut aside = None;
         let held = match input {
+            Some(_) if rust => {
+                job.report("Dünya kaydediliyor", 0.02);
+                let copy = shelf.draft()?;
+                self.copy_open_rust(job, copy.0.clone()).await?;
+                aside = Some(copy);
+                None
+            }
             Some(input) => {
                 job.report("Dünya kaydediliyor", 0.02);
                 let (ask, answer) = oneshot::channel();
@@ -387,7 +398,8 @@ impl Service {
             if let Some(quiet) = quiet {
                 crate::settle::wait(&folder, quiet, &stop)?;
             }
-            backup::pack(&folder, &draft.0, &control)?;
+            let source = aside.as_ref().map_or(&folder, |copy| &copy.0);
+            backup::pack(source, &draft.0, &control)?;
             // Son dosyadan sonra bozulmuş olabilir.
             stop().map_or(Ok(draft), Err)
         })
@@ -455,6 +467,10 @@ impl Service {
         self.not_closing()?;
         let instance = self.instance(server)?;
         let mut data = instance.lock();
+        if instance.game == Game::Rust {
+            drop(data);
+            return self.update_rust(server, version.as_deref());
+        }
         must_be_closed(&data, "Güncellemek")?;
         let Some(installed) = &data.record.installed else {
             // Henüz dünyası yok.
@@ -582,6 +598,19 @@ impl Service {
         // 2. Yedeğin sürümü: aynıysa eldeki jar, değilse o yapı indirilir.
         job.span(0.4, 0.55);
         let mine = instance.lock().record.clone();
+        if instance.game == Game::Rust {
+            // Oyun dosyaları ortaktır, yedekle birlikte eskiye dönmez.
+            let build = |record: &Record| record.installed.as_ref().map(|i| i.build);
+            if build(&record) != build(&mine) {
+                instance.say(
+                    slice_proto::LineKind::Warn,
+                    "Bu yedek oyunun başka bir sürümünden. Aradaki güncelleme dünyayı sıfırladıysa \
+                     sunucu yedekteki dünyayı açmaz, yenisini kurar."
+                        .into(),
+                );
+            }
+            record.installed.clone_from(&mine.installed);
+        }
         let installed = record
             .installed
             .clone()
@@ -592,7 +621,9 @@ impl Service {
                 && i.build == installed.build
                 && i.loader == installed.loader
         });
-        if same && software::launch(&folder, record.software, loader).is_ok() {
+        if instance.game == Game::Rust {
+            // Kurulacak bir şey yok; bağ yer değiştirirken taşınır.
+        } else if same && software::launch(&folder, record.software, loader).is_ok() {
             // Kütüphaneler yer değiştirirken kendiliğinden taşınır.
             let (from, to) = (folder.clone(), staged.0.clone());
             blocking(job, move |_| software::copy_runtime(&from, &to)).await?;
@@ -658,7 +689,14 @@ impl Service {
         self.dress(instance);
         self.maps().reopen(&instance.id);
         let (maps, id) = (self.maps(), instance.id.clone());
-        let _ = tokio::task::spawn_blocking(move || maps.refresh(&id, &folder)).await;
+        let rust = instance.game == Game::Rust;
+        let look = move || match rust {
+            true => maps.refresh_island(&id, &folder, true),
+            false => {
+                maps.refresh(&id, &folder);
+            }
+        };
+        let _ = tokio::task::spawn_blocking(look).await;
         // Yer değiştirdiyse adı artık yoktur; değiştirmediyse düşünce silinir.
         drop(staged);
         swapped
@@ -683,10 +721,7 @@ impl Service {
 
     /// `now`: duvar saati. Kaçırılan süre ne kadar uzun olursa olsun tek yedek alınır.
     pub async fn back_up_due(&self, now: u64) {
-        // Rust sunucusunun yedeği henüz alınamıyor.
-        let mut instances = self.all();
-        instances.retain(|instance| instance.game == Game::Minecraft);
-        for instance in instances {
+        for instance in self.all() {
             let shelf = self.shelf(&instance.id);
             let Some(hours) = shelf.plan().every_hours else {
                 continue;

@@ -38,7 +38,7 @@ pub fn vertex(at: Point, tint: Rgb, face: u8, uv: [u16; 2], spare: u8) -> Vertex
     }
 }
 
-fn unit(v: Point) -> Point {
+pub fn unit(v: Point) -> Point {
     let long = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
     v.map(|v| v / long)
 }
@@ -51,6 +51,36 @@ fn light(normal: Point) -> f32 {
 
 fn quad(out: &mut Vec<Vertex>, four: [(Point, Rgb); 4]) {
     out.extend(four.map(|(at, tint)| vertex(at, tint, LOOSE, WHITE, 0)));
+}
+
+/// Düz yüz. `inner` verilirse yüz o noktadan dışarı bakar, yoksa köşelerin sırası geçerlidir.
+pub fn facet(out: &mut Vec<Vertex>, mut four: [(Point, Rgb); 4], inner: Option<Point>) {
+    let [a, b, c, d] = four.map(|(at, _)| at);
+    let mut normal = unit(cross(sub(c, a), sub(d, b)));
+    if let Some(inner) = inner {
+        let away = sub([0, 1, 2].map(|i| (a[i] + b[i] + c[i] + d[i]) / 4.0), inner);
+        if (0..3).map(|i| away[i] * normal[i]).sum::<f32>() < 0.0 {
+            normal = normal.map(|v| -v);
+            four.reverse();
+        }
+    }
+    if normal[1].abs() < 0.45 {
+        // Dik yüz yönünü söyler: çizenin gölgesi orada çizgi çizgi olmasın. Işığını da o verir,
+        // burada yalnızca eğimi pişer.
+        let (x, z) = (normal[0], normal[2]);
+        let face = match (x.abs() > z.abs(), x > 0.0, z > 0.0) {
+            (true, true, _) => 1,
+            (true, false, _) => 0,
+            (_, _, true) => 5,
+            _ => 4,
+        };
+        let shade = 0.93 + 0.18 * light(normal);
+        out.extend(four.map(|(at, colour)| vertex(at, dim(colour, shade), face, WHITE, 0)));
+        return;
+    }
+    // Yüzler arası fark yumuşasın: biraz da ortak ışık.
+    let shade = 0.25 + 0.75 * light(normal);
+    quad(out, four.map(|(at, colour)| (at, dim(colour, shade))));
 }
 
 /// Dönel biçimin bir halkası.
@@ -132,33 +162,15 @@ impl Lathe<'_> {
         };
         for level in 1..rings.len() {
             for side in 0..self.sides {
-                let mut four = [
+                let four = [
                     corner(level - 1, side + 1),
                     corner(level - 1, side),
                     corner(level, side),
                     corner(level, side + 1),
                 ];
                 if self.flat {
-                    let [a, b, c, d] = four.map(|(at, _)| at);
-                    let (p, q) = (sub(c, a), sub(d, b));
-                    let normal = unit(cross(p, q));
-                    if normal[1].abs() < 0.45 {
-                        // Dik yüz yönünü söyler: çizenin gölgesi orada çizgi çizgi olmasın. Işığını da
-                        // o verir, burada yalnızca eğimi pişer.
-                        let (x, z) = (normal[0], normal[2]);
-                        let face = match (x.abs() > z.abs(), x > 0.0, z > 0.0) {
-                            (true, true, _) => 1,
-                            (true, false, _) => 0,
-                            (_, _, true) => 5,
-                            _ => 4,
-                        };
-                        let shade = 0.86 + 0.30 * light(normal);
-                        out.extend(
-                            four.map(|(at, colour)| vertex(at, dim(colour, shade), face, WHITE, 0)),
-                        );
-                        continue;
-                    }
-                    four = four.map(|(at, colour)| (at, dim(colour, light(normal))));
+                    facet(out, four, None);
+                    continue;
                 }
                 quad(out, four);
             }

@@ -22,7 +22,7 @@ const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Sunucu klasörünün kökünde yedeklenmeyenler: yeniden indirilen ya da üretilenler.
 /// Geri dönüşte eski klasörden yenisine geçerler.
-pub const REMADE: [&str; 8] = [
+pub const REMADE: [&str; 9] = [
     ".fabric",
     "libraries",
     "versions",
@@ -31,13 +31,16 @@ pub const REMADE: [&str; 8] = [
     "crash-reports",
     "slice-harita",
     ".console_history",
+    // Rust: ortak oyun dosyalarına giden bağ.
+    "Bundles",
 ];
 /// Yedekten hiçbir zaman geri yazılmayanlar.
-const OWN: [&str; 4] = [
+const OWN: [&str; 5] = [
     crate::plugins::WORKSHOP,
     "eula.txt",
     "slice-calisan.json",
     "slice-kayit-kapali",
+    "slice-rcon.json",
 ];
 
 fn skipped(parts: &[&str]) -> bool {
@@ -73,7 +76,8 @@ impl Shelf {
     pub fn clean(&self) {
         for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with(PARTIAL) {
-                let _ = fs::remove_file(entry.path());
+                // Dosya da olabilir, yana alınmış kopya klasörü de.
+                drop(files::Temporary(entry.path()));
             }
         }
     }
@@ -188,7 +192,7 @@ impl Shelf {
     }
 }
 
-fn disk(what: &str, error: &io::Error) -> String {
+pub fn disk(what: &str, error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
             format!("{what}: diskte yer kalmadı.")
@@ -237,16 +241,16 @@ pub fn check_space(free: Option<u64>, needed: u64) -> Result<()> {
     }
 }
 
-struct Entry {
-    path: PathBuf,
+pub struct Entry {
+    pub path: PathBuf,
     /// Zip'teki adı, `/` ile.
-    name: String,
-    folder: bool,
-    bytes: u64,
+    pub name: String,
+    pub folder: bool,
+    pub bytes: u64,
 }
 
 /// Yedeklenecek her şey. Sembolik bağ görürse hata verir: içeriği sessizce eksik kalmasın.
-fn entries(root: &Path) -> Result<Vec<Entry>> {
+pub fn entries(root: &Path) -> Result<Vec<Entry>> {
     fn walk(dir: &Path, above: &[&str], found: &mut Vec<Entry>) -> Result<()> {
         let failed = |e: io::Error| disk(&format!("{} okunamadı", dir.display()), &e);
         for entry in fs::read_dir(dir).map_err(failed)? {

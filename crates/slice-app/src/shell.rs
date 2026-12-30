@@ -31,7 +31,7 @@ use crate::{
     setup::state_word,
     sound::Taps,
     sound::{self, Sound},
-    tiles::{self, VOID},
+    tiles::{self, SEA, VOID},
     typing::one_line,
     ui::{AMBER, LIME, RED, bold, c, soft, tip, white},
 };
@@ -47,6 +47,11 @@ pub enum Page {
     Worlds,
     Backups,
     Settings,
+}
+
+/// Rust sunucusunda da olan sayfalar.
+pub fn for_rust(page: Page) -> bool {
+    !matches!(page, Page::Damage | Page::Plugins | Page::Worlds)
 }
 
 const DOCK: [(Page, &str, u32, &str); 9] = [
@@ -476,12 +481,31 @@ impl Shell {
     }
     /// Oyuncuyu atar. Gerçek sunucuda listeden çıkması servisten gelir.
     pub fn kick(&mut self, player: usize) {
-        if self.live.is_some() {
+        let steam = self.people[player].steam.clone();
+        if let Some(player) = steam.filter(|_| self.on_rust()) {
+            self.order(|server| Ask::Kick {
+                server,
+                player,
+                reason: None,
+            });
+        } else if self.live.is_some() {
             self.run(&format!("kick {}", self.people[player].name));
         } else {
             self.remove(player, "sunucudan atıldı");
         }
     }
+    /// Yalnızca Rust.
+    pub fn ban(&mut self, player: usize) {
+        let Some(player) = self.people[player].steam.clone() else {
+            return;
+        };
+        self.order(|server| Ask::Ban {
+            server,
+            player,
+            reason: None,
+        });
+    }
+
     pub fn remove(&mut self, player: usize, how: &str) {
         self.gone.push(player);
         if self.selected == Some(player) {
@@ -721,8 +745,14 @@ impl Shell {
                 .into_iter()
                 .collect(),
         };
+        let ban = self.live.as_ref().filter(|l| l.show_ban && self.on_rust());
+        let ban = ban.map(|l| {
+            l.ban
+                .layers(self.dim, &self.view(), self.area, l.most(self.dim))
+        });
         parts
             .into_iter()
+            .chain(ban.into_iter().flatten())
             .map(|(p, room)| (p, self.on_screen(room)))
             .collect()
     }
@@ -737,6 +767,10 @@ impl Shell {
     }
 
     fn sample_ground(&self) -> Option<&Ground> {
+        // Örnek harita Minecraft'ındır.
+        if self.on_rust() {
+            return None;
+        }
         self.grounds[if self.live.is_some() { 0 } else { self.dim }].as_ref()
     }
 
@@ -1017,9 +1051,11 @@ impl Shell {
     }
 
     fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rust = self.on_rust();
         let items = DOCK
             .iter()
             .enumerate()
+            .filter(move |(_, d)| !rust || for_rust(d.0))
             .flat_map(|(i, &(page, glyph, color, label))| {
                 let label = if page == Page::Plugins {
                     self.addons()
@@ -1307,7 +1343,11 @@ impl Shell {
             ),
             Page::Players => (
                 "Oyuncular".into(),
-                format!("{count} kişi oyunda, {away} kişi Nether'da"),
+                if self.on_rust() {
+                    format!("{count} kişi oyunda")
+                } else {
+                    format!("{count} kişi oyunda, {away} kişi Nether'da")
+                },
             ),
             Page::Chat => ("Sohbet".into(), "Yazdığını oyundaki herkes görür".into()),
             Page::Damage if live.is_some() => return self.harm_titles(),
@@ -1391,7 +1431,11 @@ impl Shell {
         } else {
             self.seed_layers()
         };
-        let void = self.charted().then(|| c(VOID[self.dim]));
+        let void = if self.on_rust() {
+            Some(c(SEA))
+        } else {
+            self.charted().then(|| c(VOID[self.dim]))
+        };
         canvas(
             |_, _, _| (),
             move |area, _, window, _| {
@@ -1484,7 +1528,9 @@ impl Render for Shell {
             Page::Damage if live => self.real_damage_page(cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
-            Page::Settings if self.live.as_ref().is_some_and(|l| l.game_tab) => self.game_page(cx),
+            Page::Settings if !self.on_rust() && self.live.as_ref().is_some_and(|l| l.game_tab) => {
+                self.game_page(cx)
+            }
             Page::Settings if live => self.server_page(window, cx),
             Page::Map if self.deep().is_some_and(|d| d.picture.is_some()) => self.deep_page(cx),
             Page::Map => self.map_page(cx),
@@ -1508,7 +1554,10 @@ impl Render for Shell {
         self.frame(blurred, scene, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
-            .children((live && self.page == Page::Settings).then(|| self.settings_tabs(cx)))
+            .children(
+                (live && self.page == Page::Settings && !self.on_rust())
+                    .then(|| self.settings_tabs(cx)),
+            )
             .children(self.notice())
             .children(self.knock(cx))
             .child(self.corner(window, cx))
@@ -1523,6 +1572,7 @@ pub fn sample_views() -> [View; 3] {
         scale,
         room: SAMPLE,
         loose: false,
+        near: 40.0,
     })
 }
 

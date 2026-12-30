@@ -2,6 +2,8 @@
 //!
 //! Taşıma: `ws://127.0.0.1:<port>/v1`, her çerçeve bir [`ToService`] ya da [`ToClient`] (JSON).
 //! Harita karoları: `GET /v1/servers/{server}/worlds/{world}/tiles/{zoom}/{x}/{z}.png`.
+//! Rust'ta inşaat yasağı: aynı adresin `nobuild/{zoom}/{x}/{z}.png` hâli, saydam; yasak yoksa 404.
+//! Rust'ta ağaçsız zemin: `ground/{x}/{z}.png`, zoom 0 karosunun adresi.
 //! Yedeğin resmi: `GET /v1/servers/{server}/backups/{backup}.png`.
 //! Eklenti simgesi: `GET /v1/plugins/{project}.png`, servis Modrinth'ten alıp küçültür.
 //! Eşya simgesi: `GET /v1/items/{ad}.png`, örneğin `diamond_sword`.
@@ -508,6 +510,10 @@ pub struct MapInfo {
     /// Tohum haritası hazır: gezilmemiş yerler de `/seed/` karolarıyla çizilir, dünya sınırsız gezilir.
     #[serde(default)]
     pub seeded: bool,
+    /// Rust: inşaat yasağı katmanı (`/nobuild/` karoları). `None`: yok. `false`: yaklaşık, haritada
+    /// yasağı bilinmeyen yerler var.
+    #[serde(default)]
+    pub no_build: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

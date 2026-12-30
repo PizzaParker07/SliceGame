@@ -88,7 +88,7 @@ impl Reader {
 }
 
 /// Renk kodlarını (ANSI ve `§x`) ve görünmez karakterleri atar.
-fn clean(raw: &str) -> String {
+pub fn clean(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {

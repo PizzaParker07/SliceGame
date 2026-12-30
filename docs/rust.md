@@ -36,11 +36,59 @@ Denenen yollar:
 
 ## Açılış
 
-- `-batchmode -nographics` ile harita resmi de çıkar.
+- `-batchmode -nographics -logfile -` ile harita resmi de çıkar.
 - `+server.autouploadmap false +server.autouploadmapimages false`: açık bırakılırsa sunucu haritayı Facepunch'a yüklemeye çalışır, yükleyemezse açılış dakikalarca durur (9 deneme görüldü). Veri dışarı gitmesin diye de kapalı tutulur.
 - Hazır olduğunu `Server startup complete` satırı söyler. Aşamalar günlükte `[3.3s] Terrain Erosion` biçimindedir.
-- `+rcon.ip 127.0.0.1` işe yarar: RCON yalnızca bu bilgisayara açılır. Parola 8 karakterden kısaysa sunucu uyarır; her sunucuya rastgele uzun parola verilir.
+- `+rcon.ip 127.0.0.1` işe yarar: RCON yalnızca bu bilgisayara açılır. Her sunucuya 48 karakterlik rastgele parola verilir (`slice-rcon.json`, yalnız sahibi okur). Parola komut satırında durur, aynı bilgisayardaki başka kullanıcılar süreç listesinde görebilir.
 - `server.secure 0` verilse de `status` "secure" dedi; anlamı araştırılmadı.
+- `-logfile -` ile satırlar Linux'ta da Windows'ta da (Wine) boruya gelir. RCON'a da aynı satırlar düzeyiyle (`Generic`, `Warning`, `Error`) gelir; bağlantı varken konsol oradan beslenir. RCON, dünya kurulmaya başlamadan (~11. saniye) bağlanır.
+- `[2.5s] Terrain Erosion` satırı **biten** aşamayı ve süresini söyler.
+
+- Aşamalar `State::Starting { step }` ile Türkçe ve yüzdesiz gider (`rustrun.rs`, `step_after`).
+
+## Harita dosyası ve servis
+
+`src/rustmaps.rs`. `servers/<id>/server/dunya/` altında en son yazılan `proceduralmap.*.map` açılır, karolar `servers/<id>/slice-harita/` altında saklanır.
+
+- Karo, yakın (`solid`) ve uzak (`far`) 3B parça adresleri Minecraft'ınkiyle aynıdır. Yalnız Rust'ta: `nobuild/{zoom}/{x}/{z}.png` (inşaat yasağı, saydam; yasak yoksa 404) ve `ground/{x}/{z}.png` (ağaçsız zemin). Adreslerde dünya hep `overworld`. `nether` ve `end` boştur.
+- Dosya yokken `Map` boş alan döner; dosya oluşunca ya da değişince (temizlik) bütün karolar `Event::Tiles` ile duyurulur, arayüz `Map`'i yeniden sormalıdır. Yarım yazılmış dosya beklenir.
+- Önemli yerler (`world.monuments`) her açılışta bir kez sorulur, `slice-yerler.json` dosyasında harita dosyasının adıyla saklanır; sunucu kapalıyken de bilinir, harita değişince geçersizdir.
+- Beş dakika bakılmayan harita bellekten çıkar, istenince yeniden açılır.
+
+Portlar:
+
+| Port | Açık olduğu yer | Not |
+|---|---|---|
+| Oyun, UDP | dışarı | `server.port` |
+| Sorgu, UDP | dışarı | `server.queryport`, oyun portundan sonraki ilk boş port. Oyun portuyla aynı ya da 0 verilirse sunucu kendisi RCON portunun bir fazlasını seçiyor |
+| RCON, TCP | bu bilgisayar | her açılışta boş bir port |
+| Rust+, TCP | bu bilgisayar | `+app.listenip 127.0.0.1`. `app.port -1` kapatmıyor, 1 numaralı portu herkese açıyor |
+
+- Sunucu adındaki `"` işareti başka ayarları değiştirebiliyor: oyun komut satırını kendisi bölüyor. Adda `'` yapılır.
+- Oyun portu doluysa `Couldn't create server on port ...`, dosyalar eksikse `Couldn't load root AssetBundle` yazıp **asılı kalır**; satır görülünce biz kapatırız.
+
+## Kapanış
+
+- `quit` dünyayı kendisi kaydeder ve çıkar (1000 metrede bir saniyeden kısa). Biz önce `server.save`, sonra `quit` deriz.
+- **SIGTERM dünyayı kaydetmeden kapatır.** Servis çökünce arkada kalan sunucu bu yüzden önce RCON'dan `quit` ile kapatılır.
+- Servis çöküp borunun öbür ucu kapansa da sunucu çalışmayı sürdürür.
+- Açılırken komut dinlemez; o sırada durdurulursa doğrudan kapatılır.
+
+## Yedek
+
+`src/rustsave.rs`; liste, plan ve geri dönüş Minecraft'ınkiyle aynı altyapıdır.
+
+- Oyunda "kaydı durdur" komutu yok. Açık sunucuda `server.save` bitince klasör yana kopyalanır, zip oradan yapılır; bunun için iki kat boş yer istenir.
+- Oyun `.sav` dosyasını yerinde yeniden yazar, SQLite dosyalarını özel kilitle tutar (dışarıdan açılamaz, `database is locked`). Bu yüzden her dosya kopyalanırken değişip değişmediğine bakılır, değiştiyse yinelenir; veritabanı kopyaları `quick_check` ile sınanır. Son yazılanlar `-wal` dosyasında olabilir, birlikte kopyalanır.
+- `Bundles` bağı, harita önbelleği ve RCON parolası yedeğe girmez. Geri dönüşte oyunun sürümü değişmez, dosyalar ortaktır.
+- Denendi: gerçek sunucuda dolap kur, açıkken yedekle, bir dolap daha kur, kapat, geri dön: ilk dolap duruyor, ikincisi yok.
+
+## Güncelleme
+
+- Steam'deki en yeni yapı `+app_info_update 1 +app_info_print 258550` ile öğrenilir (`branches` → `public` → `buildid`), 4 saniye sürer. Valve'ın `UpToDateCheck` adresi işe yaramıyor: eski sürüme de "güncel" diyor.
+- `Update` bütün Rust sunucuları kapalıyken çalışır, önce her birinin yedeğini alır, biri alınamazsa güncellemez.
+- Altı saatte bir bakılır, yeni sürüm varsa bütün Rust sunucularının konsoluna uyarı yazılır. Kendiliğinden güncellenmez.
+- **Güncelleme dünyayı sıfırlayabilir.** 2636'dan 2638'e geçerken kayıt biçiminin numarası 290'dan 291'e çıktı; oyun `...290.sav`'ı açmadı, yeni dünya kurdu. Dosya ve yedek duruyor ama yeni sürüm onları açamaz. Olunca konsola uyarı yazılır; öncesinden bilinemiyor.
 
 ## WebRCON
 
@@ -61,6 +109,22 @@ Denenen yollar:
 | Kayıt / yedek | `server.save`, `server.backup` | |
 
 `entity.find_entity` hem oyuncuyu (`assets/prefabs/player/player`), hem dolabı (`cupboard.tool.deployed`), hem araçları buluyor. **Konumlar için eklenti gerekmez.** Denemede oyuncu varlığını konsoldan ürettik; gerçek oyuncu henüz denenmedi. Boş listede `find_entity` yalnız başlık satırı döner.
+
+### Servisin sordukları
+
+`src/rusttrack.rs`. Arayüz bağlı değilken yalnızca 15 saniyede bir `playerlist` sorulur.
+
+| Komut | Sıklık | Bedeli (3000 metre, 43.673 varlık) |
+|---|---|---|
+| `playerlist`, `server.playerlistpos` | 2 sn (ikincisi biri oyundayken) | 0,3 ms |
+| `serverinfo` (kare hızı, sürüm) | 5 sn | 0,4 ms |
+| `entity.find_entity ...` | yalnızca `playerlistpos` okunamazsa, 5 sn | **13 ms**, varlık sayısıyla artar; `find_id` de 8 ms |
+
+- `server.playerlistpos` bağlı oyuncuları yerleriyle verir, varlıkları taramaz (`SteamID DisplayName POS ROT`). **Dolu hâli gerçek oyuncuyla görülmedi**; üç kez okunamazsa `status` + `find_entity` yoluna geçilir.
+- `playerlist` alanları yayımlanmış örneklerden: `SteamID`, `DisplayName`, `Ping`, `ConnectedSeconds`, `Health`, `Address`... Oyuncunun IP adresi alınmaz.
+- Sohbet: `Channel` 0 herkes, 1 takım, 2 sunucu (`say`; `UserId` 0).
+- `banid <kimlik> "ad" "neden"` → `Banned User: ...` ya da `... is already banned`. `unban` → `Unbanned User` ya da `... isn't banned`. `kick` bulamazsa `Player not found`; bulunca ne dediği görülmedi.
+- Yasaklar `server/dunya/cfg/bans.cfg` dosyasına yalnızca `server.writecfg` ya da `quit` ile yazılır; biz her değişiklikten sonra yazdırırız.
 
 ## Harita
 

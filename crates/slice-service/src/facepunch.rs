@@ -6,14 +6,21 @@
 
 use std::{fs, path::Path, sync::Arc};
 
-use slice_proto::{Ask, Game, GameSettings, MapInfo, Reply, ServerId, State, Textures};
+use serde::{Deserialize, Serialize};
+use slice_proto::{Ask, Game, GameSettings, Place, Reply, ServerId, State, Textures, World};
+
+use tokio::sync::oneshot;
 
 use crate::{
-    Result,
+    Result, files,
+    process::Input,
+    rustmaps::{data_folder, map_name},
+    rusttrack::{self, quoted, steam_id},
     service::{Installed, Instance, Service},
     steam,
 };
 
+const PLACES: &str = "slice-yerler.json";
 const SHARED: &str = "Bundles";
 const SIZES: std::ops::RangeInclusive<u32> = 1000..=6000;
 const USUAL_SIZE: u32 = 3000;
@@ -88,6 +95,34 @@ fn connect(folder: &Path, to: &Path) -> Result<()> {
         .map_err(|e| format!("Oyun dosyalarına bağ kurulamadı: {e}"))
 }
 
+/// Sunucunun söylediği önemli yerler ve ait oldukları harita; kapalıyken de bilinsin.
+#[derive(Serialize, Deserialize)]
+struct Places {
+    map: String,
+    places: Vec<Place>,
+}
+
+pub fn keep_places(folder: &Path, places: Vec<Place>) -> Result<()> {
+    let map = map_name(folder).ok_or("Harita dosyası yok, önemli yerler saklanmadı.")?;
+    let text = serde_json::to_vec(&Places { map, places }).map_err(|e| e.to_string())?;
+    files::write_atomic(&folder.join(PLACES), &text)
+}
+
+/// Son bilinen liste. Harita değiştiyse boş: eski yerler yeni haritada yanlış olur.
+fn known_places(folder: &Path) -> Vec<Place> {
+    let text = fs::read(folder.join(PLACES)).ok();
+    let kept = text.and_then(|text| serde_json::from_slice::<Places>(&text).ok());
+    kept.filter(|kept| map_name(folder).as_ref() == Some(&kept.map))
+        .map_or_else(Vec::new, |kept| kept.places)
+}
+
+fn check_player(player: &str) -> Result<()> {
+    if steam_id(player) {
+        return Ok(());
+    }
+    Err("Oyuncunun Steam kimliği geçersiz.".into())
+}
+
 impl Service {
     pub(crate) async fn install_rust(
         &self,
@@ -102,7 +137,8 @@ impl Service {
                 self.0.steam.lock().await
             }
         };
-        let build = match steam::installed(self.home()) {
+        let refresh = std::mem::take(&mut instance.lock().refresh);
+        let build = match steam::installed(self.home()).filter(|_| !refresh) {
             Some(build) => build,
             None => {
                 self.shared_files_free()?;
@@ -126,7 +162,41 @@ impl Service {
             java: 0,
             loader: None,
         }));
-        instance.save(&data.record)
+        instance.save(&data.record)?;
+        drop(data);
+        if refresh {
+            self.forget_versions(build);
+        }
+        Ok(())
+    }
+
+    /// Ortak dosyalar yenilendi: öteki sunucuların bildiği sürüm eskidi, açılınca öğrenirler.
+    fn forget_versions(&self, build: u32) {
+        for other in self.all() {
+            let mut data = other.lock();
+            let Some(installed) = &mut data.record.installed else {
+                continue;
+            };
+            if other.game != Game::Rust || installed.build == build {
+                continue;
+            }
+            (installed.build, installed.version) = (build, String::new());
+            if let Err(e) = other.save(&data.record) {
+                eprintln!("{e}");
+            }
+            let state = data.state.clone();
+            other.set(&mut data, state);
+        }
+    }
+
+    /// Başka bir Rust sunucusu ortak dosyaları kuruyor mu?
+    pub(crate) fn game_files_busy(&self, own: &ServerId) -> bool {
+        let installing = |other: &Arc<Instance>| {
+            other.game == Game::Rust
+                && other.id != *own
+                && matches!(other.lock().state, State::Installing { .. })
+        };
+        self.all().iter().any(installing)
     }
 
     /// Ortak dosyalar değişirken hiçbir Rust sunucusu onları kullanıyor olmasın.
@@ -150,6 +220,102 @@ impl Service {
         Ok(())
     }
 
+    fn rust_only(&self, server: &ServerId) -> Result<Arc<Instance>> {
+        let instance = self.instance(server)?;
+        if instance.game != Game::Rust {
+            return Err("Minecraft'ta bu, konsol komutuyla yapılır.".into());
+        }
+        Ok(instance)
+    }
+
+    /// Komutun ilk yanıtı.
+    async fn ask_rust(&self, server: &ServerId, command: String) -> Result<String> {
+        let (reply, answer) = oneshot::channel();
+        self.input(server)?
+            .try_send(Input::Ask { command, reply })
+            .map_err(|_| "Sunucu komutları okumuyor.")?;
+        // Yanıt gelmezse gönderici birkaç saniyede düşer.
+        let answer = answer.await;
+        answer.map_err(|_| {
+            "Sunucu yanıt vermedi. Açılışın bitmesini bekleyip yeniden deneyin.".into()
+        })
+    }
+
+    pub(crate) async fn kick(
+        &self,
+        server: &ServerId,
+        player: &str,
+        reason: Option<&str>,
+    ) -> Result<Reply> {
+        self.rust_only(server)?;
+        check_player(player)?;
+        let command = format!("kick {player} {}", quoted(reason.unwrap_or("")));
+        let answer = self.ask_rust(server, command).await?;
+        if answer.starts_with("Player not found") {
+            return Err("Oyuncu oyunda değil.".into());
+        }
+        Ok(Reply::Done)
+    }
+
+    /// Oyuncu oyunda değilken de yasaklanabilir.
+    pub(crate) async fn ban(
+        &self,
+        server: &ServerId,
+        player: &str,
+        reason: Option<&str>,
+    ) -> Result<Reply> {
+        let instance = self.rust_only(server)?;
+        check_player(player)?;
+        let name = {
+            let data = instance.lock();
+            let known = (data.players.iter()).find(|p| p.uuid.as_deref() == Some(player));
+            known.map(|p| p.name.clone()).unwrap_or_default()
+        };
+        let reason = quoted(reason.unwrap_or(""));
+        let command = format!("banid {player} {} {reason}", quoted(&name));
+        let answer = self.ask_rust(server, command).await?;
+        if answer.contains("already banned") {
+            return Err("Bu oyuncu zaten yasaklı.".into());
+        }
+        if !answer.starts_with("Banned User") {
+            return Err(format!("Yasaklanamadı. Sunucunun yanıtı: {answer}"));
+        }
+        // Yasak içerideki oyuncuyu çıkarmıyor olabilir; dışarıdaysa yanıtı önemsizdir.
+        let _ = self
+            .ask_rust(server, format!("kick {player} {reason}"))
+            .await;
+        self.keep_bans(server).await
+    }
+
+    pub(crate) async fn unban(&self, server: &ServerId, player: &str) -> Result<Reply> {
+        self.rust_only(server)?;
+        check_player(player)?;
+        let answer = self.ask_rust(server, format!("unban {player}")).await?;
+        if !answer.starts_with("Unbanned User") {
+            return Err("Bu oyuncu yasaklı değil.".into());
+        }
+        self.keep_bans(server).await
+    }
+
+    /// Oyun yasakları yalnızca kapanırken yazar; çökerse unutulmasın.
+    async fn keep_bans(&self, server: &ServerId) -> Result<Reply> {
+        let _ = self.ask_rust(server, "server.writecfg".into()).await;
+        Ok(Reply::Done)
+    }
+
+    pub(crate) async fn bans(&self, server: &ServerId) -> Result<Reply> {
+        let instance = self.rust_only(server)?;
+        if matches!(instance.lock().state, State::Running { .. }) {
+            let answer = self.ask_rust(server, "bans".into()).await?;
+            let bans = rusttrack::bans(&answer).ok_or("Yasak listesi okunamadı.")?;
+            return Ok(Reply::Bans { bans });
+        }
+        let file = data_folder(instance.folder()).join("cfg/bans.cfg");
+        Ok(Reply::Bans {
+            bans: rusttrack::saved_bans(&files::read_or_empty(&file)?),
+        })
+    }
+
     /// Bu oyunda karşılığı olmayan istekler. `None`: genel yoldan yanıtlanır.
     pub(crate) fn rust_answer(&self, ask: &Ask) -> Option<Result<Reply>> {
         let rust = |id: &ServerId| {
@@ -165,17 +331,6 @@ impl Service {
             Ask::SetGame { server, .. } if rust(server) => {
                 no("Rust sunucusunun oyun ayarları henüz değiştirilemiyor.")
             }
-            Ask::BackUp { server }
-            | Ask::Restore { server, .. }
-            | Ask::PlanBackups { server, .. }
-                if rust(server) =>
-            {
-                no("Rust sunucularında yedek henüz yok.")
-            }
-            // Sözleşme güncellemeden önce yedek istiyor.
-            Ask::Update { server, .. } if rust(server) => {
-                no("Rust sunucuları henüz güncellenemiyor.")
-            }
             Ask::Allowed { server } if rust(server) => {
                 Some(Ok(Reply::Allowed { names: Vec::new() }))
             }
@@ -189,18 +344,21 @@ impl Service {
             Ask::GetTextures { server } if rust(server) => {
                 no("Özgün dokular yalnızca Minecraft içindir.")
             }
-            // Rust haritası ayrı yazılıyor.
-            Ask::Map { server, .. } if rust(server) => Some(Ok(Reply::Map {
-                map: MapInfo {
-                    max_zoom: 0,
-                    area: None,
-                    spawn: None,
-                    seeded: false,
+            Ask::Places {
+                server,
+                world,
+                area: [x0, z0, x1, z1],
+            } if rust(server) => Some(self.folder(server).map_or_else(
+                || Err("Böyle bir sunucu yok.".into()),
+                |folder| {
+                    let mut places = match world {
+                        World::Overworld => known_places(&folder),
+                        World::Nether | World::End => Vec::new(),
+                    };
+                    places.retain(|p| (*x0..*x1).contains(&p.x) && (*z0..*z1).contains(&p.z));
+                    Ok(Reply::Places { places })
                 },
-            })),
-            Ask::Places { server, .. } if rust(server) => {
-                Some(Ok(Reply::Places { places: Vec::new() }))
-            }
+            )),
             _ => None,
         }
     }
