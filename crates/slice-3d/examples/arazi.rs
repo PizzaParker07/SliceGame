@@ -153,8 +153,10 @@ fn main() {
         ("yakin", 60.0, 76.0, 22.0, 0.9, 0.35, 0.42),
         ("yol", -40.0, 70.0, 45.0, 1.2, 0.4, 0.40),
         ("kar", 0.0, -520.0, 60.0, 0.3, 0.4, 0.42),
-        ("kiyi", 0.0, 640.0, 90.0, 2.4, 0.3, 0.40),
-        ("deniz", 100.0, 900.0, 160.0, 2.9, 0.16, 0.36),
+        // Güneyi verilmeyen: o boylamın güney kıyısı.
+        ("kiyi", 0.0, f64::NAN, 42.0, 1.2, 0.42, 0.40),
+        ("deniz", 100.0, f64::NAN, 150.0, 2.4, 0.22, 0.36),
+        ("sahil", -160.0, f64::NAN, 330.0, 0.5, 0.6, 0.42),
         ("aksam", 40.0, 60.0, 170.0, 1.7, 0.3, 0.72),
         ("gece", 40.0, 60.0, 130.0, 0.5, 0.5, 0.02),
     ];
@@ -162,6 +164,12 @@ fn main() {
         .iter()
         .filter(|s| only.is_empty() || only.split(',').any(|n| n == s.0));
     for &(name, x, south, distance, yaw, pitch, hour) in picked {
+        let south = if south.is_nan() {
+            let wet = |south: &i32| height(x as f32, -*south as f32) < 0.0;
+            f64::from((0..1000).find(wet).expect("kıyı"))
+        } else {
+            south
+        };
         viewer.set_quality(Quality::Low);
         viewer.set_hour(hour);
         let ground = |x: f64, south: f64| f64::from(height(x as f32, -south as f32)).max(0.0);

@@ -34,6 +34,10 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 - Bellek sabittir: 256 yarı boy ve 48 tam boy karo, ~157 MB ekran kartı belleği. İlk karoya kadar ayrılmaz.
 - Yakında karonun rengine göre ot, kum, kar ve taş dokusu üretilir; pikselden küçülen desen söner.
 
+![Kıyı](ornekler/kiyi.jpg)
+
+- Giydirilen dünyanın suyu denizdir: uzun dalga, kıyıya yürüyen köpük, sığda görünen dip. Derinlik çizilen dipten okunur.
+
 ## Bilinmesi gerekenler
 
 - Kare alınmadan yenisi çizilmez. Ekranda su varsa ve `animate` açıksa saniyede en çok 30 kare su için çizilir.

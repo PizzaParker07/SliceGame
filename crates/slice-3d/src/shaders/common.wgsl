@@ -40,6 +40,25 @@ fn noise2(p: vec2<f32>) -> f32 {
                mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 
+// Çapa 256 blokta bir yinelenen yere göre olduğundan gürültü de orada başa sarar.
+fn ground_noise(p: vec2<f32>, per_block: f32) -> f32 {
+    let period = 256.0 * per_block;
+    let q = p * per_block;
+    let i = floor(q);
+    let f = q - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = i - period * floor(i / period);
+    let b = (i + 1.0) - period * floor((i + 1.0) / period);
+    return mix(mix(hash2(a), hash2(vec2(b.x, a.y)), u.x),
+               mix(hash2(vec2(a.x, b.y)), hash2(b), u.x), u.y);
+}
+
+// Pikselden küçük desen söner: uzakta karıncalanmaz.
+fn kept(per_block: f32, pixel: f32) -> f32 {
+    return 1.0 - smoothstep(0.35, 1.0, pixel * per_block);
+}
+
+
 // Güneşsiz, bulutsuz gök. Sis de buna erir, böylece ufukta çizgi olmaz.
 fn air(dir: vec3<f32>) -> vec3<f32> {
     let h = max(dir.y, 0.0);

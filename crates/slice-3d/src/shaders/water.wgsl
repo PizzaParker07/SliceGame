@@ -15,10 +15,11 @@ struct ClearOut {
     @location(4) @interpolate(flat, either) face: u32,
     @location(5) @interpolate(flat, either) water: u32,
     @location(6) @interpolate(flat, either) fade: f32,
+    @location(7) @interpolate(flat, either) sea: f32,
 };
 
 @vertex
-fn vs_clear(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>) -> ClearOut {
+fn vs_clear(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>, @location(2) sheets: vec4<f32>) -> ClearOut {
     let c = unpack(word);
     var out: ClearOut;
     out.at = c.at + piece.xyz;
@@ -32,6 +33,7 @@ fn vs_clear(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>) -> Clea
     // Örücü türü yazmadıysa biyom renginden anlaşılır: buz ve cam boyanmaz.
     out.water = select(0u, 1u, c.kind == 1u || (c.kind == 0u && any(c.tint < vec3(0.99))));
     out.fade = piece.w;
+    out.sea = select(0.0, 1.0, sheets.y >= 0.0);
     return out;
 }
 
@@ -63,6 +65,34 @@ fn slope(p: vec2<f32>, blur: f32) -> vec2<f32> {
     s += ripple(p, vec2(108.0, 61.0), 2.9, 0.0060, blur);
     s += ripple(p, vec2(-91.0, 117.0), 3.3, 0.0050, blur);
     return s;
+}
+
+// Açık deniz (Rust arazisi): küçük dalgaların altında ağır, uzun dalgalar.
+fn swell(p: vec2<f32>, blur: f32) -> vec2<f32> {
+    var s = ripple(p, vec2(5.0, 3.0), 0.55, 0.42, blur);
+    s += ripple(p, vec2(-4.0, 7.0), 0.70, 0.26, blur);
+    s += ripple(p, vec2(11.0, -5.0), 0.85, 0.13, blur);
+    s += ripple(p, vec2(-9.0, -17.0), 1.05, 0.075, blur);
+    return s;
+}
+
+// Kıyıya vuran köpük: kıyıda dolu bir çizgi, açığında kıyıya yürüyen ince şeritler.
+// `depth`: suyun dik derinliği, `pixel`: bir pikselin su üstündeki boyu.
+fn foam(p: vec2<f32>, depth: f32, pixel: f32) -> f32 {
+    if depth > 3.2 {
+        return 0.0;
+    }
+    let t = g.eye.w;
+    let drift = p + vec2(0.35 * t, -0.22 * t);
+    let broad = ground_noise(p + vec2(-0.10 * t, 0.07 * t), 0.125);
+    let lace = ground_noise(drift, 1.0) * 0.5 + ground_noise(drift + 31.0, 3.0) * 0.32
+        + ground_noise(drift - 17.0, 9.0) * 0.18;
+    let holes = mix(0.5, lace, kept(1.0, pixel));
+    let edge = 1.0 - smoothstep(0.05, 0.40 + 0.45 * broad, depth);
+    let phase = depth * 0.62 + t * 0.055 + broad * 0.9;
+    let band = smoothstep(0.80, 0.97, fract(phase)) * (1.0 - smoothstep(1.1, 3.1, depth));
+    return clamp(edge * smoothstep(0.36, 0.60, holes + edge * 0.16)
+        + band * smoothstep(0.42, 0.66, holes) * 0.75, 0.0, 1.0);
 }
 
 fn mirror(at: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec3<f32> {
@@ -150,11 +180,16 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
     var n = flat_n;
     if v.face == 3u || v.face == 2u {
         let pixel = away * g.base.w * 1.042 * g.screen.w;
-        let s = slope(v.at.xz + g.offset.xz, pixel / max(abs(view.y), 0.02));
+        let blur = pixel / max(abs(view.y), 0.02);
+        var s = slope(v.at.xz + g.offset.xz, blur);
+        if v.sea > 0.0 {
+            s += swell(v.at.xz + g.offset.xz, blur);
+        }
         n = normalize(vec3(-s.x, flat_n.y, -s.y));
     }
     // Kırılma: dalga ne kadar eğikse arkası o kadar kayar; öndeki nesneler suya bulaşmaz.
-    let here = v.clip.w;
+    // Bakış yönündeki uzaklık; `clip.w` parça gölgelendiricisinde bunun tersidir.
+    let here = dot(-to_eye, g.forward.xyz);
     let plain = max(deep_at(uv) - here, 0.0);
     let bend = n.xz * vec2(1.0, 1.0) * clamp(plain * 0.25, 0.0, 1.0) * 0.9 / (1.0 + here * 0.03);
     var through_uv = clamp(uv + vec2(bend.x, bend.y) * 0.22, vec2(0.001), vec2(0.999));
@@ -166,11 +201,15 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
     // Işın boyunca suyun kalınlığı; tepeden bakışta dibin derinliğidir.
     let slant = away / max(here, 0.001);
     // Uzak parçanın tabanı suyun hemen altındadır; derin su gibi görünsün.
-    let distant = v.fade >= 4.0;
-    let thick = select(min(depth * slant, 60.0), 12.0, distant);
+    // Rust arazisinin dibi uzakta da gerçektir.
+    let distant = v.fade >= 4.0 && v.sea == 0.0;
+    var thick = select(min(depth * slant, 60.0), 12.0, distant);
+    // Suyun dik derinliği. Deniz dibi 9 metrede kesilir; oraya yaklaşınca dip kaybolsun.
+    let sound = plain * slant * abs(view.y);
+    thick += v.sea * smoothstep(3.0, 9.0, sound) * 26.0;
 
     let hue = v.tint / max(max(v.tint.r, v.tint.g), max(v.tint.b, 0.01));
-    let absorb = (vec3(1.06, 1.02, 1.03) - hue * vec3(0.80, 0.90, 0.95)) * 0.21 + 0.010;
+    let absorb = (vec3(1.06, 1.02, 1.03) - hue * vec3(0.80, 0.90, 0.95)) * mix(0.30, 0.21, v.sea) + mix(0.085, 0.012, v.sea);
     let clear = exp(-absorb * thick);
     let day = g.light_color.rgb * max(g.light.y, 0.0) * mix(0.45, 1.0, lit) + g.ambient.rgb;
     let body = (hue * vec3(0.16, 0.30, 0.22) + vec3(0.004, 0.066, 0.050)) * (day * sky * 0.42 + g.base.rgb + lamp * 0.35);
@@ -178,7 +217,9 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
     let bed = select(seen, day * sky * vec3(0.018, 0.040, 0.085), distant);
     var color = bed * clear + body * (1.0 - clear);
 
-    let grazing = 1.0 - max(dot(n, view), 0.0);
+    // Dalgalı deniz ufukta ayna olmaz: seçilemeyen dalgalar bakışı ortalamada dikleştirir.
+    let steep = max(dot(n, view), 0.0);
+    let grazing = max(1.0 - mix(steep, sqrt(steep * steep + 0.022), v.sea), 0.0);
     let fresnel = 0.02 + 0.98 * pow(grazing, 5.0);
     var bounce = reflect(-view, n);
     bounce.y = abs(bounce.y);
@@ -189,6 +230,11 @@ fn fs_clear(in: ClearOut) -> @location(0) vec4<f32> {
     color += g.light_color.rgb * glint * lit * g.light.w;
     // Kıyıda ince, açık bir çizgi.
     let shore = (1.0 - smoothstep(0.0, 0.55, plain * slant * abs(view.y))) * smoothstep(0.0, 1.0, flat_n.y);
-    color += day * sky * 0.075 * select(shore, 0.0, distant);
+    color += day * sky * 0.075 * select(shore, 0.0, distant || v.sea > 0.0);
+    if v.sea > 0.0 && v.face == 3u {
+        let pixel = away * g.base.w * 1.042 * g.screen.w;
+        let white = foam(v.at.xz + g.offset.xz, sound, pixel);
+        color = mix(color, day * sky * vec3(0.44, 0.47, 0.48), white * 0.82);
+    }
     return vec4(hazed(color, v.at, 1.0 - shown(v.fade)), 1.0);
 }

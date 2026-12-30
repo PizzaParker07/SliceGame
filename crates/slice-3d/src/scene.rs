@@ -37,6 +37,8 @@ pub struct Prepared {
     pub low: f32,
     pub high: f32,
     pub cells: Cells,
+    /// Karo giydirilen arazi (Rust).
+    pub draped: bool,
 }
 
 /// Bir dörtgenin köşeleri. Örücü eş yüzleri birleştirdiği için büyük yüzün kenarına küçüklerin
@@ -144,8 +146,13 @@ impl Prepared {
             low: low as f32,
             high: high as f32,
             cells,
+            draped: is_draped(piece),
         }
     }
+}
+
+fn is_draped(piece: &Piece) -> bool {
+    piece.solid.iter().any(|v| v.spare == DRAPED)
 }
 
 /// Parçanın alt ve üst yüksekliği, blok.
@@ -278,10 +285,10 @@ pub struct Heights {
 }
 
 impl Heights {
-    pub fn empty() -> Self {
+    pub fn empty(draped: bool) -> Self {
         Self {
             tops: Vec::new(),
-            draped: false,
+            draped,
         }
     }
 
@@ -340,7 +347,7 @@ impl Distant {
             high: high as f32,
             heights: Heights {
                 tops: heights,
-                draped: piece.solid.iter().any(|v| v.spare == DRAPED),
+                draped: is_draped(piece),
             },
         }
     }

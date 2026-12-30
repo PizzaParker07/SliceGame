@@ -347,6 +347,50 @@ fn drapes_cover_marked_ground_the_right_way_up() {
     assert_eq!(viewer.wanted_drapes(), [(0, 0)]);
 }
 
+/// Sığ suda parlak dip görünür, derinde görünmez; hem Minecraft'ta hem Rust arazisinde.
+#[test]
+fn shallow_water_shows_the_bed_and_deep_water_hides_it() {
+    for spare in [0, 3] {
+        let viewer = Viewer::start(SIZE);
+        viewer.set_quality(Quality::High);
+        viewer.animate(false);
+        viewer.jump(Pose {
+            pivot: DVec3::new(16.0, 60.0, 16.0),
+            yaw: 0.0,
+            pitch: 1.2,
+            distance: 40.0,
+            ..Pose::default()
+        });
+        // Batı yarısı 1, doğu yarısı 24 blok derin.
+        let flat = |x: i16, y: i16, spare: u8, tint: [u8; 3]| {
+            [(0, 0), (0, 32), (16, 32), (16, 0)].map(|(a, z)| Vertex {
+                at: [(x + a) * 16, y * 16, z * 16],
+                uv: [8, 8],
+                tint,
+                face: 3 | 3 << 3,
+                light: 0xF0,
+                spare,
+            })
+        };
+        let bright = [240, 230, 200];
+        let water = [63, 118, 228];
+        viewer.put(
+            0,
+            0,
+            Piece {
+                solid: [flat(0, 59, spare, bright), flat(16, 36, spare, bright)].concat(),
+                clear: [flat(0, 60, 1, water), flat(16, 60, 1, water)].concat(),
+            },
+        );
+        let Some(frame) = wait(&viewer, |f| f.settled && viewer.stats().pieces > 0) else {
+            return;
+        };
+        let red = |x: u32| i32::from(frame.image.get_pixel(x, 100).0[2]);
+        let (shallow, deep) = (red(120), red(200));
+        assert!(shallow > deep + 50, "{spare}: sığ {shallow}, derin {deep}");
+    }
+}
+
 #[test]
 fn landing_glides_and_every_quality_draws() {
     let (viewer, _) = village(World::Overworld);

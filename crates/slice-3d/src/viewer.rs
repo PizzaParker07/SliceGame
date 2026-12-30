@@ -756,7 +756,8 @@ impl Studio {
                 break;
             };
             let mut ready = Distant::new(&piece);
-            let heights = std::mem::replace(&mut ready.heights, crate::scene::Heights::empty());
+            let rest = crate::scene::Heights::empty(ready.heights.draped);
+            let heights = std::mem::replace(&mut ready.heights, rest);
             {
                 let mut shared = lock(&self.shared);
                 let Some(slot) = shared.loaded.far.get_mut(&place) else {
