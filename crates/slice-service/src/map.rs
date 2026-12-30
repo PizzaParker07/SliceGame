@@ -488,7 +488,7 @@ impl Maps {
                     slot.missed.store(true, Ordering::SeqCst);
                 }
                 lock(&self.pieces).drop_server(server);
-                self.islands.forget(server);
+                self.islands.put_away(server);
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -548,13 +548,12 @@ impl Maps {
         folder: &Path,
         spot: Option<Position>,
     ) -> Option<Vec<u8>> {
-        const WIDE: i32 = 1536;
-        const HIGH: i32 = 1024;
+        if rustmaps::data_folder(folder).is_dir() {
+            return self.island_picture(server, folder);
+        }
         // Az önce diske yazılanlar da görünsün.
         self.refresh(server, folder);
         let slot = self.slot(server);
-        let mut out = vec![0; (WIDE * HIGH * 4) as usize];
-        let mut any = false;
         slot.work(|| {
             let map = self.open(server, &slot, folder)?;
             let world = spot.map_or(World::Overworld, |p| p.world);
@@ -574,31 +573,18 @@ impl Maps {
             // Resmin sol üst köşesi, haritanın pikseli olarak.
             let left = x.checked_mul(4)?.checked_sub(WIDE / 2)?;
             let top = z.checked_mul(4)?.checked_sub(HIGH / 2)?;
-            for tz in top.div_euclid(SIDE)..=(top + HIGH - 1).div_euclid(SIDE) {
-                for tx in left.div_euclid(SIDE)..=(left + WIDE - 1).div_euclid(SIDE) {
-                    let Some(tile) = map.tile(world, 0, tx, tz).and_then(|png| decode(&png)) else {
-                        continue;
-                    };
-                    any = true;
-                    for y in 0..SIDE {
-                        let to = tz * SIDE + y - top;
-                        let (from, until) = (
-                            (left - tx * SIDE).max(0),
-                            (left + WIDE - tx * SIDE).min(SIDE),
-                        );
-                        if !(0..HIGH).contains(&to) || from >= until {
-                            continue;
-                        }
-                        let source =
-                            (((y * SIDE + from) * 4) as usize)..(((y * SIDE + until) * 4) as usize);
-                        let start = ((to * WIDE + tx * SIDE + from - left) * 4) as usize;
-                        out[start..start + source.len()].copy_from_slice(&tile[source]);
-                    }
-                }
-            }
-            Some(())
-        })??;
-        any.then(|| encode(&out, WIDE as u32, HIGH as u32))?
+            mosaic(left, top, |tx, tz| map.tile(world, 0, tx, tz))
+        })?
+    }
+
+    /// Bütün ada, ortası resmin ortasında.
+    fn island_picture(&self, server: &ServerId, folder: &Path) -> Option<Vec<u8>> {
+        let map = self.island(server, folder)?;
+        let wide = |zoom: u8| (map.size() * 4) >> zoom;
+        let zoom = (0..map.max_zoom()).find(|zoom| wide(*zoom) <= 1100);
+        let zoom = zoom.unwrap_or(map.max_zoom());
+        let slot = self.slot(server);
+        slot.work(|| mosaic(-WIDE / 2, -HIGH / 2, |x, z| map.tile(zoom, x, z)))?
     }
 
     /// Arayüz kalmadı: parçalar bellekte boşuna durmasın.
@@ -642,6 +628,7 @@ impl Maps {
     /// Kapatılan kayıt atılır; sunucu duruyorsa harita sonraki istekte yeniden açılır.
     pub fn forget(&self, server: &ServerId) {
         lock(&self.slots).remove(server);
+        self.islands.forget(server);
     }
 }
 
@@ -759,6 +746,39 @@ impl Slot {
         let _busy = self.busy.read().unwrap_or_else(PoisonError::into_inner);
         (!self.closed.load(Ordering::SeqCst)).then(job)
     }
+}
+
+/// Yedek resminin boyu, piksel.
+const WIDE: i32 = 1536;
+const HIGH: i32 = 1024;
+
+/// Karolardan tek resim; `left` ve `top` sol üst köşenin haritadaki pikseli. Hiç karo yoksa `None`.
+fn mosaic(left: i32, top: i32, tile: impl Fn(i32, i32) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let mut out = vec![0; (WIDE * HIGH * 4) as usize];
+    let mut any = false;
+    for tz in top.div_euclid(SIDE)..=(top + HIGH - 1).div_euclid(SIDE) {
+        for tx in left.div_euclid(SIDE)..=(left + WIDE - 1).div_euclid(SIDE) {
+            let Some(tile) = tile(tx, tz).and_then(|png| decode(&png)) else {
+                continue;
+            };
+            any = true;
+            for y in 0..SIDE {
+                let to = tz * SIDE + y - top;
+                let (from, until) = (
+                    (left - tx * SIDE).max(0),
+                    (left + WIDE - tx * SIDE).min(SIDE),
+                );
+                if !(0..HIGH).contains(&to) || from >= until {
+                    continue;
+                }
+                let source =
+                    (((y * SIDE + from) * 4) as usize)..(((y * SIDE + until) * 4) as usize);
+                let start = ((to * WIDE + tx * SIDE + from - left) * 4) as usize;
+                out[start..start + source.len()].copy_from_slice(&tile[source]);
+            }
+        }
+    }
+    any.then(|| encode(&out, WIDE as u32, HIGH as u32))?
 }
 
 fn every_tile(map: &Map, world: World) -> Vec<Tile> {

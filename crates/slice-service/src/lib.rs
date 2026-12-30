@@ -29,6 +29,7 @@ pub mod replace;
 pub mod rules;
 mod rustmaps;
 mod rustrun;
+mod rustsave;
 mod rusttrack;
 mod seedmap;
 mod service;
