@@ -38,6 +38,8 @@ pub struct TileAsk {
     pub server: ServerId,
     pub world: World,
     pub tile: Tile,
+    /// Tohumdan hesaplanan alt katman mı?
+    pub seed: bool,
 }
 
 /// Resim indiren iş parçacıklarının işi.
@@ -482,7 +484,9 @@ fn world_name(world: World) -> &'static str {
 fn tile(door: &Door, ask: &TileAsk) -> Result<Option<Drawn>, ()> {
     let Tile { zoom, x, z } = ask.tile;
     let (server, world) = (&ask.server.0, world_name(ask.world));
-    let place = if zoom == CLOSE {
+    let place = if ask.seed {
+        format!("seed/{zoom}")
+    } else if zoom == CLOSE {
         "close".into()
     } else {
         format!("tiles/{zoom}")

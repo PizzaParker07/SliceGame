@@ -1,14 +1,11 @@
 //! Gerçek sunucu: servisten gelen haberleri ekranın durumuna çevirir.
 
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant, SystemTime},
-};
+use std::{collections::HashMap, time::SystemTime};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
-    Ask, Cause, Change, Event, Explore, Game, GameMode, GameSettings, GameVersion, Harm, Item,
-    Line, LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Server, ServerId,
+    Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
+    LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Server, ServerId,
     Software, State, Stats, Textures, Tile, ToClient, World,
 };
 
@@ -27,6 +24,7 @@ use crate::{
     tiles::Tiles,
 };
 
+const WIDE: i32 = 2_000_000;
 pub const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 /// Oyunun komutlarındaki kip adları, `data::MODES` sırasıyla.
 pub const MODE_WORDS: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
@@ -70,6 +68,10 @@ pub struct Live {
     pub stats: Option<Stats>,
     pub maps: [Option<MapInfo>; 3],
     pub tiles: Tiles,
+    /// Gezilmemiş yerler: tohumdan hesaplanan, altta duran katman.
+    pub seed: Tiles,
+    /// Yapıların en son sorulduğu alan.
+    asked_places: [[i32; 4]; 3],
     pub backups: Backups,
     pub plugins: Plugins,
     pub harms: Harms,
@@ -96,7 +98,6 @@ pub struct Live {
     pub game_restart: bool,
     /// Sürüklenen sürgü ve yeri.
     pub game_drag: Option<(usize, f32)>,
-    pub explore: Option<Explore>,
     pub deep: Option<Deep>,
     /// Yüzü alınamayanlar ve yeniden sorulacakları tur.
     faceless: Vec<(SharedString, u32)>,
@@ -105,8 +106,6 @@ pub struct Live {
     pub textures: Option<Textures>,
     /// Kullanıcı düz renklerle kalmak istedi.
     pub no_textures: bool,
-    /// Dünyası ilk kez açılan sunucu: bu ana kadar ilk çevrenin üretilmesi beklenir.
-    pub newborn: Option<Instant>,
     /// Geçilmek istenen sürüm.
     pub upgrade: Option<String>,
     waits: HashMap<u64, Wait>,
@@ -161,6 +160,8 @@ impl Live {
             stats: None,
             maps: [None; 3],
             tiles: Tiles::default(),
+            seed: Tiles::distant(),
+            asked_places: [[0; 4]; 3],
             backups: Backups::default(),
             plugins: Plugins::default(),
             harms: Harms::default(),
@@ -179,14 +180,12 @@ impl Live {
             game: None,
             game_restart: false,
             game_drag: None,
-            explore: None,
             deep: None,
             faceless: Vec::new(),
             places: Default::default(),
             show_places: true,
             textures: None,
             no_textures: false,
-            newborn: None,
             upgrade: None,
             waits: HashMap::new(),
         }
@@ -234,7 +233,14 @@ impl Live {
     }
 
     pub fn area(&self, dim: usize) -> Option<Room> {
-        Some(self.maps[dim]?.area?.map(|v| v as f32))
+        let map = self.maps[dim]?;
+        // Tohum haritası varken dünya sınırsızdır; bu sayı yalnızca hesabı güvende tutar.
+        let room = if map.seeded {
+            Some([-WIDE, -WIDE, WIDE, WIDE])
+        } else {
+            map.area
+        };
+        Some(room?.map(|v| v as f32))
     }
 
     /// Boyutun bakılacak yeri: ilk oyuncu, yoksa dünyanın başlangıcı.
@@ -256,8 +262,19 @@ impl Live {
         })
     }
 
-    /// Dünya büyüdükçe yeni yapılar da kayda geçer.
-    fn ask_places(&mut self, dim: usize) {
+    /// Görünen yerin çevresindeki yapılar; bakış yeterince kayınca yeniden sorulur.
+    fn ask_places(&mut self, dim: usize, view: &View, area: Spot) {
+        const STEP: f32 = 1024.0;
+        let (a, b) = (view.spot((0.0, 0.0), area), view.spot(area, area));
+        if b.0 - a.0 > 16.0 * STEP {
+            return;
+        }
+        let low = |v: f32| ((v / STEP).floor() * STEP) as i32;
+        let high = |v: f32| ((v / STEP).ceil() * STEP) as i32;
+        let seen = [low(a.0), low(a.1), high(b.0), high(b.1)];
+        if self.asked_places[dim] == seen {
+            return;
+        }
         let asked = |w: &Wait| matches!(w, Wait::Places(d) if *d == dim);
         if let Some(server) = self
             .current
@@ -265,17 +282,26 @@ impl Live {
             .filter(|_| !self.waits.values().any(asked))
         {
             let world = WORLDS[dim];
-            self.ask(Ask::Places { server, world }, Wait::Places(dim));
+            self.asked_places[dim] = seen;
+            self.ask(
+                Ask::Places {
+                    server,
+                    world,
+                    area: seen,
+                },
+                Wait::Places(dim),
+            );
         }
     }
 
-    fn ask_tiles(&mut self, dim: usize, tiles: Vec<Tile>) {
+    fn ask_tiles(&mut self, dim: usize, tiles: Vec<Tile>, seed: bool) {
         let Some(server) = &self.current else { return };
         for tile in tiles {
             self.link.tile(TileAsk {
                 server: server.clone(),
                 world: WORLDS[dim],
                 tile,
+                seed,
             });
         }
     }
@@ -324,10 +350,6 @@ impl Shell {
                     .for_each(|s| self.ask_versions(s));
             }
         }
-        if let Some(live) = &mut self.live {
-            let late = live.newborn.is_some_and(|end| end < Instant::now());
-            live.newborn.take_if(|_| late);
-        }
         let items = self.unseen_items();
         let text = self.text(Field::Plugin).to_owned();
         let Some(live) = &mut self.live else { return };
@@ -339,12 +361,19 @@ impl Shell {
                 if let Some(tile) = live.cover(dim)
                     && live.tiles.request(dim, tile)
                 {
-                    live.ask_tiles(dim, vec![tile]);
+                    live.ask_tiles(dim, vec![tile], false);
                 }
             }
             if live.area(dim).is_some() {
                 let wanted = live.tiles.want(dim, &view, area, live.most(dim));
-                live.ask_tiles(dim, wanted);
+                live.ask_tiles(dim, wanted, false);
+                if live.maps[dim].is_some_and(|m| m.seeded) {
+                    let wanted = live.seed.want(dim, &view, area, live.most(dim));
+                    live.ask_tiles(dim, wanted, true);
+                }
+                if live.show_places {
+                    live.ask_places(dim, &view, area);
+                }
             }
             items.into_iter().for_each(|name| live.link.item(name));
             let turn = self.turn;
@@ -398,8 +427,13 @@ impl Shell {
             }
         }
         let most = live.most(dim);
-        live.tiles.freeze(dim, &view, area, most);
-        for picture in live.tiles.take_trash() {
+        live.tiles.freeze(dim, &view, area, most, &live.seed);
+        for picture in live
+            .tiles
+            .take_trash()
+            .into_iter()
+            .chain(live.seed.take_trash())
+        {
             cx.drop_image(picture, None);
         }
         if heard {
@@ -415,6 +449,7 @@ impl Shell {
                 live.waits.clear();
                 live.creating = false;
                 live.tiles.forget_asks();
+                live.seed.forget_asks();
                 if let Some(deep) = &mut live.deep {
                     deep.forget_asks();
                 }
@@ -424,7 +459,12 @@ impl Shell {
             News::Offline(why) => live.status = Status::Trouble(why.into()),
             News::Tile(ask, got) => {
                 if Some(&ask.server) == live.current.as_ref() {
-                    live.tiles.arrive(dim_of(ask.world), ask.tile, got);
+                    let layer = if ask.seed {
+                        &mut live.seed
+                    } else {
+                        &mut live.tiles
+                    };
+                    layer.arrive(dim_of(ask.world), ask.tile, got);
                 }
             }
             News::Solid(server, world, at, far, got) => {
@@ -562,13 +602,14 @@ impl Shell {
                 live.tiles.discard(old);
             }
             (Reply::Map { map }, Some(Wait::Map(dim))) => {
-                let first = live.maps[dim].is_none_or(|m| m.area.is_none()) && map.area.is_some();
+                let first = live.area(dim).is_none();
                 live.maps[dim] = Some(map);
+                // Dünya büyümüş olabilir: yapılar da yenilensin.
+                live.asked_places[dim] = [0; 4];
                 let (Some(room), Some(at)) = (live.area(dim), live.focus(dim)) else {
                     return;
                 };
                 self.views[dim].room = room;
-                live.ask_places(dim);
                 if first {
                     self.views[dim] = opening(room, at);
                 }
@@ -613,12 +654,6 @@ impl Shell {
             } if mine(&server) => {
                 live.game = Some(settings);
                 live.game_restart = restart;
-            }
-            Event::Explore { server, work } if mine(&server) => {
-                live.explore = work;
-                if work.is_none() {
-                    live.newborn = None;
-                }
             }
             Event::Textures { server, textures } if mine(&server) => {
                 let ready = textures == Textures::Ready;
@@ -717,9 +752,6 @@ impl Shell {
                 // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
                 if opened {
                     sound::play(Sound::Ready);
-                    // Üretim başlamazsa ya da takılırsa harita yine de açılır.
-                    let wait = Instant::now() + Duration::from_secs(90);
-                    live.newborn = live.area(0).is_none().then_some(wait);
                     live.ask(Ask::GameSettings { server: id }, Wait::Game);
                 }
             }
@@ -742,6 +774,8 @@ impl Shell {
         self.dim = 0;
         if let Some(live) = &mut self.live {
             live.tiles.clear();
+            live.seed.clear();
+            live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
             live.tiles.discard(shots.into_values().flatten());
             let shots = std::mem::take(&mut live.harms).shots;
@@ -751,14 +785,12 @@ impl Shell {
             live.game_restart = false;
             live.game_drag = None;
             live.upgrade = None;
-            live.explore = None;
             live.textures = None;
             live.faceless.clear();
             live.places = Default::default();
             if let Some(deep) = live.deep.take() {
                 live.tiles.discard(deep.picture);
             }
-            live.newborn = None;
             live.knocks.clear();
             let icons = std::mem::take(&mut live.plugins).icons;
             live.tiles.discard(icons.into_values().flatten());

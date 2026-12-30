@@ -5,13 +5,10 @@ use gpui::{
     PinchEvent, ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
 };
 
-use slice_proto::Ask;
-
 use crate::{
     data::DIMS,
     icons::icon,
-    live::{WORLDS, opening},
-    motion::rise,
+    live::opening,
     shell::{Grab, LineKind, Page, Shell, sample_views},
     sound::Taps,
     ui::{LIME, RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, tip, white},
@@ -65,7 +62,6 @@ impl Shell {
             )
             .children(self.numbers())
             .when(self.charted(), |d| d.child(self.zoom(cx)))
-            .children(self.explorer(cx))
             .children(self.card(cx))
             .children(self.state_card(cx))
             .into_any_element()
@@ -432,14 +428,6 @@ impl Shell {
                     cx,
                 ))
             })
-            .when(self.running(), |d| {
-                d.child(press(
-                    "arrows-out",
-                    "Haritayı genişlet",
-                    |s| s.explorer ^= true,
-                    cx,
-                ))
-            })
             .child(press("plus", "Yakınlaş", |s| by(s, 0.35), cx))
             .child(press("minus", "Uzaklaş", |s| by(s, -0.35), cx))
             .child(press(
@@ -454,84 +442,6 @@ impl Shell {
                 },
                 cx,
             ))
-    }
-
-    /// Haritayı genişletme: ne kadar üretileceği ya da süren üretimin gidişi.
-    fn explorer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let live = self.live.as_ref().filter(|_| self.charted())?;
-        let panel = |width: f32| {
-            self.glass(26.)
-                .relative()
-                .w(px(width))
-                .p(px(18.))
-                .flex()
-                .flex_col()
-                .gap(px(11.))
-        };
-        let (key, card) = if let Some(work) = live.explore {
-            let stop = pill("stop-explore", "Durdur", white(0.14), gpui::white())
-                .relative()
-                .h(px(40.))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.order(|server| Ask::StopExplore { server });
-                    cx.notify();
-                }));
-            let about = format!("Harita genişliyor, %{:.0}", work.done * 100.0);
-            let card = panel(270.)
-                .child(bold(16., about).relative())
-                .child(bar("explore", work.done, 9., self.accent()).relative())
-                .child(stop);
-            ("explore-work", card)
-        } else if self.explorer {
-            let sizes = [("Yakın çevre", 256u32), ("Geniş", 512), ("Çok geniş", 1024)];
-            let rows = sizes.map(|(label, radius)| {
-                div()
-                    .id(label)
-                    .relative()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .px(px(14.))
-                    .py(px(11.))
-                    .rounded(px(15.))
-                    .bg(white(0.1))
-                    .cursor_pointer()
-                    .taps()
-                    .hover(|s| s.bg(white(0.2)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let center = this.view().center;
-                        let world = WORLDS[this.dim];
-                        this.order(|server| Ask::Explore {
-                            server,
-                            world,
-                            center: [center.0 as i32, center.1 as i32],
-                            radius,
-                        });
-                        this.explorer = false;
-                        cx.notify();
-                    }))
-                    .child(bold(15.5, label))
-                    .child(soft(14., format!("{} blok", radius * 2)))
-            });
-            let card = panel(300.)
-                .child(bold(17., "Haritayı genişlet").relative())
-                .child(
-                    soft(14., "Baktığın yerin çevresini oyun üretir. Büyüdükçe uzun sürer ve diskte yer kaplar.")
-                        .relative(),
-                )
-                .children(rows);
-            ("explore-menu", card)
-        } else {
-            return None;
-        };
-        Some(
-            div()
-                .absolute()
-                .right(px(94.))
-                .bottom(px(130.))
-                .child(rise(card, key, 0))
-                .into_any_element(),
-        )
     }
 
     fn card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

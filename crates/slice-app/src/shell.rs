@@ -144,7 +144,6 @@ pub struct Shell {
     pub visit: usize,
     /// Haritanın kalan yakınlaşması ve ekrandaki yeri; her karede biraz erir.
     rush: (f32, Spot, Option<Instant>),
-    pub explorer: bool,
     seen: Page,
     islands: Rc<Islands>,
     stage: Stage,
@@ -245,7 +244,6 @@ impl Shell {
             picker: false,
             visit: 0,
             rush: (0.0, (0.0, 0.0), None),
-            explorer: false,
             seen: Page::Map,
             islands: Islands::new(),
             stage: Stage::default(),
@@ -666,11 +664,7 @@ impl Shell {
     /// Bu boyutun haritası çıkmış mı?
     pub fn charted(&self) -> bool {
         let area = |l: &Live| l.area(self.dim).is_some();
-        // Yeni dünyanın ilk çevresi üretilirken boş harita yerine ada görünür.
-        let born = |l: &Live| l.newborn.is_none();
-        self.live
-            .as_ref()
-            .is_none_or(|l| self.real() && area(l) && born(l))
+        self.live.as_ref().is_none_or(|l| self.real() && area(l))
     }
 
     fn on_screen(&self, room: Room) -> Bounds<Pixels> {
@@ -684,6 +678,17 @@ impl Shell {
             point(px(at.0), px(at.1)),
             size(side(room[0], room[2]), side(room[1], room[3])),
         )
+    }
+
+    /// Gezilmemiş yerler, tohumdan.
+    fn seed_layers(&self) -> Vec<(Picture, Bounds<Pixels>)> {
+        let Some(live) = self.live.as_ref().filter(|_| self.charted()) else {
+            return Vec::new();
+        };
+        let most = live.most(self.dim);
+        let parts = live.seed.layers(self.dim, &self.view(), self.area, most);
+        let place = |(p, room)| (p, self.on_screen(room));
+        parts.into_iter().map(place).collect()
     }
 
     /// Haritanın görünen parçaları, alttan üste.
@@ -1355,12 +1360,25 @@ impl Shell {
     fn backdrop(&self, blurred: bool) -> impl IntoElement {
         let frost = blurred.then(|| self.frost()).flatten();
         let layers = if blurred { Vec::new() } else { self.layers() };
+        let seed = if blurred {
+            Vec::new()
+        } else {
+            self.seed_layers()
+        };
         let void = self.charted().then(|| c(VOID[self.dim]));
         canvas(
             |_, _, _| (),
             move |area, _, window, _| {
                 if let Some(void) = void {
                     window.paint_quad(fill(area, void));
+                }
+                let guessed = !seed.is_empty();
+                for (image, at) in seed {
+                    let _ = window.paint_image(at, at, Corners::default(), image, 0, false);
+                }
+                // Hesaplanan yer soluk durur; oyuncuların gezdiği yer üstünde canlı görünür.
+                if guessed {
+                    window.paint_quad(fill(area, rgba(0x10181C4A)));
                 }
                 for (image, at) in layers.into_iter().chain(frost) {
                     let _ = window.paint_image(at, at, Corners::default(), image, 0, false);

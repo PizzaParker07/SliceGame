@@ -229,7 +229,6 @@ impl Shell {
             waiting: true,
             retry: u32::MAX,
         });
-        self.explorer = false;
         window.focus(&self.wings, cx);
         sound::play(Sound::Open);
     }

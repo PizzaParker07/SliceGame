@@ -43,6 +43,8 @@ struct Frost {
 
 #[derive(Default)]
 pub struct Tiles {
+    /// Tohum katmanı: yakın karosu yoktur.
+    distant: bool,
     slots: HashMap<Key, Slot>,
     frost: Option<Frost>,
     clock: u64,
@@ -86,6 +88,13 @@ fn corners(view: &View, area: Spot, zoom: u8) -> (Tile, Tile) {
 }
 
 impl Tiles {
+    pub fn distant() -> Self {
+        Self {
+            distant: true,
+            ..Self::default()
+        }
+    }
+
     /// Görünen ama elde olmayan karolar, ortadan dışa. İstenmiş sayılırlar.
     pub fn want(&mut self, dim: usize, view: &View, area: Spot, most: u8) -> Vec<Tile> {
         self.clock += 1;
@@ -104,7 +113,7 @@ impl Tiles {
         wanted.sort_by_key(|t| {
             ((t.x as f32 - middle.0).abs() + (t.z as f32 - middle.1).abs()) as i32
         });
-        if view.scale >= NEAR {
+        if view.scale >= NEAR && !self.distant {
             let (a, b) = corners(view, area, CLOSE);
             for z in a.z..=b.z {
                 for x in a.x..=b.x {
@@ -242,7 +251,7 @@ impl Tiles {
     }
 
     /// Görünen yerin ve bir karo çevresinin bulanık kopyasını günceller.
-    pub fn freeze(&mut self, dim: usize, view: &View, area: Spot, most: u8) {
+    pub fn freeze(&mut self, dim: usize, view: &View, area: Spot, most: u8, under: &Self) {
         let zoom = zoom_for(view.scale, most);
         let (mut a, mut b) = corners(view, area, zoom);
         a = Tile {
@@ -255,7 +264,7 @@ impl Tiles {
             z: b.z + 1,
             ..b
         };
-        let of = (dim, a, b, self.version);
+        let of = (dim, a, b, self.version + under.version);
         if self.frost.as_ref().is_some_and(|f| f.of == of) {
             return;
         }
@@ -264,10 +273,18 @@ impl Tiles {
         let mut whole = RgbaImage::from_pixel(w * SMALL, h * SMALL, image::Rgba([r, g, bl, 255]));
         for z in a.z..=b.z {
             for x in a.x..=b.x {
-                let at = |zoom| self.slots.get(&(dim, Tile { zoom, x, z }));
-                if let Some(drawn) = at(zoom).and_then(|s| s.drawn.as_ref()) {
+                let key = (dim, Tile { zoom, x, z });
+                let drawn = |tiles: &Self| {
+                    tiles
+                        .slots
+                        .get(&key)?
+                        .drawn
+                        .as_ref()
+                        .map(|d| d.small.clone())
+                };
+                for small in [under, &*self].into_iter().filter_map(drawn) {
                     let to = ((x - a.x) as u32 * SMALL, (z - a.z) as u32 * SMALL);
-                    imageops::overlay(&mut whole, &drawn.small, to.0.into(), to.1.into());
+                    imageops::overlay(&mut whole, &small, to.0.into(), to.1.into());
                 }
             }
         }
@@ -385,11 +402,11 @@ mod tests {
     #[test]
     fn frost_covers_the_window_and_is_reused() {
         let (mut tiles, view) = (Tiles::default(), view((-300.0, 40.0), 3.0));
-        tiles.freeze(1, &view, AREA, 8);
+        tiles.freeze(1, &view, AREA, 8, &Tiles::default());
         let (picture, room) = tiles.frost(1).unwrap();
         let (a, b) = (view.spot((0.0, 0.0), AREA), view.spot(AREA, AREA));
         assert!(room[0] < a.0 && room[1] < a.1 && room[2] > b.0 && room[3] > b.1);
-        tiles.freeze(1, &view, AREA, 8);
+        tiles.freeze(1, &view, AREA, 8, &Tiles::default());
         assert!(std::sync::Arc::ptr_eq(&picture, &tiles.frost(1).unwrap().0));
         assert!(tiles.frost(0).is_none());
     }

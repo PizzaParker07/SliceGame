@@ -13,7 +13,7 @@ pub mod solid;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -432,17 +432,9 @@ pub struct Place {
     pub kind: String,
     pub x: i32,
     pub z: i32,
-}
-
-/// Süren arazi üretimi.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Explore {
-    pub world: World,
-    /// Blok.
-    pub center: [i32; 2],
-    pub radius: u32,
-    /// 0..=1
-    pub done: f32,
+    /// Tohumdan hesaplandı; oraya henüz kimse gitmedi.
+    #[serde(default)]
+    pub guess: bool,
 }
 
 /// Sunucunun sürümüne ait özgün dokular. Mojang'ın kendi adresinden bu bilgisayara iner;
@@ -469,6 +461,9 @@ pub struct MapInfo {
     /// Oyuncuların doğduğu yer, `[x, z]`. Yalnızca ana dünyada bilinir.
     #[serde(default)]
     pub spawn: Option<[i32; 2]>,
+    /// Tohum haritası hazır: gezilmemiş yerler de `/seed/` karolarıyla çizilir, dünya sınırsız gezilir.
+    #[serde(default)]
+    pub seeded: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -646,22 +641,12 @@ pub enum Ask {
         server: ServerId,
         file: String,
     },
-    /// Çevrenin arazisini oyunun kendisine ürettirir; sunucu açık olmalı. Biri sürerken yenisi
-    /// onun yerine geçer.
-    Explore {
-        server: ServerId,
-        world: World,
-        center: [i32; 2],
-        /// Blok.
-        radius: u32,
-    },
-    StopExplore {
-        server: ServerId,
-    },
-    /// Dünya dosyalarında kayıtlı yapılar.
+    /// Alandaki yapılar: dünya dosyasında kayıtlı olanlar ve tohumdan hesaplananlar.
     Places {
         server: ServerId,
         world: World,
+        /// Blok, `[x0, z0, x1, z1)`.
+        area: [i32; 4],
     },
     Textures {
         server: ServerId,
@@ -833,11 +818,6 @@ pub enum Event {
         server: ServerId,
         work: Option<Work>,
         error: Option<String>,
-    },
-    /// `None`: bitti ya da durdu.
-    Explore {
-        server: ServerId,
-        work: Option<Explore>,
     },
     Textures {
         server: ServerId,

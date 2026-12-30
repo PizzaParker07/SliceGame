@@ -121,6 +121,7 @@ mod tests {
                 kind: id.into(),
                 x: 0,
                 z: 0,
+                guess: false,
             };
             kind(&place).map(|k| KINDS[k].1)
         };

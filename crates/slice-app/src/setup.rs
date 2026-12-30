@@ -78,16 +78,6 @@ fn middle(card: impl IntoElement) -> AnyElement {
 }
 
 impl Shell {
-    pub fn running(&self) -> bool {
-        let server = self.live.as_ref().and_then(|l| l.server());
-        server.is_some_and(|s| matches!(s.state, State::Running { .. }))
-    }
-
-    /// Bu sunucunun süren arazi üretimi, 0..=1.
-    pub fn exploring(&self) -> Option<f32> {
-        Some(self.live.as_ref()?.explore?.done)
-    }
-
     /// Dock ve harita gösterilebilir mi?
     pub fn ready(&self) -> bool {
         self.live.is_none() || self.real()
@@ -460,9 +450,8 @@ impl Shell {
         let card = match &server.state {
             // Dünya henüz üretilmedi: harita gelene kadar ada durur.
             State::Running { .. } if !self.charted() => card
-                .child(title(30., "Dünya hazırlanıyor"))
-                .child(note("Başlangıç noktasının çevresi üretiliyor. Harita birazdan burada görünecek."))
-                .children(self.exploring().map(|done| bar("explore-bar", done, 12., accent).relative())),
+                .child(title(30., "Harita hazırlanıyor"))
+                .child(note("Dünyanın tohumu okunuyor. Harita birazdan burada görünecek.")),
             State::Running { .. } => return None,
             State::Installing { step, done } => card
                 .child(title(30., format!("{} kuruluyor", server.name)))
