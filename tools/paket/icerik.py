@@ -11,11 +11,12 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WINDOWS = {"slicegame.exe", "slice-service.exe", "OKU.txt"}
+WINDOWS = {"slicegame.exe", "slice-service.exe", "OKU.txt", "LISANSLAR.txt"}
 MAC = {
     "Contents/Info.plist",
     "Contents/MacOS/slicegame",
     "Contents/MacOS/slice-service",
+    "Contents/Resources/LISANSLAR.txt",
     "Contents/Resources/slicegame.icns",
     "Contents/_CodeSignature/CodeResources",
 }

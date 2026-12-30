@@ -40,6 +40,11 @@ jobs:
         run: echo "SURUM=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
       - name: Derle
         run: cargo build --release --locked -p slice-app -p slice-service
+      - name: Lisansları topla
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" tools/paket/lisanslar.py "$(rustc -vV | sed -n 's/^host: //p')" target/LISANSLAR.txt
       - name: Paketle
         run: tools/paket/mac.sh target/release SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}
       - name: İçinde oyunun dosyası var mı
@@ -49,6 +54,10 @@ jobs:
           mkdir -p target/deneme
           ditto -x -k "target/paket/SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}.zip" target/deneme
           python3 tools/paket/duman.py target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/pencere.png
+      # Paper'ı yalnız kurar; açmaz, EULA'yı onaylamaz.
+      - name: Tohum haritası
+        if: ${{ !cancelled() }}
+        run: python3 tools/paket/tohum.py target/deneme/SliceGame.app/Contents/MacOS/slice-service target/goruntu/tohum.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -89,13 +98,18 @@ jobs:
         run: cargo build --release --locked -p slice-app -p slice-service
       - name: Çizim kodlarını ve simgeyi denetle
         run: python tools/paket/denetle.py target/release
+      - name: Lisansları topla
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" tools/paket/lisanslar.py "$(rustc -vV | sed -n 's/^host: //p')" target/LISANSLAR.txt
       - name: Paketle
         shell: pwsh
         run: |
           $to = 'target/paket/SliceGame'
           if (Test-Path target/paket) { Remove-Item -Recurse -Force target/paket }
           New-Item -ItemType Directory -Force $to | Out-Null
-          Copy-Item target/release/slicegame.exe, target/release/slice-service.exe, tools/paket/OKU.txt $to
+          Copy-Item target/release/slicegame.exe, target/release/slice-service.exe, tools/paket/OKU.txt, target/LISANSLAR.txt $to
           Compress-Archive $to target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip
       - name: İçinde oyunun dosyası var mı
         run: python tools/paket/icerik.py target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip
@@ -106,6 +120,9 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           Expand-Archive -Force target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip target/deneme
           python tools/paket/duman.py target/deneme/SliceGame/slicegame.exe target/goruntu/pencere.png
+      - name: Tohum haritası
+        if: ${{ !cancelled() }}
+        run: python tools/paket/tohum.py target/deneme/SliceGame/slice-service.exe target/goruntu/tohum.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -130,6 +147,18 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: python tools/paket/gecis.py target/eski/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
+      # Yayımlanan 0.1.1 paketinin kaynağı. Artifact'ı indirmek ek yetki isterdi.
+      - name: 0.1.1 servisini derle
+        if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
+        shell: bash
+        run: |
+          git fetch --depth 1 origin bca53d414d3b3993c977dd1a28b83f48217ff13b
+          git worktree add --detach target/011-kaynak FETCH_HEAD
+          cargo build --locked -p slice-service --manifest-path target/011-kaynak/Cargo.toml --target-dir target/011
+      - name: 0.1.1'den geçiş
+        if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
+        shell: pwsh
+        run: python tools/paket/gecis.py target/011/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
 
   # Paketi bekletmesin diye ayrı iş; hata ayıklama derlemesi zaten başka bir derlemedir.
   test:
