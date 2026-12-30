@@ -20,7 +20,7 @@ use std::{
 
 use sha1::{Digest, Sha1};
 use slice_mcmap::{Atlas, Guess, GuessColumn, MAX_ZOOM, guess_tile};
-use slice_proto::{Software, World};
+use slice_proto::{Place, Software, World};
 use slice_seed::{Preset, Rules};
 use tokio::{process::Command, sync::Semaphore};
 
@@ -42,6 +42,12 @@ const LONGEST: Duration = Duration::from_secs(10 * 60);
 const WORLDS: usize = 4;
 /// Deniz yüzeyi, blok.
 const SEA: i16 = 62;
+/// Yapıları hesaplanan alanın en uzun kenarı, blok.
+const WIDEST: i64 = 16_384;
+/// Hesaplanan yapı, aynı türden kayıtlı olana bu kadar yakınsa odur.
+const SAME: i32 = 3 * 16;
+/// Yapı hesabı bundan uzun sürerse yalnızca kayıtlılar verilir.
+const PATIENCE: Duration = Duration::from_secs(20);
 const JAR: &str = "kurallar.jar";
 
 /// Haritayı belirleyen her şey.
@@ -80,7 +86,9 @@ pub struct SeedMaps {
 
 /// Bu sürüm hesaplanabiliyor mu?
 fn supported(version: &str, world: World) -> bool {
-    world == World::Overworld && numbers(version).is_some_and(|v| v >= [1, 18, 0])
+    // Nether ve End'in kuralları 1.18.2'de dosyaya çıktı.
+    let first = if world == World::Overworld { 0 } else { 2 };
+    numbers(version).is_some_and(|v| v >= [1, 18, first])
 }
 
 /// `level-type`; düz, tek biyomlu ve veri paketinden gelen türler hesaplanmaz.
@@ -391,25 +399,38 @@ impl Service {
         if let Ok(png) = tokio::fs::read(&path).await {
             return Some(png);
         }
-        let turn = maps.turns.clone().acquire_owned().await.ok()?;
-        let stop = StopOnDrop(Arc::default());
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let (service, stopped) = (self.clone(), stop.0.clone());
-        let draw = move || {
-            let _turn = turn;
-            let _ = send.send(service.draw_seed(&recipe, &atlas, (zoom, x, z), &path, stopped));
+        let service = self.clone();
+        let draw = move |stop| service.draw_seed(&recipe, &atlas, (zoom, x, z), &path, stop);
+        quietly(&maps.turns, draw).await?
+    }
+
+    /// Tohumdan hesaplanan yapılar; `known` ile aynı olanlar elenir. Hazır değilse boş.
+    pub(crate) async fn guessed_places(
+        &self,
+        instance: &Arc<Instance>,
+        world: World,
+        area: [i32; 4],
+        known: &[Place],
+    ) -> Vec<Place> {
+        let [x0, z0, x1, z1] = area.map(i64::from);
+        let fits = |side: i64| (1..=WIDEST).contains(&side);
+        let recipe = Recipe::of(instance, world);
+        let recipe = recipe.filter(|r| self.seed_maps().ready(&r.version));
+        let Some(recipe) = recipe.filter(|_| fits(x1 - x0) && fits(z1 - z0)) else {
+            return Vec::new();
         };
-        // Havuzdaki iş parçacığının önceliği düşük kalırdı, bu yüzden kendi parçacığında.
-        std::thread::Builder::new()
-            .name("tohum".into())
-            .spawn(move || {
-                let _ = thread_priority::set_current_thread_priority(
-                    thread_priority::ThreadPriority::Min,
-                );
-                draw();
-            })
-            .ok()?;
-        receive.await.ok()?
+        let service = self.clone();
+        let find = move |stop: Arc<AtomicBool>| {
+            let world = service.seed_maps().world(&recipe).ok()?;
+            world.places(area, false, &stop)
+        };
+        let found = tokio::time::timeout(PATIENCE, quietly(&self.seed_maps().turns, find)).await;
+        let mut found = found.ok().flatten().flatten().unwrap_or_default();
+        found.retain(|place| !known.iter().any(|k| same(k, place)));
+        for place in &mut found {
+            place.guess = true;
+        }
+        found
     }
 
     fn draw_seed(
@@ -436,6 +457,33 @@ impl Service {
         }
         Some(png)
     }
+}
+
+fn same(a: &Place, b: &Place) -> bool {
+    a.kind == b.kind && a.x.abs_diff(b.x) <= SAME as u32 && a.z.abs_diff(b.z) <= SAME as u32
+}
+
+/// Sırası gelince, düşük öncelikli bir iş parçacığında çalıştırır. Bekleyen vazgeçerse işin
+/// aldığı bayrak yanar. Havuzdaki iş parçacığının önceliği düşük kalırdı, bu yüzden kendi
+/// parçacığında.
+async fn quietly<T: Send + 'static>(
+    turns: &Arc<Semaphore>,
+    work: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
+) -> Option<T> {
+    let turn = turns.clone().acquire_owned().await.ok()?;
+    let stop = StopOnDrop(Arc::default());
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let stopped = stop.0.clone();
+    std::thread::Builder::new()
+        .name("tohum".into())
+        .spawn(move || {
+            let _turn = turn;
+            let lowest = thread_priority::ThreadPriority::Min;
+            let _ = thread_priority::set_current_thread_priority(lowest);
+            let _ = send.send(work(stopped));
+        })
+        .ok()?;
+    receive.await.ok()
 }
 
 async fn generate(java: &Path, work: &Path, out: &Path) -> Result<()> {
@@ -532,7 +580,16 @@ mod tests {
     #[test]
     fn only_known_worlds_are_guessed() {
         assert!(supported("1.18", World::Overworld) && supported("26.4.1", World::Overworld));
-        assert!(!supported("1.17.1", World::Overworld) && !supported("26.3", World::Nether));
+        assert!(!supported("1.17.1", World::Overworld) && !supported("1.18.1", World::Nether));
+        assert!(supported("1.18.2", World::Nether) && supported("26.3", World::End));
+        let place = |kind: &str, x| Place {
+            kind: kind.into(),
+            x,
+            z: 0,
+            guess: false,
+        };
+        assert!(same(&place("a", 0), &place("a", 48)));
+        assert!(!same(&place("a", 0), &place("a", 49)) && !same(&place("a", 0), &place("b", 0)));
         assert_eq!(kind(None), Some(Kind::Normal));
         assert_eq!(kind(Some("minecraft:normal")), Some(Kind::Normal));
         assert_eq!(kind(Some("largeBiomes")), Some(Kind::LargeBiomes));

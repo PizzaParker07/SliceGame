@@ -713,10 +713,16 @@ impl Service {
                 area,
             } => {
                 let folder = self.map_folder(&server).ok_or("Böyle bir sunucu yok.")?;
+                let instance = self.instance(&server)?;
                 let maps = self.maps();
-                let read = move || maps.places(&server, &folder, world, area);
-                let places = tokio::task::spawn_blocking(read).await;
-                let places = places.map_err(|_| "Yapılar okunamadı.")?;
+                let read = move || maps.places(&server, &folder, world);
+                let known = tokio::task::spawn_blocking(read).await;
+                let mut places = known.map_err(|_| "Yapılar okunamadı.")?;
+                // Kenardaki bir yapının hesaplanan yeri alanın içine düşebilir, hepsine bakılır.
+                let guessed = (self.guessed_places(&instance, world, area, &places)).await;
+                let [x0, z0, x1, z1] = area;
+                places.retain(|p| (x0..x1).contains(&p.x) && (z0..z1).contains(&p.z));
+                places.extend(guessed);
                 Ok(Reply::Places { places })
             }
             Ask::Textures { server } => Ok(Reply::Textures {
