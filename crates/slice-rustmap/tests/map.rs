@@ -159,6 +159,16 @@ fn cache_is_used_repaired_and_cleaned() {
 }
 
 #[test]
+fn bare_ground_is_the_same_place() {
+    let folder = Folder::new("zemin");
+    let map = folder.open(&Synth::default());
+    // Bu haritada orman ve kaya yok: iki karo yalnızca adıyla ayrılır.
+    assert_eq!(map.ground(0, 0), map.tile(0, 0, 0));
+    assert_eq!(folder.tiles().len(), 2);
+    assert!(map.ground(400, 0).is_none());
+}
+
+#[test]
 fn threads_can_share_it() {
     let folder = Folder::new("kanal");
     let map = folder.open(&Synth::default());

@@ -1,6 +1,5 @@
 //! Karo adresleri ve disk önbelleği.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +17,7 @@ pub const METRES: i32 = 128;
 /// Deniz dünyanın dışında bu kadar sürer. Oyunun kendi haritasında 500 metredir.
 pub const SEA: i32 = 1024;
 /// Çizim değişince artar: eski önbellek kullanılmaz.
-const DRAWING: u32 = 2;
+const DRAWING: u32 = 3;
 
 /// Çizilmeye hazır harita. Birden çok iş parçacığından aynı anda kullanılabilir.
 pub struct RustMap {
@@ -84,18 +83,36 @@ impl RustMap {
         if !self.inside(wide, x) || !self.inside(wide, z) {
             return None;
         }
-        let mut name = String::new();
-        let _ = write!(name, "{zoom}_{x}_{z}.png");
+        let corner = |v: i32| (i64::from(v) * wide) as f64;
+        let metres = wide as f64 / SIDE as f64;
+        self.kept(format!("{zoom}_{x}_{z}.png"), || {
+            Tile::new(&self.terrain, &self.rocks, corner(x), corner(z), metres).paint()
+        })
+    }
+
+    /// Zoom 0 karosunun ağaçsız, kayasız ve telsiz hâli; [`far`](Self::far) parçasının üstüne
+    /// serilmek için. Boyu ve adresi `tile(0, x, z)` ile aynıdır.
+    pub fn ground(&self, x: i32, z: i32) -> Option<Vec<u8>> {
+        let wide = i64::from(METRES);
+        if !self.inside(wide, x) || !self.inside(wide, z) {
+            return None;
+        }
+        let corner = |v: i32| f64::from(v) * f64::from(METRES);
+        let metres = f64::from(METRES) / SIDE as f64;
+        self.kept(format!("zemin_{x}_{z}.png"), || {
+            Tile::new(&self.terrain, &self.rocks, corner(x), corner(z), metres).paint_ground()
+        })
+    }
+
+    /// Önbellekteki resim; yoksa ya da yarımsa çizilir.
+    fn kept(&self, name: String, paint: impl FnOnce() -> Vec<u8>) -> Option<Vec<u8>> {
         let path = self.cache.join(name);
         if let Ok(png) = fs::read(&path)
             && png.ends_with(b"IEND\xae\x42\x60\x82")
         {
             return Some(png);
         }
-        let corner = |v: i32| (i64::from(v) * wide) as f64;
-        let metres = wide as f64 / SIDE as f64;
-        let tile = Tile::new(&self.terrain, &self.rocks, corner(x), corner(z), metres);
-        let png = encode(&tile.paint(), png::ColorType::Rgb)?;
+        let png = encode(&paint(), png::ColorType::Rgb)?;
         // Disk doluysa karo yine gösterilir. Yarım yazılan dosya yukarıda anlaşılır.
         let _ = fs::write(path, &png);
         Some(png)
@@ -130,6 +147,13 @@ impl RustMap {
         let wide = i64::from(METRES);
         let inside = self.inside(wide, x) && self.inside(wide, z);
         inside.then(|| solid::far(&self.terrain, &self.rocks, x, z))
+    }
+
+    /// Yakından bakılan 3B parça: 32×32 metre, `x` ve `z` konumun 32'ye bölümü. Aynı arazi, daha
+    /// sık köşe ve ayrıntılı ağaç ve kayalar; [`far`](Self::far) parçasının bir karesinin yerine geçer.
+    pub fn solid(&self, x: i32, z: i32) -> Option<Piece> {
+        let inside = self.inside(32, x) && self.inside(32, z);
+        inside.then(|| solid::near(&self.terrain, &self.rocks, x, z))
     }
 
     fn inside(&self, wide: i64, v: i32) -> bool {

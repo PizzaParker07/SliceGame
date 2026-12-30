@@ -77,14 +77,12 @@ impl Terrain {
         grid.at(place(x), place(-z))
     }
 
-    /// Zeminin yüksekliği, metre; `z` güneye.
-    pub fn height(&self, x: f64, z: f64) -> f32 {
-        self.heights(x, z)[0]
-    }
-
     /// Su yüzeyi, metre; `z` güneye.
     pub fn water(&self, x: f64, z: f64) -> f32 {
-        self.heights(x, z)[1]
+        let grid = &self.levels[0].height;
+        let long = (grid.side - 1) as f64;
+        let place = |v: f64| ((v / f64::from(self.size) + 0.5) * long).round() as i64;
+        MapFile::metres(f32::from(grid.at(place(x), place(-z))[1]))
     }
 
     /// Zeminin hücreler arası yumuşak yüksekliği; `z` KUZEYE.
@@ -97,14 +95,6 @@ impl Terrain {
         let at = |dx, dz| f32::from(grid.at(left as i64 + dx, low as i64 + dz)[0]);
         let row = |dz| at(0, dz) * (1.0 - a) + at(1, dz) * a;
         MapFile::metres(row(0) * (1.0 - b) + row(1) * b)
-    }
-
-    fn heights(&self, x: f64, z: f64) -> [f32; 2] {
-        let grid = &self.levels[0].height;
-        let long = (grid.side - 1) as f64;
-        let place = |v: f64| ((v / f64::from(self.size) + 0.5) * long).round() as i64;
-        let steps = grid.at(place(x), place(-z));
-        steps.map(|v| MapFile::metres(f32::from(v)))
     }
 }
 
