@@ -1,0 +1,33 @@
+//! Topoloji katmanının bitleri; bir yerde birden çoğu olabilir.
+
+pub const FIELD: u32 = 1;
+pub const CLIFF: u32 = 1 << 1;
+pub const SUMMIT: u32 = 1 << 2;
+pub const BEACHSIDE: u32 = 1 << 3;
+pub const BEACH: u32 = 1 << 4;
+pub const FOREST: u32 = 1 << 5;
+pub const FORESTSIDE: u32 = 1 << 6;
+pub const OCEAN: u32 = 1 << 7;
+pub const OCEANSIDE: u32 = 1 << 8;
+pub const DECOR: u32 = 1 << 9;
+pub const MONUMENT: u32 = 1 << 10;
+pub const ROAD: u32 = 1 << 11;
+pub const ROADSIDE: u32 = 1 << 12;
+pub const SWAMP: u32 = 1 << 13;
+pub const RIVER: u32 = 1 << 14;
+pub const RIVERSIDE: u32 = 1 << 15;
+pub const LAKE: u32 = 1 << 16;
+pub const LAKESIDE: u32 = 1 << 17;
+pub const OFFSHORE: u32 = 1 << 18;
+pub const RAIL: u32 = 1 << 19;
+pub const RAILSIDE: u32 = 1 << 20;
+pub const BUILDING: u32 = 1 << 21;
+pub const CLIFFSIDE: u32 = 1 << 22;
+pub const MOUNTAIN: u32 = 1 << 23;
+pub const CLUTTER: u32 = 1 << 24;
+pub const ALT: u32 = 1 << 25;
+pub const TIER0: u32 = 1 << 26;
+pub const TIER1: u32 = 1 << 27;
+pub const TIER2: u32 = 1 << 28;
+pub const MAINLAND: u32 = 1 << 29;
+pub const HILLTOP: u32 = 1 << 30;

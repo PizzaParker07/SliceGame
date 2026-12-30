@@ -5435,6 +5435,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "slice-rustmap"
+version = "0.1.2"
+
+[[package]]
 name = "slice-seed"
 version = "0.1.2"
 dependencies = [
