@@ -7,6 +7,7 @@ Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. Depo gizli olduğ
 | `[paket]` | Windows paketi |
 | `[paket mac]` | Windows ve iki Mac paketi |
 | `[paket silicon]` | Yalnız Apple Silicon paketi, kısa açılış denemesiyle |
+| `[rust mac]` | Taslak: Apple Silicon'da gerçek Rust sunucusu, Wine ile (`rust-mac.yml`). Servis desteği gelene kadar kullanılmaz |
 | `[test]` | Uzun testler, Windows'ta |
 | `[test mac]` | Uzun testler, Windows'ta ve iki Mac'te |
 

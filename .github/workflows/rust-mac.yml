@@ -1,0 +1,68 @@
+# TASLAK: Mac'te Rust sunucusu (Wine) servise girene kadar çalıştırma; kurulum "Mac'te yok" diye düşer.
+#
+# Yalnız `claude/slice-paket` dalına iletisinde `[rust mac]` olan commit gönderilince başlar.
+# Oyunun dosyaları geçici klasöre iner, iş bitince silinir; önbelleğe ve artifact'a girmez.
+name: Mac'te Rust sunucusu
+
+on:
+  push:
+    branches: [claude/slice-paket]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Paketten ayrı grup: bu deneme süren paketi iptal etmez.
+concurrency:
+  group: >-
+    rust-mac-${{ (github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[rust mac]'))
+      && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  rust:
+    name: Rust sunucusu (Apple Silicon)
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[rust mac]') }}
+    runs-on: macos-15
+    # Mac dakikası pahalıdır; takılan deneme bununla kesilir.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Yalnız derleme; oyun ve Wine $RUNNER_TEMP altındadır, buraya girmez.
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-mac-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: rust-mac-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Makine
+        run: |
+          sw_vers
+          echo "bellek: $(($(sysctl -n hw.memsize) / 1048576)) MB, çekirdek: $(sysctl -n hw.ncpu)"
+          df -h "$RUNNER_TEMP"
+          arch -x86_64 /usr/bin/true || { echo "::error::Rosetta yok; Wine çalışmaz"; exit 1; }
+      - name: Servisi derle
+        run: cargo build --locked -p slice-service
+      - name: Gerçek Rust sunucusu
+        timeout-minutes: 55
+        run: python3 tools/paket/rust_deneme.py --kisa target/debug/slice-service target/rust-gunluk "$RUNNER_TEMP"
+      # Yalnız günlükler, ölçüm ve bizim çizdiğimiz karo.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gunluk-rust-mac
+          path: |
+            target/rust-gunluk/*.txt
+            target/rust-gunluk/*.csv
+            target/rust-gunluk/karo.png
+          if-no-files-found: ignore
+          retention-days: 7

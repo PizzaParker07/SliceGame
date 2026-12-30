@@ -3,7 +3,10 @@
 haritayı ve sohbeti dener, kaydederek kapatır, yedekleyip geri döner ve yeniden açar. Veri klasörünün yolu boşluklu ve Türkçedir.
 Dünya yalnız geçici klasörde durur; EULA adımı yoktur. ~7 GB disk ister.
 
-Kullanım: python3 rust_deneme.py <slice-service programı> <günlük klasörü> [<çalışma yeri>]
+`--kisa`: yedek, geri dönüş ve ikinci açılış yapılmaz. Unix'te bellek de ölçülür; sığmazsa
+nedeni açıkça yazılır.
+
+Kullanım: python3 rust_deneme.py [--kisa] <slice-service programı> <günlük klasörü> [<çalışma yeri>]
 """
 
 import json
@@ -12,13 +15,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 from duman import WINDOWS, Line
 
+MAC = sys.platform == "darwin"
 GAME = "RustDedicated.exe" if WINDOWS else "RustDedicated"
+# Mac'te Windows sürümü Wine ve Rosetta içinde çalışır; her şey daha yavaştır.
+PATIENCE = 3 if MAC else 1
+# Oyun ve inerken tutulan geçici yer.
+DISK_GB = 8
 SAID = "Merhaba Şans Köyü"
 
 
@@ -53,15 +62,66 @@ def roomiest() -> Path:
 
 def running() -> list[str]:
     """Çalışan Rust sunucuları."""
-    command = ["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH"] if WINDOWS else ["pgrep", "-x", GAME]
+    if WINDOWS:
+        command = ["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH"]
+    else:
+        # Wine'da sürecin adı değil, komut satırı oyunu söyler.
+        command = ["pgrep", "-f", "RustDedicated.exe"] if MAC else ["pgrep", "-x", GAME]
     lines = subprocess.run(command, capture_output=True, text=True, errors="replace").stdout.splitlines()
     return [line for line in lines if line.strip() and (not WINDOWS or GAME in line)]
 
 
+def say_command(*command: str) -> str:
+    return subprocess.run(command, capture_output=True, text=True, errors="replace").stdout.strip()
+
+
+class Memory:
+    """Beş saniyede bir oyunun belleğini ve takas alanını ölçer (Unix)."""
+
+    def __init__(self, path: Path):
+        self.path, self.game_mb, self.swap_mb = path, 0, 0
+        self.total_mb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20
+        self.over = threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def swap(self) -> int:
+        if MAC:  # total = 1024.00M  used = 210.50M  free = ...
+            return int(float(say_command("sysctl", "-n", "vm.swapusage").split("used = ")[1].split("M")[0]))
+        about = dict(line.split(":") for line in Path("/proc/meminfo").read_text().splitlines())
+        size = {name: int(about[name].split()[0]) // 1024 for name in ("SwapTotal", "SwapFree")}
+        return size["SwapTotal"] - size["SwapFree"]
+
+    def watch(self) -> None:
+        start = time.time()
+        with self.path.open("w", encoding="utf-8") as file:
+            file.write("saniye,oyun_mb,takas_mb\n")
+            while not self.over.wait(5):
+                lines = [line.split(None, 1) for line in say_command("ps", "-axo", "rss=,command=").splitlines()]
+                game = sum(int(size) for size, command in (l for l in lines if len(l) == 2) if "RustDedicated" in command)
+                game, swap = game // 1024, self.swap()
+                self.game_mb, self.swap_mb = max(self.game_mb, game), max(self.swap_mb, swap)
+                file.write(f"{time.time() - start:.0f},{game},{swap}\n")
+                file.flush()
+
+    def end(self) -> None:
+        self.over.set()
+        self.thread.join(10)
+        print(f"bellek: oyun en çok {self.game_mb} MB, takas en çok {self.swap_mb} MB, makinede {self.total_mb} MB")
+
+    def tight(self) -> bool:
+        return self.game_mb + 1500 > self.total_mb or self.swap_mb > 2000
+
+
 def main() -> None:
-    program, logs = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    args = [arg for arg in sys.argv[1:] if arg != "--kisa"]
+    short = "--kisa" in sys.argv
+    program, logs = Path(args[0]).resolve(), Path(args[1]).resolve()
     logs.mkdir(parents=True, exist_ok=True)
-    root = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else roomiest()
+    root = Path(args[2]).resolve() if len(args) > 2 else roomiest()
+    free = shutil.disk_usage(root).free // 10**9
+    if free < DISK_GB:
+        sys.exit(f"HATA: DİSKE SIĞMAZ: {root} içinde {free} GB boş, {DISK_GB} GB gerekir")
     home = Path(tempfile.mkdtemp(prefix="slice-rust-", dir=root)) / "Şans Köyü" / "SliceGame"
     home.mkdir(parents=True)
     print("veri klasörü:", home)
@@ -81,6 +141,7 @@ def main() -> None:
         clock = time.time()
 
     talk, server, now = None, None, "servisin açılması"
+    memory = None if WINDOWS else Memory(logs / "bellek.csv")
     out = (logs / "servis.txt").open("wb")
     process = subprocess.Popen(
         [str(program)], env={**os.environ, "SLICEGAME_HOME": str(home)}, stdout=out, stderr=subprocess.STDOUT
@@ -126,7 +187,7 @@ def main() -> None:
         }
         clock = time.time()
         server = talk.get("create", server=new)["server"]["id"]
-        until("stopped", 11 * 60)
+        until("stopped", 11 * 60 * PATIENCE)
         folder = home / "servers" / server
         shared = folder / "Bundles"
         same = os.path.samefile(shared, home / "rust" / "Bundles")
@@ -137,7 +198,7 @@ def main() -> None:
 
         now = "açılış"
         talk.get("start", server=server)
-        until("running", 6 * 60)
+        until("running", 6 * 60 * PATIENCE)
         passed(now)
 
         now = "harita"
@@ -182,49 +243,52 @@ def main() -> None:
         assert not running(), running()
         passed(now)
 
-        def finish(ask: str, **more) -> None:
-            """Yedek işini başlatır, bitmesini bekler."""
-            talk.events.clear()
-            talk.get(ask, server=server, **more)
-            end = time.time() + 120
-            while True:
-                works = [e for e in talk.events if e["event"] == "backup_work" and e["server"] == server]
-                if done := [e for e in works if e["work"] is None]:
-                    assert not done[0]["error"], done[0]["error"]
-                    return
-                assert time.time() < end, f"{ask} bitmedi"
-                talk.get("servers")
-                time.sleep(0.3)
+        if not short:
+            def finish(ask: str, **more) -> None:
+                """Yedek işini başlatır, bitmesini bekler."""
+                talk.events.clear()
+                talk.get(ask, server=server, **more)
+                end = time.time() + 120
+                while True:
+                    works = [e for e in talk.events if e["event"] == "backup_work" and e["server"] == server]
+                    if done := [e for e in works if e["work"] is None]:
+                        assert not done[0]["error"], done[0]["error"]
+                        return
+                    assert time.time() < end, f"{ask} bitmedi"
+                    talk.get("servers")
+                    time.sleep(0.3)
 
-        now = "kapalıyken yedek"
-        world = saved[0].read_bytes()
-        finish("back_up")
-        backup = talk.get("backups", server=server)["backups"][-1]
-        print("  yedek:", backup)
-        passed(now)
+            now = "kapalıyken yedek"
+            world = saved[0].read_bytes()
+            finish("back_up")
+            backup = talk.get("backups", server=server)["backups"][-1]
+            print("  yedek:", backup)
+            passed(now)
 
-        now = "geri dönüş"
-        saved[0].write_bytes(b"bozuldu")
-        extra = saves / "sonradan.txt"
-        extra.write_text("yedekte yok")
-        finish("restore", backup=backup["id"])
-        assert saved[0].read_bytes() == world, "dünya yedektekiyle aynı değil"
-        assert not extra.exists(), "yedekte olmayan dosya kaldı"
-        assert os.path.samefile(shared, home / "rust" / "Bundles"), "Bundles bağı kayboldu"
-        reasons = [b["reason"] for b in talk.get("backups", server=server)["backups"]]
-        assert "before_restore" in reasons, reasons
-        passed(now)
+            now = "geri dönüş"
+            saved[0].write_bytes(b"bozuldu")
+            extra = saves / "sonradan.txt"
+            extra.write_text("yedekte yok")
+            finish("restore", backup=backup["id"])
+            assert saved[0].read_bytes() == world, "dünya yedektekiyle aynı değil"
+            assert not extra.exists(), "yedekte olmayan dosya kaldı"
+            assert os.path.samefile(shared, home / "rust" / "Bundles"), "Bundles bağı kayboldu"
+            reasons = [b["reason"] for b in talk.get("backups", server=server)["backups"]]
+            assert "before_restore" in reasons, reasons
+            passed(now)
 
-        now = "geri dönülen dünyanın açılışı"
-        talk.get("start", server=server)
-        until("running", 5 * 60)
-        talk.get("stop", server=server)
-        until("stopped", 2 * 60)
-        assert not running(), running()
-        passed(now)
+            now = "geri dönülen dünyanın açılışı"
+            talk.get("start", server=server)
+            until("running", 5 * 60)
+            talk.get("stop", server=server)
+            until("stopped", 2 * 60)
+            assert not running(), running()
+            passed(now)
     except Exception as error:  # Hangi adımda olduğu yazılsın, günlükler yine toplansın.
         print(f"HATA {now} ({time.time() - clock:.1f} sn): {type(error).__name__}: {error}")
         print("çalışan sunucu süreci:", running())
+        if memory and memory.tight():
+            print("NEDENİ BÜYÜK OLASILIKLA BELLEK: oyun bu makineye sığmıyor (ölçüm aşağıda ve bellek.csv'de)")
         sys.exit(1)
     finally:
         try:
@@ -237,6 +301,8 @@ def main() -> None:
         for path in (home / "steam").rglob("*.txt") if (home / "steam").is_dir() else []:
             if "logs" in path.parts and path.stat().st_size < 2_000_000:
                 shutil.copy(path, logs / f"steam-{path.name}")
+        if memory:
+            memory.end()
         # Servis SIGTERM'de sunucuyu da kapatır; Windows'ta öldürülür, sunucuyu ayrıca kapatırız.
         process.terminate()
         try:
@@ -245,6 +311,9 @@ def main() -> None:
             process.kill()
         if WINDOWS and running():
             subprocess.run(["taskkill", "/F", "/IM", GAME])
+        elif MAC:
+            for pid in running():
+                subprocess.run(["kill", "-9", pid.split()[0]])
         out.close()
         summary = "\n".join(f"{step}: {seconds:.1f} sn" for step, seconds in results)
         (logs / "ozet.txt").write_text(summary + "\n", encoding="utf-8")
