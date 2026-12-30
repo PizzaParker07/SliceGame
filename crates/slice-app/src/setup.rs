@@ -10,7 +10,7 @@ use crate::{
     game::SOFTWARE,
     game::{install_step, newer, suggested},
     icons::icon,
-    live::{MEMORY, RUST_SIZE, RUST_SLOTS, Status},
+    live::{MEMORY, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status},
     motion::{TIGHT, filled, rise},
     shell::{Field, Grab, Page, Shell},
     sound::Taps,
@@ -358,7 +358,7 @@ impl Shell {
     fn drafts(&self, rust: bool, new: bool, cx: &mut Context<Self>) -> Div {
         let live = self.live.as_ref();
         let (slots, memory) = live.map_or((20, 4096), |l| l.draft);
-        let size = live.map_or(3000, |l| l.draft_size);
+        let size = live.map_or(RUST_DRAFT.0, |l| l.draft_size);
         let share = |value: u32, [least, most]: [u32; 2]| {
             value.saturating_sub(least) as f32 / (most - least) as f32
         };
