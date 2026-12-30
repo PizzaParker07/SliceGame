@@ -2,11 +2,11 @@
 //!
 //! Her sunucu türünün kendi adası, göğü ve ışığı vardır. Kurulum ilerledikçe ada blok blok örülür.
 
-use std::{collections::HashMap, rc::Rc, time::Instant};
+use std::{cell::OnceCell, collections::HashMap, rc::Rc, time::Instant};
 
 use gpui::{
     Bounds, Corners, Hsla, IntoElement, Pixels, bounds, canvas, fill, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size,
+    linear_gradient, point, prelude::*, px, rgb, size,
 };
 use image::{Rgba, RgbaImage};
 use slice_proto::Software;
@@ -179,7 +179,7 @@ fn theme(software: Software) -> Theme {
         },
         // Rust'ın kurak kıyısı.
         Software::Facepunch => Theme {
-            sky: [0x5F7F8F, 0xE8C9A0],
+            sky: [0x071C28, 0x10394F],
             ground: Block::Sand,
             tree: Block::Leaves,
             pool: Block::Water,
@@ -346,6 +346,9 @@ fn build(software: Software) -> Vec<Placed> {
     seen
 }
 
+/// Ada resminin deniz rengi.
+const SEA: u32 = 0x10394F;
+
 const KINDS: [Software; 5] = [
     Software::Paper,
     Software::Vanilla,
@@ -357,6 +360,8 @@ const KINDS: [Software; 5] = [
 pub struct Islands {
     blocks: HashMap<Block, Picture>,
     lands: [Vec<Placed>; 5],
+    /// Rust'ın sahnesi: slice-rustmap'in çizdiği bir ada. İlk gösterilince açılır.
+    coast: OnceCell<Option<Picture>>,
     born: Instant,
 }
 
@@ -385,6 +390,7 @@ impl Islands {
         Rc::new(Self {
             blocks,
             lands,
+            coast: OnceCell::new(),
             born: Instant::now(),
         })
     }
@@ -404,6 +410,11 @@ impl Islands {
                 } else {
                     islands.born.elapsed().as_secs_f32()
                 };
+                if scene.software == Software::Facepunch {
+                    islands.shore(area, scene, time, window);
+                    dusk(area, scene, window);
+                    return;
+                }
                 sky(area, scene, time, window);
                 islands.land(area, scene, time, window);
                 dusk(area, scene, window);
@@ -411,6 +422,30 @@ impl Islands {
         )
         .absolute()
         .size_full()
+    }
+
+    /// Denizin ortasında yukarıdan görünen ada; hafifçe süzülür, kurulurken karanlıktan çıkar.
+    fn shore(&self, area: Bounds<Pixels>, scene: Scene, time: f32, window: &mut gpui::Window) {
+        window.paint_quad(fill(area, rgb(SEA)));
+        let coast = self.coast.get_or_init(|| {
+            let bytes = include_bytes!("../assets/maps/kiyi.jpg");
+            let read = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg);
+            Some(picture(read.ok()?.into_rgba8()))
+        });
+        let Some(coast) = coast.clone() else { return };
+        let (wide, high) = (f32::from(area.size.width), f32::from(area.size.height));
+        let side = high.max(wide * 0.6) * (1.32 + (time * 0.11).sin() * 0.03);
+        let middle = (
+            wide * scene.middle.0 + (time * 0.07).cos() * 14.0,
+            high * 0.5 + (time * 0.09).sin() * 12.0,
+        );
+        let at = bounds(
+            area.origin + point(px(middle.0 - side / 2.0), px(middle.1 - side / 2.0)),
+            size(px(side), px(side)),
+        );
+        let _ = window.paint_image(area, at, Corners::default(), coast, 0, false);
+        let hidden = 1.0 - scene.turn.min(0.25 + scene.built * 0.75);
+        window.paint_quad(fill(area, gpui::Hsla::from(rgb(SEA)).opacity(hidden)));
     }
 
     fn land(&self, area: Bounds<Pixels>, scene: Scene, time: f32, window: &mut gpui::Window) {
