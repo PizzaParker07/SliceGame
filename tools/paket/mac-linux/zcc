@@ -1,0 +1,5 @@
+#!/bin/sh
+# C ve asm için; rustc'nin verdiği hedef adını zig'inkine çevirir
+Z=/tmp/claude-0/s/932464708704/scratchpad/macyapi/zig/ziglang/zig
+for a in "$@"; do shift; case "$a" in --target=*|-arch|arm64|-mmacosx-version-min=*|-isysroot|*/sdk|-target|arm64-apple-*|aarch64-apple-*) ;; *) set -- "$@" "$a";; esac; done
+exec $Z cc -target aarch64-macos.12.0 "$@"

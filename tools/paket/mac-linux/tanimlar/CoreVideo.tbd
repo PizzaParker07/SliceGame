@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo'
+current-version: 1.5.0
+compatibility-version: 1.2.0
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ '_CVDisplayLinkCreateWithActiveCGDisplays', '_CVDisplayLinkRelease', '_CVDisplayLinkRetain', '_CVDisplayLinkSetCurrentCGDisplay', '_CVDisplayLinkSetOutputCallback', '_CVDisplayLinkStart', '_CVDisplayLinkStop', '_CVMetalTextureCacheCreate', '_CVMetalTextureCacheCreateTextureFromImage', '_CVMetalTextureGetTexture', '_CVPixelBufferGetHeight', '_CVPixelBufferGetHeightOfPlane', '_CVPixelBufferGetPixelFormatType', '_CVPixelBufferGetWidth', '_CVPixelBufferGetWidthOfPlane' ]
+...

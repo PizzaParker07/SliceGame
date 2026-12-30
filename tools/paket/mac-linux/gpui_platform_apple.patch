@@ -1,0 +1,30 @@
+--- a/build.rs
++++ b/build.rs
+@@ -1,11 +1,9 @@
+ #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
+ 
+ fn main() {
+-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+     apple_build::run();
+ }
+ 
+-#[cfg(any(target_os = "macos", target_os = "ios"))]
+ mod apple_build {
+     #[cfg(not(feature = "runtime_shaders"))]
+     use std::ffi::OsString;
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -276,11 +276,11 @@
+ [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.thiserror]
+ version = "2.0.12"
+ 
+-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies.cbindgen]
++[build-dependencies.cbindgen]
+ version = "0.28.0"
+ default-features = false
+ 
+-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies.serde_json]
++[build-dependencies.serde_json]
+ version = "1.0.144"
+ features = [
+     "preserve_order",

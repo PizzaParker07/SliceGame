@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/ColorSync.framework/Versions/A/ColorSync'
+current-version: 3777.4.1
+compatibility-version: 1.0.0
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ '_CGDisplayCreateUUIDFromDisplayID' ]
+...
