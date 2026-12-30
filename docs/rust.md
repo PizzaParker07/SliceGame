@@ -166,6 +166,51 @@ Portlar:
 - Sunucu dünyayı `server/<identity>/proceduralmap.<boy>.<tohum>.<protokol>.map` diye kaydeder (1500 metre: 3 MB). Biçimi: 4 bayt sürüm, 8 bayt zaman, eski LZ4 akışı, protobuf. İçinde yükseklik, zemin türü, su, topoloji, yollar, nehirler ve prefab'lar var: <https://wiki.facepunch.com/rust/Map_Data>.
 - Oyunun `.map`, `.png` ve paket dosyaları repoya konmaz.
 
+## Eklentiler: araştırma
+
+30 Aralık 2026, sunucu 2638, Linux. Kod henüz yok; kararlar bekliyor. Denemelerde uMod'dan eklenti kurulmadı, kendi yazdığımız küçük Oxide eklentisi kullanıldı.
+
+### İki çatı
+
+| | Carbon 2.0.274 | Oxide 2.0.8159 |
+|---|---|---|
+| Lisans | GPL-3.0 | MIT |
+| Oyun dosyaları | **Değişmez.** Açılışta araya girer (Doorstop) | `Managed` içinde 11 dosyanın üstüne yazar, 23 dosya ekler |
+| Yalnız bir sunucuda açmak | Ortam değişkeni ve komut satırıyla, **denendi** | Oyunun ayrı bir kopyası gerekir (`Managed` 78 MB, gerisi bağ olabilir), denenmedi |
+| Özgün hâle dönüş | Klasörü silmek yeter | Dosyaları geri koymak ya da SteamCMD ile doğrulamak |
+| Oyun güncellenince | Dosyası durur; uyumlu sürümü gerekir | SteamCMD üstüne yazar, yeniden kurulmalı |
+| Oxide eklentisi | Çalıştırır, denendi | Çalıştırır |
+| İndirme | GitHub sürümleri, `Carbon.<Linux/Windows>.<Release/Minimal>` | GitHub sürümleri ya da `downloads.oxidemod.com` |
+
+GPL olan Carbon bizim programımıza bağlanmaz ve pakete konmaz; kullanıcı isterse kendi adresinden iner, ayrı süreçte (oyun sunucusunda) çalışır.
+
+### Carbon'la denenenler
+
+Sunucunun kendi klasöründe `carbon/` durur:
+
+- Ortam: `DOORSTOP_ENABLED=1`, `DOORSTOP_TARGET_ASSEMBLY=<sunucu>/carbon/managed/Carbon.Preloader.dll`, `LD_PRELOAD=<sunucu>/carbon/libdoorstop.so`.
+- Komut satırı: `-carbon.rootdir <sunucu>/carbon -carbon.rustrootdir <ortak oyun klasörü>`.
+- Carbon'lu ve sade iki sunucu aynı anda, aynı oyun dosyalarıyla çalıştı. Sade olan `modded: false` dedi. Ortak klasörün 1827 dosyasının boyu ve zamanı, `Managed` içindekilerin özeti önce ve sonra aynı.
+- Eklenti `carbon/plugins/*.cs`, ayarı `carbon/configs/*.json` (Oxide'da `oxide/config`). Dosyanın adı `.cs.kapali` yapılınca birkaç saniyede kapandı, geri alınınca yeni ayarla açıldı: **yeniden başlatmak gerekmiyor.** Derlenmeyen eklenti nedenini konsola yazar.
+- `c.plugins` yüklenenleri tablo olarak verir.
+- `carbon/config.json` içinde kapatılmalı: `SelfUpdating` (açılışta kendini günceller, özetsiz), `Analytics`. `Release` yapımı yönetici paneli için Codefling'den bilgi çeker; `Minimal` yapımında panel ve modüller yoktur (açılması denenmedi).
+- Windows'ta araya giren `winhttp.dll` oyunun `.exe`'sinin yanında, yani ortak klasörde durmak zorunda. Carbon istemeyen sunucu `--doorstop-enabled false` ile açılabilir görünüyor. **Denenmedi.**
+
+### Sunucu listesindeki yeri
+
+Çatı kurulunca sunucu "modded" görünür (günlükte `modded: true, mod_framework: carbon`). İki çatıda da bunu kapatan ayar var, ama Oxide'ın kendi uyarısına göre Facepunch "Community" bölümünde yalnızca oyunu etkilemeyen yönetici araçlarına izin veriyor. Biz bu ayarı kapatmamalıyız.
+
+### uMod
+
+- `umod.org` artık OxideMod'un (Oxide B.V.) parçası; sayfaları `oxidemod.com`'a yönleniyor.
+- Arama hâlâ çalışıyor, anahtar istemiyor: `https://umod.org/plugins/search.json?query=&page=1&sort=downloads&sortdir=desc&categories=rust`, sayfada 10 sonuç. Ad, yazar, indirilme, sürüm ve `latest_release_version_checksum` verir. Özet dosyanın **SHA-1**'idir (bir dosyada karşılaştırıldı, tuttu). Lisans yalnızca `https://umod.org/plugins/<slug>.json` içinde. Bu uç belgelenmemiş, kalkabilir.
+- Resmî API (`oxidemod.com/docs/api`) hesap anahtarı istiyor ve "yapım aşamasında, güvenmeyin" diyor.
+- **Kullanım koşulları** (13 Aralık 2026): indirmek için **18 yaş** şartı var; siteyi "scrape" etmek ve API sınırlarını aşmak yasak; lisansı yazmayan eklenti standart lisansla gelir, kopyası başkasına verilemez. Koşullar eklentinin güvenli olduğuna söz vermiyor. Eski `umod.org` ucunun bu koşullara girip girmediği açık yazmıyor.
+
+### Bulunan hata: botların davranışı
+
+Oyun, botların davranışını da **çalışma dizininden** okuyor: `cfg/ai/` (34 dosya, 140 KB). Sunucu klasöründe yalnızca `Bundles` bağı olduğu için bot haritası bitince `... failed to load AI design!` yazılıyor. İki sade sunucuyla denendi: bağsız olanda 91 hata, `cfg/ai` bağlı olanda 0. Eklentilerle ilgisi yok.
+
 ## İş bölümü
 
 1. **Servis** (`claude/rust-service`): kurulum, açma, kapama, RCON, oyuncular, `Things`, `Places`, konsol, ayarlar.
