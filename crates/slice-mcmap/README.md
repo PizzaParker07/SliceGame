@@ -133,10 +133,11 @@ aynıdır. Hesabı `Guess`'i uygulayan yapar; `slice-mcmap` yalnızca çizer.
 
 - `GuessColumn`: yüzey biyomu, en üst katı bloğun yüksekliği (su altındaysa dibi; `VOID` boşluk) ve
   varsa en üst sıvı bloğu. Nether'da sıvı lav sayılır.
-- `step` hep 4'ün katıdır, köşeler ona hizalıdır. Zoom 0'da kenarlıklarla 48×48, 1'de 80×80, uzakta
-  132×132 nokta istenir (zoom 2'de aralık 4 blok, 8'de 256).
-- Zoom 0 ve 1 gerçek karoların çizim kodundan geçer: aynı gölge, renk, su, özgün doku. Uzak zoom'lar
-  örnek başına tek renkle, aynı ortalamaya ayarlanmıştır.
+- `step` hep 4'ün katıdır, köşeler ona hizalıdır. Zoom 0'da kenarlıklarla 48×48, 1'de 80×80, 2'de
+  140×140, 3'te 136×136, 4'te 134×134, 5–8'de 132×132 nokta istenir (zoom 2'de aralık 4 blok, 8'de 256).
+- Zoom 0 ve 1 gerçek karoların çizim kodundan geçer: aynı gölge, renk, su, özgün doku. Uzak zoom'larda
+  zemin örnek başına tek renktir; ağaç taçları zoom 4'e kadar tek tek, sonra ortalama ton ve benek
+  olarak çizilir. Ton ve benek ayrıntılı çizime göre testle tutulur.
 - Ağaç, çiçek ve otların yeri tahmin değildir; konuma bağlı dokudur. Yapılar çizilmez.
 - Karo diske saklanmaz.
 
