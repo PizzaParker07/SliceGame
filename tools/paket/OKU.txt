@@ -10,8 +10,8 @@ Açık sunucun varsa önce sorar.
 Windows "Bilgisayarınızı korudu" derse: "Ek bilgi" yazısına, sonra
 "Yine de çalıştır" düğmesine bas. Program imzasız olduğu için sorar.
 
-Pencereyi kapatınca oyun sunucun çalışmaya devam eder. Onu durdurmak için
-uygulamadaki Durdur düğmesini kullan.
+Pencereyi kapatınca oyun sunucun çalışmaya devam eder. Onu kapatmak için
+uygulamada Ayarlar > Sunucu > "Sunucuyu kapat" düğmesine bas.
 
 Sunucuların ve yedeklerin yeri: %LOCALAPPDATA%\SliceGame
 
