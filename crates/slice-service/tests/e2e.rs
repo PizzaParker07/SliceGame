@@ -476,6 +476,7 @@ fn new_server() -> NewServer {
         memory_mb: 512,
         invite_only: true,
         seed: None,
+        world_size: None,
     }
 }
 
@@ -1170,6 +1171,7 @@ async fn the_map_opens_when_the_world_appears() {
         x: 105,
         z: 205,
         guess: false,
+        name: None,
     };
     let places = vec![village];
     assert_eq!(c.ask(ask).await, Ok(Reply::Places { places }));

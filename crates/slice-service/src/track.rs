@@ -94,7 +94,7 @@ impl Tracker {
         Self {
             old,
             tps_command: match software {
-                Software::Paper => None,
+                Software::Paper | Software::Facepunch => None,
                 Software::Forge => Some("forge tps"),
                 Software::NeoForge => Some("neoforge tps"),
                 // 1.20.3'ten beri; eskilerde komut yoktur ve TPS bilinmez.
@@ -132,6 +132,7 @@ impl Tracker {
             progress: None,
             mode: None,
             joined_ms: now_ms,
+            ping: None,
         };
         let tracked = Tracked {
             player,

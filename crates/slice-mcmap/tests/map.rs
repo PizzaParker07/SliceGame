@@ -1479,6 +1479,7 @@ fn structures_are_found_once() {
         x,
         z,
         guess: false,
+        name: None,
     };
     for format in [Format::New, Format::Old, Format::Level] {
         let folder = Folder::new();

@@ -381,6 +381,7 @@ impl Places {
                     x,
                     z,
                     guess: true,
+                    name: None,
                 });
             }
         };

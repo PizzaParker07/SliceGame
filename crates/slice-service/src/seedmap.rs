@@ -646,6 +646,7 @@ mod tests {
             x,
             z: 0,
             guess: false,
+            name: None,
         };
         assert!(same(&place("a", 0), &place("a", 48)));
         assert!(!same(&place("a", 0), &place("a", 49)) && !same(&place("a", 0), &place("b", 0)));

@@ -130,6 +130,7 @@ mod tests {
                 x: 0,
                 z: 0,
                 guess: false,
+                name: None,
             };
             kind(&place).map(|k| KINDS[k].1)
         };

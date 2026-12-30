@@ -46,7 +46,7 @@ impl Target {
     fn loaders(&self) -> &'static [&'static str] {
         match self.software {
             Software::Paper => PAPER,
-            Software::Vanilla => &[],
+            Software::Vanilla | Software::Facepunch => &[],
             Software::Fabric => &["fabric"],
             Software::Forge => &["forge"],
             Software::NeoForge => &["neoforge"],

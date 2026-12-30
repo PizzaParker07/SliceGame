@@ -13,7 +13,7 @@ pub mod solid;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub enum Game {
     Rust,
 }
 
-/// Minecraft sunucusunun türü.
+/// Sunucunun türü.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Software {
@@ -50,6 +50,8 @@ pub enum Software {
     Fabric,
     Forge,
     NeoForge,
+    /// Rust oyununun Steam'den inen kendi sunucusu. Tek `Game::Rust` türü.
+    Facepunch,
 }
 
 /// Bir sunucu türünün desteklediği Minecraft sürümü.
@@ -132,7 +134,7 @@ pub struct Server {
     pub software: Software,
     /// Gösterilecek ad, örneğin "Paper 26.3".
     pub version: String,
-    /// Yalnızca Minecraft sürümü, örneğin "26.3". Kurulum bitmeden boş olabilir.
+    /// Yalnızca Minecraft sürümü, örneğin "26.3". Kurulum bitmeden ve Rust'ta boştur.
     pub minecraft: String,
     pub port: u16,
     pub slots: u32,
@@ -141,6 +143,9 @@ pub struct Server {
     pub invite_only: bool,
     /// Dünyanın tohumu; dünya kurulmadan bilinmez. JavaScript sayıları yuvarladığı için yazıdır.
     pub seed: Option<String>,
+    /// Rust haritasının kenarı, metre. Minecraft'ta `None`.
+    #[serde(default)]
+    pub world_size: Option<u32>,
     #[serde(flatten)]
     pub state: State,
 }
@@ -156,8 +161,12 @@ pub struct NewServer {
     pub slots: u32,
     pub memory_mb: u32,
     pub invite_only: bool,
-    /// Boşsa rastgele. Yazı da olabilir, oyun onu kendi sayıya çevirir.
+    /// Boşsa rastgele. Yazı da olabilir, oyun onu kendi sayıya çevirir. Rust'ta yalnızca
+    /// 0..=2147483647.
     pub seed: Option<String>,
+    /// Yalnızca Rust: haritanın kenarı, metre, 1000..=6000. Boşsa 3000.
+    #[serde(default)]
+    pub world_size: Option<u32>,
 }
 
 /// Çalışan sunucuda değişiklik bir sonraki açılışta geçerli olur. `None` olan alana dokunulmaz.
@@ -208,6 +217,7 @@ pub struct Item {
 /// Bilinmeyen değer `None` olur; servis uydurmaz, arayüz o alanı göstermez.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Player {
+    /// Rust'ta SteamID64.
     pub uuid: Option<String>,
     pub name: String,
     pub position: Option<Position>,
@@ -220,6 +230,9 @@ pub struct Player {
     pub progress: Option<f32>,
     pub mode: Option<GameMode>,
     pub joined_ms: u64,
+    /// Gecikme, milisaniye. Yalnızca Rust.
+    #[serde(default)]
+    pub ping: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,13 +441,31 @@ pub struct Tile {
 /// Oyunun dünyada kurduğu bir yapı; o chunk'a henüz kimse gitmemiş olabilir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
-    /// Oyundaki kimliği, örneğin "minecraft:village_plains". Modlardan da gelebilir.
+    /// Oyundaki kimliği, örneğin "minecraft:village_plains". Modlardan da gelebilir. Rust'ta
+    /// "rust:" ve prefab'ın adıdır, örneğin "rust:harbor_1".
     pub kind: String,
+    /// Oyunun söylediği ad, örneğin "Large Fishing Village". Minecraft'ta `None`.
+    #[serde(default)]
+    pub name: Option<String>,
     pub x: i32,
     pub z: i32,
     /// Tohumdan hesaplandı; oraya henüz kimse gitmedi.
     #[serde(default)]
     pub guess: bool,
+}
+
+/// Rust haritasında yeri değişebilen ya da oyuncunun kurduğu şey: araç, helikopter, dolap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Thing {
+    /// Oyunun varlık kimliği; aynı şey yer değiştirse de aynı kalır.
+    pub id: u64,
+    /// Prefab'ın adı, örneğin "cupboard.tool.deployed".
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Baktığı yön, derece; 0 kuzey, saat yönünde.
+    pub angle: f32,
 }
 
 /// Sunucunun sürümüne ait özgün dokular. Mojang'ın kendi adresinden bu bilgisayara iner;
@@ -472,6 +503,9 @@ pub struct Stats {
     pub cpu: f32,
     pub memory_mb: u32,
     pub tps: Option<f32>,
+    /// Rust sunucusunun saniyedeki kare sayısı.
+    #[serde(default)]
+    pub fps: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -529,6 +563,10 @@ pub enum Ask {
     Delete {
         server: ServerId,
         name: String,
+    },
+    /// Rust: haritadaki araçlar, helikopterler ve dolaplar. Açık değilse boş liste.
+    Things {
+        server: ServerId,
     },
     Start {
         server: ServerId,
@@ -702,6 +740,9 @@ pub enum Reply {
     Places {
         places: Vec<Place>,
     },
+    Things {
+        things: Vec<Thing>,
+    },
     Textures {
         textures: Textures,
     },
@@ -867,6 +908,7 @@ mod tests {
             invite_only: true,
             seed: Some("-4172144997902289642".into()),
             state: State::Running { since_ms: 5 },
+            world_size: None,
         };
         let event = ToClient::Event {
             event: Event::Server { server },

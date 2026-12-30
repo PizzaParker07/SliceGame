@@ -908,6 +908,7 @@ impl Shell {
             memory_mb: live.draft.1,
             invite_only: live.draft_door,
             seed: Some(seed).filter(|s| !s.is_empty()),
+            world_size: None,
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }

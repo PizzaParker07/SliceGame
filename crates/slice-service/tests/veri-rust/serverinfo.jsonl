@@ -1,0 +1,6 @@
+{
+  "Message": "{\n  \"Hostname\": \"Deneme\",\n  \"MaxPlayers\": 5,\n  \"Players\": 0,\n  \"Queued\": 0,\n  \"Joining\": 0,\n  \"ReservedSlots\": 0,\n  \"EntityCount\": 6637,\n  \"GameTime\": \"04/26/1983 09:08:49\",\n  \"Uptime\": 96,\n  \"Map\": \"Procedural Map\",\n  \"Framerate\": 236.0,\n  \"Memory\": 755,\n  \"MemoryUsageSystem\": 0,\n  \"Collections\": 72,\n  \"NetworkIn\": 0,\n  \"NetworkOut\": 0,\n  \"Restarting\": false,\n  \"SaveCreatedTime\": \"12/30/2026 08:04:54\",\n  \"Version\": 2638,\n  \"Protocol\": \"2638.291.1\"\n}",
+  "Identifier": 1,
+  "Type": "Generic",
+  "Stacktrace": ""
+}

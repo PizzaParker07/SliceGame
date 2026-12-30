@@ -44,6 +44,8 @@ fn works(software: Software, version: &str) -> bool {
         // Kurucu 1.5.2'de başlar, ama onun ilk açılışta indirdiği kütüphaneler artık yok.
         Software::Forge => [1, 6, 1],
         Software::NeoForge => [1, 20, 1],
+        // Minecraft değil.
+        Software::Facepunch => return false,
     };
     // Forge 1.7.2 hiçbir Java 8'de açılmaz (sıralarken çöker), 1.16.4 ise 8u321 ve sonrasında;
     // ikisinin de düzeltilmiş yapısı yayımlanmadı.
@@ -58,6 +60,7 @@ pub fn label(software: Software) -> &'static str {
         Software::Fabric => "Fabric",
         Software::Forge => "Forge",
         Software::NeoForge => "NeoForge",
+        Software::Facepunch => "Rust",
     }
 }
 
@@ -65,7 +68,7 @@ pub fn label(software: Software) -> &'static str {
 pub fn addons(software: Software) -> Option<&'static str> {
     match software {
         Software::Paper => Some("plugins"),
-        Software::Vanilla => None,
+        Software::Vanilla | Software::Facepunch => None,
         Software::Fabric | Software::Forge | Software::NeoForge => Some("mods"),
     }
 }
@@ -245,6 +248,7 @@ impl Web {
     async fn fetch_versions(&self, software: Software) -> Result<Vec<(String, bool)>> {
         let sources = self.sources();
         match software {
+            Software::Facepunch => Ok(Vec::new()),
             Software::Paper => self.paper_versions(numbers_ok).await,
             Software::Vanilla => {
                 let releases = self.game_releases().await?;
@@ -334,6 +338,7 @@ impl Web {
         };
         let game = version.id.as_str();
         match software {
+            Software::Facepunch => Err("Rust sunucusu Steam'den kurulur.".into()),
             Software::Paper => {
                 let paper = self.paper(game).await?;
                 Ok(Release {
@@ -385,6 +390,7 @@ impl Web {
         let loader = loader.map(plain).transpose()?;
         let needed = || loader.ok_or("Yükleyicinin sürümü bilinmiyor.");
         let source = match software {
+            Software::Facepunch => return Err("Rust sunucusu Steam'den kurulur.".into()),
             Software::Paper => Source::Jar(self.paper_build(game, build).await?.jar),
             Software::Vanilla => Source::Jar(self.vanilla(game).await?),
             Software::Fabric => {
@@ -623,6 +629,7 @@ pub fn launch(folder: &Path, software: Software, loader: Option<&str>) -> Result
         there.then(|| vec!["-jar".to_owned(), name.to_owned()])
     };
     let args = match software {
+        Software::Facepunch => return Err("Rust sunucusu Java ile açılmaz.".into()),
         Software::Paper | Software::Vanilla => jar(JAR),
         Software::Fabric => jar(FABRIC).filter(|_| folder.join(JAR).is_file()),
         Software::Forge | Software::NeoForge => {

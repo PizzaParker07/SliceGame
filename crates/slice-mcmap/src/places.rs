@@ -75,6 +75,7 @@ impl Places {
             x,
             z,
             guess: false,
+            name: None,
         });
         places.collect()
     }
@@ -210,5 +211,6 @@ fn start(r: &mut Reader, key: &str, at: At) -> Result<Option<Place>> {
         x,
         z,
         guess: false,
+        name: None,
     }))
 }

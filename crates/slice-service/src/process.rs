@@ -643,6 +643,7 @@ impl Meter {
             cpu: (share * 100.0).clamp(0.0, 100.0) as f32,
             memory_mb: (process.memory() / (1024 * 1024)) as u32,
             tps,
+            fps: None,
         })
     }
 }

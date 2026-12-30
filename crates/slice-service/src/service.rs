@@ -278,6 +278,7 @@ impl Instance {
             invite_only: data.invite_only,
             seed: record.seed.clone(),
             state: data.state.clone(),
+            world_size: None,
         }
     }
 
@@ -707,6 +708,11 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
+            // Rust servisi yazılana kadar boş.
+            Ask::Things { server } => {
+                self.instance(&server)?;
+                Ok(Reply::Things { things: Vec::new() })
+            }
             Ask::Places {
                 server,
                 world,

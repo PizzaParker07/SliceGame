@@ -1,0 +1,6 @@
+{
+  "Message": "realm entity group parent name          position                local                   rotation             local                status invokes                                                                                   \nsv    12312  0     0      cargoshiptest (900.00, -0.35, 900.00) (900.00, -0.35, 900.00) (0.00, 359.75, 0.00) (0.00, 359.75, 0.00)        UpdateNetworkGroup, NetworkPositionTick, RespawnLoot, DisableCollisionTest, BuildingCheck \n",
+  "Identifier": 7,
+  "Type": "Generic",
+  "Stacktrace": ""
+}

@@ -177,6 +177,15 @@ fn theme(software: Software) -> Theme {
             under: Block::Brick,
             night: true,
         },
+        // Rust'ın kurak kıyısı.
+        Software::Facepunch => Theme {
+            sky: [0x5F7F8F, 0xE8C9A0],
+            ground: Block::Sand,
+            tree: Block::Leaves,
+            pool: Block::Water,
+            under: Block::Cobble,
+            night: false,
+        },
         Software::NeoForge => Theme {
             sky: [0x2A1748, 0xE86A4A],
             ground: Block::Sand,
