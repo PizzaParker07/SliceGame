@@ -383,8 +383,30 @@ pub struct Plugin {
     pub project: Option<String>,
     /// Bu sunucuya uyan daha yeni sürüm.
     pub newer: Option<String>,
-    /// Açık sunucuda bu değişiklik henüz geçerli değil, yeniden başlatmak gerekir.
+    /// Açık sunucuda bu değişiklik henüz geçerli değil, yeniden başlatmak gerekir. Rust'ta hep
+    /// `false`: Carbon eklentiyi çalışırken yükler.
     pub waits: bool,
+    /// Son derleme ya da çalışma hatası. Yalnızca Rust.
+    #[serde(default)]
+    pub trouble: Option<String>,
+    /// [`Ask::PluginSettings`] ile okunabilen ayar dosyası var. Yalnızca Rust.
+    #[serde(default)]
+    pub settings: bool,
+}
+
+/// Rust sunucusuna eklenti taktıran ayrı program. Kullanıcı isteyince kendi adresinden iner.
+/// Kurulunca sunucu oyunun listesinde "Modded" bölümünde görünür.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Framework {
+    /// "Carbon".
+    pub name: String,
+    pub installed: Option<String>,
+    /// Kurulabilecek sürüm. Ağ yoksa `None`.
+    pub latest: Option<String>,
+    /// İnecek dosyanın boyu.
+    pub bytes: Option<u64>,
+    /// Kendi sayfası.
+    pub page: String,
 }
 
 /// Modrinth aramasında çıkan eklenti.
@@ -716,6 +738,43 @@ pub enum Ask {
         server: ServerId,
         file: String,
     },
+    /// Yalnızca Rust. Minecraft sunucusunda hata döner.
+    Framework {
+        server: ServerId,
+    },
+    /// Kurar ya da günceller; sunucu kapalı olmalı. Yalnızca [`Reply::Framework`]'te gösterilen
+    /// sürüm kurulur. İlerleme `Event::PluginWork` ile gelir.
+    InstallFramework {
+        server: ServerId,
+        version: String,
+    },
+    /// Sunucu kapalı olmalı, önce yedek alır. Eklentiler ve ayarları durur, ama çalışmaz.
+    RemoveFramework {
+        server: ServerId,
+    },
+    /// Bu bilgisayardaki `.cs` dosyasını okur; eklemez, çalıştırmaz. Yalnızca Rust.
+    ReadPlugin {
+        server: ServerId,
+        path: std::path::PathBuf,
+    },
+    /// Yalnızca kullanıcı [`Reply::PluginFile`] içeriğini ve uyarıyı görüp onaylayınca gönderilir.
+    /// Dosya o arada değiştiyse eklenmez.
+    AddPlugin {
+        server: ServerId,
+        path: std::path::PathBuf,
+        sha256: String,
+    },
+    PluginSettings {
+        server: ServerId,
+        file: String,
+    },
+    /// Bozuk JSON kaydedilmez. `stamp` eskiyse (eklenti dosyayı kendisi yazdıysa) hata döner.
+    SavePluginSettings {
+        server: ServerId,
+        file: String,
+        text: String,
+        stamp: String,
+    },
     /// Alandaki yapılar: dünya dosyasında kayıtlı olanlar ve tohumdan hesaplananlar.
     Places {
         server: ServerId,
@@ -805,6 +864,21 @@ pub enum Reply {
     },
     PluginOffer {
         offer: PluginOffer,
+    },
+    Framework {
+        framework: Framework,
+    },
+    PluginFile {
+        /// `file` eklenince alacağı addır, okunan dosyanınki değil.
+        plugin: Plugin,
+        /// Yerine geçeceği kurulu eklentinin sürümü.
+        replaces: Option<String>,
+        sha256: String,
+    },
+    PluginSettings {
+        text: String,
+        /// Metnin kimliği; kaydederken geri gönderilir.
+        stamp: String,
     },
     Versions {
         versions: Vec<GameVersion>,
