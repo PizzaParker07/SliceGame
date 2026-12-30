@@ -1,5 +1,6 @@
 //! Eski Minecraft sürümlerinin farkları. Metinler oyunun kendi dosyalarından okundu
-//! (1.2.5, 1.3.2, 1.4.7, 1.5.2, 1.6.4, 1.7.2, 1.7.9, 1.7.10 ve 1.8.9 sunucuları).
+//! (1.2.5, 1.3.2, 1.4.7, 1.5.2, 1.6.4, 1.7.2, 1.7.9, 1.7.10 ve 1.8.9 sunucuları; Paper
+//! 1.7.10 ve 1.8.8'in Bukkit'ten gelen kendi sözleri vardır).
 
 use std::borrow::Cow;
 
@@ -50,10 +51,10 @@ pub fn modern(text: &str) -> Cow<'_, str> {
     // 1.2.5 yetkiliye ve günlüğe aynı satırı yazar.
     let text = text.strip_prefix("CONSOLE: ").unwrap_or(text);
     let new = match text {
-        "Turned on world auto-saving" | "Enabling level saving.." => {
+        "Turned on world auto-saving" | "Enabling level saving.." | "Enabled level saving.." => {
             "Automatic saving is now enabled"
         }
-        "Turned off world auto-saving" | "Disabling level saving.." => {
+        "Turned off world auto-saving" | "Disabling level saving.." | "Disabled level saving.." => {
             "Automatic saving is now disabled"
         }
         "Saving..." | "Forcing save.." | "Flushing all saves" | "Flushing completed" => {
@@ -84,12 +85,14 @@ fn longer(text: &str) -> Option<String> {
     if let Some(why) = text.strip_prefix("Saving failed: ") {
         return Some(format!("Unable to save the game: {why}"));
     }
-    if let Some(level) = text.strip_prefix("Set game difficulty to ") {
+    let level = text.strip_prefix("Set game difficulty to ");
+    if let Some(level) = level.or_else(|| text.strip_prefix("Set difficulty to ")) {
         return Some(format!("The difficulty has been set to {level}"));
     }
     // 1.9 – 1.12
     if let Some(rest) = text.strip_prefix("Game rule ")
-        && let Some((rule, value)) = rest.split_once(" has been updated to ")
+        && let Some((rule, value)) = (rest.split_once(" has been updated to "))
+            .or_else(|| rest.split_once(" has been set to: "))
     {
         return Some(format!("Gamerule {rule} is now set to: {value}"));
     }
@@ -98,11 +101,24 @@ fn longer(text: &str) -> Option<String> {
     (plain(rule) && plain(value)).then(|| format!("Gamerule {rule} is currently set to: {value}"))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogConfig {
+    Mojang(Download),
+    /// Bizim yazdığımız dosyanın içeriği.
+    Own(&'static str),
+}
+
+/// Paper 1.7.10'un log4j'si eskidir ve sınıfları yeniden adlandırılmıştır.
+const PAPER_1_7_10: &str = include_str!("log4j2_paper_1710.xml");
+
 /// Log4Shell (CVE-2021-44228): sohbete yazılan bir satır sunucuda kod çalıştırabiliyordu.
 /// Mojang'ın önerdiği önlemler: 1.7 – 1.16.5 için kendi ayar dosyası, 1.17 – 1.18 için bayrak.
 /// Yanıt: ayar dosyası; 1.18.1'den beri oyunun kendisi düzgündür.
-pub fn log_config(software: Software, version: &str, files: &str) -> Option<Download> {
+pub fn log_config(software: Software, version: &str, files: &str) -> Option<LogConfig> {
     let version = numbers(version)?;
+    if software == Software::Paper && version == [1, 7, 10] {
+        return Some(LogConfig::Own(PAPER_1_7_10));
+    }
     // Paper 1.8.8'den beri düzeltilmiş log4j 2.17 ile gelir ve kendi satır biçimini kullanır.
     if software == Software::Paper && version >= [1, 8, 0] {
         return None;
@@ -122,12 +138,12 @@ pub fn log_config(software: Software, version: &str, files: &str) -> Option<Down
     } else {
         return None;
     };
-    Some(Download {
+    Some(LogConfig::Mojang(Download {
         name: name.into(),
         url: format!("{files}/v1/objects/{hash}/{name}"),
         hash: Hash::Sha1(hash.into()),
         size: Some(size),
-    })
+    }))
 }
 
 /// Eski log4j'nin tanımadığı bayrak zararsızdır.
@@ -172,6 +188,19 @@ mod tests {
             ),
             ("a b = c", "a b = c"),
             ("Seed: 5", "Seed: 5"),
+            // Paper 1.8.8
+            (
+                "Disabled level saving..",
+                "Automatic saving is now disabled",
+            ),
+            (
+                "Set difficulty to HARD",
+                "The difficulty has been set to HARD",
+            ),
+            (
+                "Game rule doMobLoot has been set to: true",
+                "Gamerule doMobLoot is now set to: true",
+            ),
         ] {
             assert_eq!(modern(old), new, "{old}");
         }
@@ -183,7 +212,12 @@ mod tests {
         assert!(plain_whitelist(Some("1.7.5")) && !plain_whitelist(Some("1.7.6")));
         assert!(no_flush(Some("1.4.7")) && !no_flush(Some("1.5")));
         assert_eq!((java("1.6.4"), java("1.17")), (Some(8), None));
-        let config = |software, version| log_config(software, version, "x").map(|file| file.name);
+        let config = |software, version| {
+            log_config(software, version, "x").map(|config| match config {
+                LogConfig::Mojang(file) => file.name,
+                LogConfig::Own(_) => "bizim".into(),
+            })
+        };
         for (version, name, flag) in [
             ("1.6.4", None, false),
             ("1.7.2", Some("log4j2_17-111.xml"), true),
@@ -202,7 +236,8 @@ mod tests {
             );
             assert_eq!(needs_log_flag(version), flag, "{version}");
         }
-        assert!(config(Software::Paper, "1.7.10").is_some());
+        assert_eq!(config(Software::Paper, "1.7.10").as_deref(), Some("bizim"));
+        assert!(PAPER_1_7_10.contains("RegexFilter"));
         assert!(config(Software::Paper, "1.8.8").is_none());
     }
 }

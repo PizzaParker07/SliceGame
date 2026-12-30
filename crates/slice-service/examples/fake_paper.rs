@@ -140,6 +140,20 @@ impl Land {
 
 /// Dünya ilk kayıtta diske iner: doğuş noktası (-160, 48).
 fn save_world() {
+    let region = "world/region/r.0.0.mca";
+    let write = move || {
+        fs::create_dir_all("world/region").unwrap();
+        fs::write(region, vec![0; 8192]).unwrap();
+    };
+    if ancient() {
+        // Eski sürüm "bitti" dedikten sonra da yazar.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            write();
+        });
+    } else if !fs::exists(region).unwrap() {
+        write();
+    }
     use flate2::{Compression, write::GzEncoder};
     if fs::exists("world/level.dat").unwrap() {
         return;
@@ -189,6 +203,26 @@ fn rules() -> Rules {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
+}
+
+/// 1.4.7'nin kodundaki gibi; yalnızca bu kurallar vardır.
+fn old_rule(command: &str, rules: &mut Rules) {
+    let known = ["keepInventory", "mobGriefing", "doFireTick"];
+    let words: Vec<_> = command.split(' ').collect();
+    match words[1..] {
+        [name, ..] if !known.contains(&name) => {
+            reply(&format!("No game rule called '{name}' is available"));
+        }
+        [name] => {
+            let value = rules.get(name).map_or("true", String::as_str);
+            reply(&format!("{name} = {value}"));
+        }
+        [name, value] => {
+            rules.insert(name.into(), value.into());
+            reply("Game rule has been updated");
+        }
+        _ => panic!("{command}"),
+    }
 }
 
 fn game_rule(command: &str, rules: &mut Rules) {
@@ -315,6 +349,12 @@ fn main() {
                 reply("Removed Ali from the whitelist");
             }
             execute if execute.starts_with("execute in ") => Land::execute(execute),
+            old if ancient() && old.starts_with("gamerule ") => old_rule(old, &mut rules),
+            "difficulty" | "difficulty hard" | "seed" if fs::exists("1.2.5.txt").unwrap() => {
+                reply("Unknown console command. Type \"help\" for help.");
+            }
+            "difficulty" if ancient() => reply("Usage: /difficulty <new difficulty>"),
+            "difficulty hard" if ancient() => reply("Set game difficulty to Hard"),
             rule if rule.starts_with("gamerule ") => game_rule(rule, &mut rules),
             "difficulty" => reply("The difficulty is Easy"),
             "difficulty hard" => reply("The difficulty has been set to Hard"),
@@ -356,6 +396,10 @@ fn main() {
                 reply("Overall: Mean tick time: 0.4 ms. Mean TPS: 20.000");
             }
             "neoforge tps" => reply("Overall: 20.000 TPS (0.4 ms/tick)"),
+            "tick query" if fs::exists("tick-yok.txt").unwrap() => {
+                reply("Unknown or incomplete command, see below for error");
+                reply("tick query<--[HERE]");
+            }
             "tick query" => {
                 reply("The game is running normally");
                 reply(

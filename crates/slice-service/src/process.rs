@@ -475,6 +475,14 @@ impl Watch<'_> {
             if self.instance.rules.heard(self.instance.folder(), text) {
                 self.instance.publish_rules();
             }
+            // Tanınmayan komut hangisi? Oyun söylemez; önce yazılan sorununkidir.
+            let tps = rules::not_a_command(text)
+                .then(|| self.tracker.tps_asked())
+                .flatten();
+            let earlier = |tps| self.dialog.first().is_none_or(|asked| tps < asked);
+            if tps.is_some_and(earlier) && self.tracker.swallow(text, Instant::now()) {
+                return;
+            }
             if self.dialog.line(text) {
                 return;
             }

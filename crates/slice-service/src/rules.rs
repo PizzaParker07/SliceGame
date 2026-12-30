@@ -188,7 +188,11 @@ impl Rules {
 
     /// Süreç yokken: bekleyenleri `server.properties`'e yazar.
     pub fn settle(&self, folder: &Path) -> Result<()> {
-        let pending = self.edit(folder, |store| store.pending.clone());
+        let pending = self.edit(folder, |store| {
+            // Oyun zorluğu dosyadan okuyacak; önceki açılıştan hatırlanan geçersizdir.
+            store.last.difficulty = None;
+            store.pending.clone()
+        });
         if pending.is_empty() {
             return Ok(());
         }
@@ -237,7 +241,8 @@ impl Rules {
         settings.difficulty =
             (settings.difficulty).or_else(|| property("difficulty").and_then(|v| difficulty(&v)));
         // Zorluk açık sunucuda komutla hemen değişir; dosyaya yazılması bekler.
-        let restart = store.pending.keys().any(|key| key != "difficulty");
+        let live = store.last.difficulty.is_some();
+        let restart = (store.pending.keys()).any(|key| key != "difficulty" || !live);
         (settings, restart)
     }
 }
@@ -292,6 +297,17 @@ fn rule_line(text: &str) -> Option<(&str, &str, bool)> {
     Some((name, value.trim_start_matches(':').trim(), set))
 }
 
+/// Oyun komutu hiç tanımadı. Hangi komutu olduğunu söylemez.
+pub fn not_a_command(text: &str) -> bool {
+    let starts = [
+        "Incorrect argument for command",
+        "Unknown or incomplete command",
+        "Unknown command",
+        "Unknown console command",
+    ];
+    starts.iter().any(|start| text.starts_with(start))
+}
+
 /// `Seed: [-4172144997902289642]`
 fn seed_line(text: &str) -> Option<&str> {
     let seed = text.strip_prefix("Seed: ")?.trim_matches(['[', ']']);
@@ -335,6 +351,7 @@ pub enum Expect {
 pub type Answer = Result<Option<String>>;
 
 struct Question {
+    asked: Instant,
     expect: Expect,
     /// Kullanıcının değişikliği: yanıtı konsolda görünür.
     shown: bool,
@@ -359,11 +376,17 @@ impl Dialog {
         until: Instant,
     ) {
         self.questions.push_back(Question {
+            asked: Instant::now(),
             expect,
             shown,
             until,
             reply,
         });
+    }
+
+    /// Sıradaki sorunun yazıldığı an.
+    pub fn first(&self) -> Option<Instant> {
+        self.questions.front().map(|question| question.asked)
     }
 
     /// `true`: satır gösterilmesin.
@@ -376,11 +399,8 @@ impl Dialog {
         let Some(question) = self.questions.front() else {
             return false;
         };
-        let unknown = text.starts_with("Incorrect argument for command")
-            || text.starts_with("Unknown or incomplete command")
+        let unknown = not_a_command(text)
             || text.starts_with("Unknown dimension ")
-            || text.starts_with("Unknown command")
-            || text.starts_with("Unknown console command")
             || text.starts_with("No game rule called ")
             || text.starts_with("Usage: /difficulty ");
         let answer = match question.expect {
@@ -508,13 +528,16 @@ async fn read(instance: &Instance, console: &Console) -> Result<Option<Names>> {
         absent.extend(RULES);
     }
     let level = say(console, "difficulty".into(), Expect::Difficulty, false).await?;
+    let old = oldest::is_old(instance.version().as_deref());
     instance.rules.edit(instance.folder(), |store| {
         // Değerleri `heard` satırlar geldikçe yazdı; burada yeniden yazmak, okuma sürerken
         // yapılan bir değişikliği eskisiyle ezerdi.
         for rule in absent {
             rule.put(&mut store.last, None);
         }
-        store.last.difficulty = level.as_deref().and_then(difficulty);
+        // 1.12 ve öncesinde zorluk sorulamaz; bizim değiştirdiğimiz hatırlanır.
+        let level = level.as_deref().and_then(difficulty);
+        store.last.difficulty = level.or(store.last.difficulty.filter(|_| old));
         store.fire = fire.or(store.fire);
     });
     Ok(names)
@@ -654,10 +677,14 @@ async fn set_open(
     {
         let command = format!("difficulty {}", word(level));
         let set = say(console, command, Expect::Difficulty, true).await?;
-        set.ok_or("Sunucu zorluğu değiştirmedi.")?;
-        instance
-            .rules
-            .edit(folder, |store| store.last.difficulty = Some(level));
+        // 1.2.5'te bu komut yoktur: ayar dosyaya yazılır, sonraki açılışta geçerli olur.
+        if set.is_some() {
+            instance
+                .rules
+                .edit(folder, |store| store.last.difficulty = Some(level));
+        } else if !oldest::is_old(instance.version().as_deref()) {
+            return Err("Sunucu zorluğu değiştirmedi.".into());
+        }
     }
     for rule in RULES {
         let Some(value) = rule.wanted(change, names.unwrap_or(Names::Old), fire) else {

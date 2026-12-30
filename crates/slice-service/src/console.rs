@@ -196,7 +196,10 @@ fn chat(text: &str) -> Option<(Option<&str>, &str)> {
             Some((name, said)) => (Some(name), said),
             None => (None, rest),
         }),
-        None if text.starts_with("[Server] ") => Some((None, text)),
+        // 1.2.5 `[CONSOLE]` yazar.
+        None if text.starts_with("[Server] ") || text.starts_with("[CONSOLE] ") => {
+            Some((None, text))
+        }
         None => player_chat(text).map(|(name, said)| (Some(name), said)),
     }
 }
@@ -320,6 +323,8 @@ mod tests {
         assert_eq!(read(&format!("{day} [WARNING] uyarı")).0, LineKind::Warn);
         let (kind, who, _) = read(&format!("{day} [INFO] <Ali> selam"));
         assert_eq!((kind, who.as_deref()), (LineKind::Chat, Some("Ali")));
+        let said = read(&format!("{day} [INFO] [CONSOLE] merhaba"));
+        assert_eq!((said.0, said.1), (LineKind::Chat, None));
         let noise = "2026-12-30 05:43:29,509 main ERROR Unable to locate appender \"ServerGuiConsole\" for logger config \"root\"";
         assert_eq!(Reader::default().read(noise, false), None);
     }
