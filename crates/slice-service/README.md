@@ -114,6 +114,10 @@ Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir disk
 - **TPS:** Paper `tps`, Forge `forge tps`, NeoForge `neoforge tps`; Vanilla ve Fabric'te `tick query` ile ortalama tick süresinden hesaplanır, 1.20.3 öncesinde bilinmez.
 - **Modlar** `mods/` klasöründedir ve Modrinth'te yükleyiciye göre aranır. Yalnız oyuncunun bilgisayarında çalışanlar gösterilmez. Sürüm değişince uymayan modlar silinmez, konsola adlarıyla yazılır.
 
+### Konsol seli
+
+Takılan sunucu aynı satırı durmadan yazabilir; Paper 1.8.8 `save-all flush` ile 66 saniyede 38 milyon satır ve 3 GB günlük yazdı. `src/flood.rs` aynı satırın saniyede 50'den, bütün satırların 5000'den fazlasını servise almadan sayar, on saniyede bir tek uyarı gösterir. Saniyede 10.000 satır atlanınca okumaya ara verilir: boru dolunca sunucu da bekler, `latest.log` yavaş büyür. Bu, günlüğün büyümesini durdurmaz.
+
 ### Eski sürümler
 
 `src/oldest.rs`. Metinler sunucu dosyalarının kendisinden okundu.

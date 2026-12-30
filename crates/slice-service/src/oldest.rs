@@ -31,8 +31,9 @@ pub fn numbered_properties(version: Option<&str>) -> bool {
     before(version, [1, 14, 0])
 }
 
-/// `save-all flush` 1.5'te geldi, Paper 1.8.8'de ise uzayıp gider. 1.12'ye kadar düz `save-all`
-/// yazılır; bölge dosyalarının durulması zaten ayrıca beklenir.
+/// `save-all flush` 1.5'te geldi. Paper 1.8.8'de ana iş parçacığını sonsuz döngüye sokar: 66
+/// saniyede 38 milyon günlük satırı, 3 GB. 1.12'ye kadar yalnızca düz `save-all` yazılır, `flush`
+/// denenmez bile; bölge dosyalarının durulması zaten ayrıca beklenir.
 pub fn no_flush(version: Option<&str>) -> bool {
     is_old(version)
 }

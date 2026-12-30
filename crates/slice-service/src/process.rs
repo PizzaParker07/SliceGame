@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use slice_proto::{Event, Item, Line, LineKind, State, Stats};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::{mpsc, oneshot},
 };
@@ -22,6 +22,7 @@ use crate::{
     allow::{self, Door},
     console::{self, News, Parsed},
     files,
+    flood::{Gate, Skipped},
     harmwork::Wait,
     hold::{self, Hold},
     oldest,
@@ -29,6 +30,8 @@ use crate::{
     service::Instance,
     track::Tracker,
 };
+
+const FLOOD_NEWS: Duration = Duration::from_secs(10);
 
 pub enum Input {
     Console(String),
@@ -191,11 +194,13 @@ pub async fn supervise(
 ) -> State {
     let pid = child.id();
     let (send_line, mut lines) = mpsc::channel(1024);
+    let skipped = Arc::new(Skipped::default());
+    let mut warned: Option<Instant> = None;
     if let Some(out) = child.stdout.take() {
-        tokio::spawn(read_lines(out, false, send_line.clone()));
+        tokio::spawn(read_lines(out, false, send_line.clone(), skipped.clone()));
     }
     if let Some(err) = child.stderr.take() {
-        tokio::spawn(read_lines(err, true, send_line.clone()));
+        tokio::spawn(read_lines(err, true, send_line.clone(), skipped.clone()));
     }
     drop(send_line);
     // Takılan süreç borusunu okumazsa yazmak bekletir; döngü beklemesin diye ayrı görev.
@@ -320,6 +325,16 @@ pub async fn supervise(
                 watch.after_hold(command);
             },
             _ = tick.tick() => {
+                // Sel sürerken on saniyede bir haber yeter.
+                if warned.is_none_or(|at| at.elapsed() > FLOOD_NEWS)
+                    && let Some((count, line)) = skipped.take()
+                {
+                    warned = Some(Instant::now());
+                    instance.say(LineKind::Warn, format!(
+                        "Sunucu çok hızlı satır yazıyor, {count} satır gösterilmedi. Örnek: {line} \
+                         Sürerse sunucu takılmış olabilir; logs/latest.log da diski doldurur."
+                    ));
+                }
                 watch.dialog.tick(Instant::now());
                 watch.undo = watch.undo.take().and_then(|wait| wait.tick(Instant::now()));
                 let command = watch.door.tick(Instant::now());
@@ -568,10 +583,25 @@ async fn read_lines(
     pipe: impl AsyncRead + Unpin,
     stderr: bool,
     send: mpsc::Sender<(String, bool)>,
+    skipped: Arc<Skipped>,
 ) {
-    let mut pipe = BufReader::new(pipe);
+    /// Satır sonu hiç gelmezse bellek dolmasın.
+    const LONGEST: u64 = 1 << 20;
+    let mut gate = Gate::new(skipped);
+    let mut pipe = BufReader::with_capacity(1 << 16, pipe);
     let mut buffer = Vec::new();
-    while let Ok(1..) = pipe.read_until(b'\n', &mut buffer).await {
+    while let Ok(1..) = (&mut pipe)
+        .take(LONGEST)
+        .read_until(b'\n', &mut buffer)
+        .await
+    {
+        if !gate.passes(&buffer, Instant::now()) {
+            buffer.clear();
+            if let Some(pause) = gate.pause(Instant::now()) {
+                tokio::time::sleep(pause).await;
+            }
+            continue;
+        }
         let line = String::from_utf8_lossy(&buffer).into_owned();
         buffer.clear();
         if send.send((line, stderr)).await.is_err() {
