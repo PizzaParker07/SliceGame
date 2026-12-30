@@ -34,6 +34,8 @@ pub struct Sources {
     pub neoforge: String,
     /// Eşya simgeleri.
     pub items: String,
+    /// SteamCMD'nin paketleri.
+    pub steam: String,
 }
 
 impl Default for Sources {
@@ -56,6 +58,7 @@ impl Default for Sources {
                     .into(),
             neoforge: "https://maven.neoforged.net/releases".into(),
             items: "https://mcitemgallery.com".into(),
+            steam: "https://steamcdn-a.akamaihd.net/client/installer".into(),
         }
     }
 }
@@ -106,9 +109,14 @@ pub struct Web {
 
 impl Web {
     pub fn new(sources: Sources) -> Result<Self> {
-        let https_only = [&sources.paper, &sources.mojang, &sources.adoptium]
-            .iter()
-            .all(|url| url.starts_with("https://"));
+        let https_only = [
+            &sources.paper,
+            &sources.mojang,
+            &sources.adoptium,
+            &sources.steam,
+        ]
+        .iter()
+        .all(|url| url.starts_with("https://"));
         let client = reqwest::Client::builder()
             .user_agent(concat!("slice-service/", env!("CARGO_PKG_VERSION")))
             .https_only(https_only)
@@ -143,6 +151,15 @@ impl Web {
             .map_err(|e| web_error(&e))?;
         let bytes = crate::modrinth::body(reply, MOST).await?;
         String::from_utf8(bytes).map_err(|_| "İndirme sunucusunun yanıtı anlaşılamadı.".into())
+    }
+
+    /// Özeti yayımlanmayan küçük paket.
+    pub async fn bytes(&self, url: &str) -> Result<Vec<u8>> {
+        const MOST: usize = 64 * 1024 * 1024;
+        let reply = (self.client.get(url).send().await)
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| web_error(&e))?;
+        crate::modrinth::body(reply, MOST).await
     }
 
     /// Paper sürümleri ve kararlı yapıları olup olmadığı.

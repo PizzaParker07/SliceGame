@@ -93,6 +93,10 @@ impl Running {
             .map(|started| Self { pid, started })
     }
 
+    pub fn pid(self) -> u32 {
+        self.pid
+    }
+
     pub fn alive(self) -> bool {
         system_with(self.pid)
             .as_ref()

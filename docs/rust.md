@@ -10,6 +10,30 @@ Yanıtların aslı: `crates/slice-service/tests/veri-rust/*.jsonl`. Burada yazma
 - Dosyalar bütün Rust sunucularında aynıdır; bir kez iner. Sunucunun kendi verisi `server/<identity>/` altındadır.
 - Facepunch 12 GB boş bellek önerir. 1500 metrelik boş dünya 2,6 GB tuttu; ilk açılış ~100 sn, dünya kayıtlıyken 22 sn.
 
+### Ortak dosyalar
+
+Oyun `<veri klasörü>/rust/` altında tek kopyadır, SteamCMD `<veri klasörü>/steam/` altındadır. Sunucu `servers/<id>/` klasöründe çalışır (çalışma dizini orası, program ortak klasördeki `RustDedicated`), verisi `servers/<id>/server/dunya/` altına düşer.
+
+Denenen yollar:
+
+| Yol | Sonuç |
+|---|---|
+| Çalışma dizini sunucunun klasörü, bağ yok | Açılmıyor: `Bundles/Bundles` çalışma dizininde aranıyor |
+| **Aynısı, klasörde yalnızca `Bundles` bağı** | **Çalışıyor, seçilen bu.** Kayıt, harita, `server.backup` hep sunucunun klasöründe |
+| Ortak klasörde çalış, `+server.identity ../../servers/<id>` | Açılıyor ama `server.backup` yedeği ortak klasörde yanlış yere yazıyor |
+
+- Bağ Linux'ta sembolik bağ, Windows'ta klasör kavşağıdır (`mklink /J`, yönetici izni istemez). Her açılışta denetlenir; veri klasörü taşındıysa yenilenir. Sunucu silinince yalnızca bağ kalkar.
+- Windows sürümü Wine 9'da bu düzenle `Server startup complete` satırına kadar açıldı. Kavşağı Wine kuramadığı için o denemede sembolik bağ kullanıldı: **kavşak gerçek Windows'ta denenmedi.** exFAT diskte kavşak kurulamaz, hata söylenir.
+
+### SteamCMD'nin söyledikleri
+
+- İlk çalıştırmada kendini günceller (~90 MB). Boruya bağlıyken o satırlar toptan gelir, ilerleme görünmez; oyunun kendi ilerlemesi iki saniyede bir gelir.
+- `Update state (0x61) downloading, progress: 44.61 (a / b)` indirme, `0x81` doğrulama. Sonunda `Success! App '258550' fully installed.`
+- Dolu diskte `Error! App '258550' state is 0x202 after update job.` ve çıkış kodu 8 (300 MB'lık diskte denendi). `0x602` indirme yarıda kesilince geldiği bildirilen koddur, biz üretemedik.
+- Ağ yokken vazgeçmez, sonsuza dek `Retrying...` yazar; üç dakika ilerlemezse biz kapatırız.
+- Kurulumun bittiği `steamapps/appmanifest_258550.acf` içindeki `StateFlags` 4 ile anlaşılır. Yarıda kesilen indirme kaldığı yerden sürer.
+- Valve SteamCMD paketleri için özet yayımlamıyor; yalnızca HTTPS'e güvenilir.
+
 ## Açılış
 
 - `-batchmode -nographics` ile harita resmi de çıkar.

@@ -1,0 +1,505 @@
+//! SteamCMD: Valve'ın adresinden iner, Rust sunucusunu bütün sunucuların paylaştığı tek klasöre
+//! kurar. Ne denendiği docs/rust.md'de.
+//!
+//! `<veri klasörü>/steam/komut`: SteamCMD, `steam/ev`: onun kendi kayıtları, `rust/`: oyun.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tokio::{io::AsyncBufReadExt, process::Command};
+
+use crate::{
+    Result,
+    backup::check_space,
+    files::{self, Temporary},
+    install::Web,
+    process::{Running, hide_window},
+};
+
+const APP: &str = "258550";
+/// Oyun 5,6 GB; inerken geçici dosyalar da yer tutar.
+const NEEDED: u64 = 6_500_000_000;
+/// Bağlanırken ya da inerken bu kadar süre ilerlemezse bırakılır. SteamCMD ağ yokken kendiliğinden
+/// vazgeçmiyor, sonsuza dek "Retrying..." yazıyor.
+const SILENCE: Duration = Duration::from_secs(3 * 60);
+const TRIES: u32 = 3;
+
+const COMMAND: &str = if cfg!(windows) {
+    "steamcmd.exe"
+} else {
+    "steamcmd.sh"
+};
+pub const GAME: &str = if cfg!(windows) {
+    "RustDedicated.exe"
+} else {
+    "RustDedicated"
+};
+
+/// Bütün Rust sunucularının paylaştığı oyun klasörü.
+pub fn game_folder(home: &Path) -> PathBuf {
+    home.join("rust")
+}
+
+/// Facepunch sunucuyu yalnız 64 bit x86 Windows ve Linux için yayımlıyor.
+pub fn supported(system: &str, processor: &str) -> Result<()> {
+    if system == "macos" {
+        return Err(
+            "Rust sunucusu Mac'te çalışmıyor: Facepunch onu yalnızca Windows ve Linux \
+                    için yayımlıyor."
+                .into(),
+        );
+    }
+    // Windows, ARM işlemcide x86 programlarını kendisi çalıştırabiliyor.
+    if system != "windows" && processor != "x86_64" {
+        return Err("Rust sunucusu bu işlemcide çalışmıyor, 64 bit Intel ya da AMD ister.".into());
+    }
+    Ok(())
+}
+
+/// Kurulum tamamsa Steam'in yapı numarası.
+pub fn installed(home: &Path) -> Option<u32> {
+    let folder = game_folder(home);
+    if !folder.join(GAME).is_file() || !folder.join("Bundles").is_dir() {
+        return None;
+    }
+    let manifest = folder.join(format!("steamapps/appmanifest_{APP}.acf"));
+    complete(&fs::read_to_string(manifest).ok()?)
+}
+
+/// `StateFlags` 4: eksiksiz. Yarım inen ya da doğrulanamayan kurulumda başka bitler de vardır.
+fn complete(manifest: &str) -> Option<u32> {
+    let value = |wanted: &str| {
+        manifest.lines().find_map(|line| {
+            let mut parts = line.split('"').filter(|part| !part.trim().is_empty());
+            (parts.next()? == wanted).then(|| parts.next())?
+        })
+    };
+    (value("StateFlags")? == "4").then(|| value("buildid")?.parse().ok())?
+}
+
+/// SteamCMD'nin bir satırı.
+#[derive(Debug, PartialEq)]
+enum Said {
+    /// Adım ve o adımın ne kadarının bittiği, 0..=1.
+    Step(&'static str, f32),
+    Connecting,
+    Done,
+    /// İşin sonundaki durum, örneğin 0x202.
+    State(u32),
+    Failed(String),
+    /// Yanıt gelmiyor, yeniden deniyor.
+    Retrying,
+    Other,
+}
+
+fn read(line: &str) -> Said {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix("Update state (0x") {
+        let Some((state, rest)) = rest.split_once(')') else {
+            return Said::Other;
+        };
+        let part = (rest.split_once("progress: "))
+            .and_then(|(_, rest)| rest.split(' ').next()?.parse::<f32>().ok())
+            .filter(|part| part.is_finite())
+            .map_or(0.0, |part| (part / 100.0).clamp(0.0, 1.0));
+        // Adımların adını SteamCMD de yazıyor ama numara değişmiyor.
+        return match state {
+            "3" | "5" | "11" => Said::Step("Dosyalar denetleniyor", part),
+            "61" => Said::Step("Rust sunucusu indiriliyor", part),
+            "81" | "101" => Said::Step("İnen dosyalar doğrulanıyor", part),
+            _ => Said::Other,
+        };
+    }
+    if line.contains("Success!") && line.contains(APP) {
+        return Said::Done;
+    }
+    if let Some((_, rest)) = line.split_once("state is 0x") {
+        let code = rest.split(' ').next().unwrap_or("");
+        return u32::from_str_radix(code, 16).map_or(Said::Other, Said::State);
+    }
+    if line.starts_with("ERROR!") || line.starts_with("Error!") || line.starts_with("FAILED") {
+        return Said::Failed(line.into());
+    }
+    if line.ends_with("Retrying...") {
+        return Said::Retrying;
+    }
+    if line.starts_with("Connecting anonymously") {
+        return Said::Connecting;
+    }
+    Said::Other
+}
+
+/// Renk kodlarını atar; SteamCMD satır başlarına `ESC[0m` koyuyor.
+fn plain(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw).replace("\u{1b}[0m", "");
+    text.chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .collect()
+}
+
+/// Bir denemenin başarısızlığı.
+#[derive(Debug, PartialEq)]
+struct Trouble {
+    text: String,
+    /// Yeniden denemek işe yarayabilir.
+    again: bool,
+}
+
+impl Trouble {
+    fn last(text: impl Into<String>) -> Self {
+        let (text, again) = (text.into(), false);
+        Self { text, again }
+    }
+
+    fn passing(text: impl Into<String>) -> Self {
+        let (text, again) = (text.into(), true);
+        Self { text, again }
+    }
+}
+
+/// Sonucu anlatır. `state`: SteamCMD'nin verdiği son durum, `line`: son hata satırı.
+fn explain(
+    state: Option<u32>,
+    line: Option<&str>,
+    exit: Option<i32>,
+    free: Option<u64>,
+) -> Trouble {
+    const LOW: u64 = 1 << 30;
+    if state == Some(0x202) || state.is_some() && free.is_some_and(|free| free < LOW) {
+        // Yer varken de 0x202 gelebilir: güncelleme duraklamış demektir.
+        return if free.is_none_or(|free| free < NEEDED) {
+            Trouble::last(
+                "Disk doldu, Rust sunucusu kurulamadı (Steam hatası 0x202). Yer açıp yeniden \
+                 deneyin; inen dosyalar durur.",
+            )
+        } else {
+            Trouble::passing("Steam indirmeyi durdurdu (hata 0x202). Biraz sonra yeniden deneyin.")
+        };
+    }
+    match (state, line) {
+        (Some(0x602 | 0x606), _) => Trouble::passing(format!(
+            "İndirme yarıda kesildi (Steam hatası {:#x}). İnternet bağlantınızı denetleyip yeniden \
+             deneyin; inen dosyalar durur.",
+            state.unwrap_or_default()
+        )),
+        (Some(state), _) => Trouble::passing(format!(
+            "Steam kurulumu bitiremedi (hata {state:#x}). Yeniden deneyin; inen dosyalar durur."
+        )),
+        // Dosya var ama açılamıyor: Linux'ta 32 bit yükleyici yok.
+        (None, _) if cfg!(target_os = "linux") && matches!(exit, Some(126 | 127)) => Trouble::last(
+            "SteamCMD açılamadı: 32 bit sistem kütüphanesi eksik. Terminalde şunu çalıştırıp \
+             yeniden deneyin: sudo apt install lib32gcc-s1 (Fedora: glibc.i686 libstdc++.i686).",
+        ),
+        (None, Some(line)) => Trouble::passing(format!("SteamCMD hata verdi: {line}")),
+        (None, None) => Trouble::passing("SteamCMD beklenmedik şekilde kapandı."),
+    }
+}
+
+/// Oyunu kurar ya da eksiğini tamamlar, yapı numarasını verir. Beklenirken düşürülürse SteamCMD
+/// kapatılır; inenler durur ve sonraki deneme kaldığı yerden sürer.
+///
+/// Aynı anda tek kurulum olmalı; kilidi çağıran tutar.
+pub async fn install(
+    web: &Web,
+    home: &Path,
+    free: fn(&Path) -> Option<u64>,
+    mut report: impl FnMut(&str, f32),
+) -> Result<u32> {
+    supported(std::env::consts::OS, std::env::consts::ARCH)?;
+    let game = game_folder(home);
+    fs::create_dir_all(&game).map_err(|e| format!("{} açılamadı: {e}", game.display()))?;
+    let there = game.clone();
+    let have = tokio::task::spawn_blocking(move || folder_size(&there));
+    let have = have.await.unwrap_or(0);
+    check_space(free(home), NEEDED.saturating_sub(have))?;
+
+    let steam = home.join("steam");
+    fs::create_dir_all(steam.join("ev")).map_err(|e| format!("SteamCMD klasörü açılamadı: {e}"))?;
+    // Servis çöktüyse eski SteamCMD aynı dosyalara yazıyor olabilir.
+    let marker = steam.join("calisan.json");
+    let old = fs::read(&marker).ok();
+    if let Some(old) = old.and_then(|text| serde_json::from_slice::<Running>(&text).ok())
+        && old.alive()
+    {
+        end_tree(old.pid());
+    }
+    let mut trouble = Trouble::last("SteamCMD çalıştırılamadı.");
+    for attempt in 1..=TRIES {
+        fetch(web, &steam, &mut report).await?;
+        match run(&steam, &game, &marker, free, &mut report).await {
+            Ok(()) => {
+                return installed(home).ok_or_else(|| {
+                    "Steam kurulumun bittiğini söyledi ama dosyalar eksik. Yeniden deneyin.".into()
+                });
+            }
+            Err(found) => trouble = found,
+        }
+        if !trouble.again || attempt == TRIES {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    if trouble.again {
+        // Kendini güncellerken bozulmuş olabilir; küçüktür, bir dahaki sefere yeniden iner.
+        let _ = fs::remove_dir_all(steam.join("komut"));
+    }
+    Err(trouble.text)
+}
+
+/// Valve bu paketler için özet yayımlamıyor: yalnızca HTTPS'e güvenilir. SteamCMD ilk açılışta
+/// kendini günceller ve indirdiklerini kendisi doğrular.
+async fn fetch(web: &Web, steam: &Path, report: &mut impl FnMut(&str, f32)) -> Result<()> {
+    let target = steam.join("komut");
+    if target.join(COMMAND).is_file() {
+        return Ok(());
+    }
+    report("SteamCMD indiriliyor", 0.0);
+    let name = if cfg!(windows) {
+        "steamcmd.zip"
+    } else {
+        "steamcmd_linux.tar.gz"
+    };
+    let bytes = web
+        .bytes(&format!("{}/{name}", web.sources().steam))
+        .await?;
+    let work = Temporary(steam.join("yeni"));
+    let open = move || -> std::io::Result<()> {
+        if work.0.exists() {
+            fs::remove_dir_all(&work.0)?;
+        }
+        fs::create_dir_all(&work.0)?;
+        // İki kütüphane de klasörün dışına çıkan yolları açmaz.
+        if cfg!(windows) {
+            zip::ZipArchive::new(std::io::Cursor::new(bytes))?.extract(&work.0)?;
+        } else {
+            tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice())).unpack(&work.0)?;
+        }
+        if !work.0.join(COMMAND).is_file() {
+            return Err(std::io::Error::other("pakette SteamCMD yok"));
+        }
+        if target.exists() {
+            fs::remove_dir_all(&target)?;
+        }
+        fs::rename(&work.0, &target)
+    };
+    tokio::task::spawn_blocking(open)
+        .await
+        .map_err(|_| "SteamCMD açılamadı.")?
+        .map_err(|e| format!("SteamCMD açılamadı: {e}"))
+}
+
+/// Bağların gösterdiği yer sayılmaz.
+fn folder_size(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let size = |entry: fs::DirEntry| match entry.file_type() {
+        Ok(kind) if kind.is_dir() => folder_size(&entry.path()),
+        Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |data| data.len()),
+        _ => 0,
+    };
+    entries.map(size).sum()
+}
+
+/// Düşünce süreci çocuklarıyla kapatır: `steamcmd.sh` asıl programı ayrı süreçte açıyor.
+struct Tree {
+    pid: Option<u32>,
+    marker: PathBuf,
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            end_tree(pid);
+        }
+        let _ = fs::remove_file(&self.marker);
+    }
+}
+
+fn end_tree(root: u32) {
+    let Ok(mut system) = System::new() else {
+        return;
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let mut family = vec![Pid::from_u32(root)];
+    let mut at = 0;
+    while let Some(parent) = family.get(at).copied() {
+        at += 1;
+        for (pid, process) in system.processes() {
+            if process.parent() == Some(parent) && !family.contains(pid) {
+                family.push(*pid);
+            }
+        }
+    }
+    for pid in family {
+        if let Some(process) = system.process(pid) {
+            process.kill();
+        }
+    }
+}
+
+async fn run(
+    steam: &Path,
+    game: &Path,
+    marker: &Path,
+    free: fn(&Path) -> Option<u64>,
+    report: &mut impl FnMut(&str, f32),
+) -> Result<(), Trouble> {
+    let folder = steam.join("komut");
+    let mut command = Command::new(folder.join(COMMAND));
+    command
+        // Yanlışta soru sormadan çıksın.
+        .args(["+@ShutdownOnFailedCommand", "1"])
+        .args(["+@NoPromptForPassword", "1"])
+        .arg("+force_install_dir")
+        .arg(game)
+        .args(["+login", "anonymous"])
+        .args(["+app_update", APP, "validate", "+quit"])
+        .current_dir(&folder)
+        // Kullanıcının kendi Steam'ine karışmasın.
+        .env("HOME", steam.join("ev"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    hide_window(&mut command);
+    #[cfg(unix)]
+    command.process_group(0);
+    report("SteamCMD hazırlanıyor", 0.02);
+    let mut child = command
+        .spawn()
+        .map_err(|e| Trouble::last(format!("SteamCMD başlatılamadı: {e}")))?;
+    let tree = Tree {
+        pid: child.id(),
+        marker: marker.to_owned(),
+    };
+    if let Some(running) = child.id().and_then(Running::of)
+        && let Ok(text) = serde_json::to_vec(&running)
+    {
+        let _ = files::write_atomic(marker, &text);
+    }
+    let out = child.stdout.take();
+    let mut out = tokio::io::BufReader::new(out.ok_or_else(|| Trouble::last("Boru yok."))?);
+    let (mut state, mut failed, mut done) = (None, None, false);
+    let mut patience = tokio::time::Instant::now() + SILENCE;
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        match tokio::time::timeout_at(patience, out.read_until(b'\n', &mut buffer)).await {
+            Err(_) => {
+                return Err(Trouble::last(
+                    "Steam yanıt vermiyor. İnternet bağlantınızı denetleyip yeniden deneyin; inen \
+                     dosyalar durur.",
+                ));
+            }
+            Ok(Ok(1..)) => {}
+            Ok(_) => break,
+        }
+        let said = read(&plain(&buffer));
+        if said != Said::Retrying {
+            patience = tokio::time::Instant::now() + SILENCE;
+        }
+        match said {
+            Said::Step(step, part) => {
+                let (from, to) = match step {
+                    "Rust sunucusu indiriliyor" => (0.05, 0.9),
+                    "İnen dosyalar doğrulanıyor" => (0.9, 0.98),
+                    _ => (0.04, 0.05),
+                };
+                report(step, from + (to - from) * part);
+            }
+            Said::Connecting => report("Steam'e bağlanılıyor", 0.04),
+            Said::Done => done = true,
+            Said::State(code) => state = Some(code),
+            Said::Failed(line) => failed = Some(line),
+            Said::Retrying | Said::Other => {}
+        }
+    }
+    let status = child.wait().await.ok();
+    let exit = status.and_then(|status| status.code());
+    drop(tree);
+    if done && state.is_none() {
+        return Ok(());
+    }
+    Err(explain(state, failed.as_deref(), exit, free(game)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 30 Aralık 2026'da gerçek SteamCMD'nin yazdığı satırlar.
+    #[test]
+    fn real_lines_are_understood() {
+        let said = |line: &str| read(&plain(line.as_bytes()));
+        assert_eq!(
+            said(
+                "\u{1b}[0m Update state (0x61) downloading, progress: 44.61 (2496009222 / \
+                 5595739994)\n"
+            ),
+            Said::Step("Rust sunucusu indiriliyor", 0.4461)
+        );
+        assert_eq!(
+            said("\u{1b}[0m Update state (0x81) verifying update, progress: 29.26 (1 / 5)"),
+            Said::Step("İnen dosyalar doğrulanıyor", 0.2926)
+        );
+        assert_eq!(
+            said("\u{1b}[0m Update state (0x0) unknown, progress: 0.00 (0 / 0)"),
+            Said::Other
+        );
+        assert_eq!(
+            said("\u{1b}[0mSuccess! App '258550' fully installed."),
+            Said::Done
+        );
+        assert_eq!(
+            said("\u{1b}[0mError! App '258550' state is 0x202 after update job."),
+            Said::State(0x202)
+        );
+        assert_eq!(said("\u{1b}[0mRetrying... "), Said::Retrying);
+        assert_eq!(
+            said("Connecting anonymously to Steam Public...\u{1b}[0mOK"),
+            Said::Connecting
+        );
+        assert_eq!(
+            said("Update state (0x61) downloading, progress: NaN"),
+            Said::Step("Rust sunucusu indiriliyor", 0.0)
+        );
+    }
+
+    #[test]
+    fn errors_say_what_to_do() {
+        let full = explain(Some(0x202), None, Some(8), Some(300 << 20));
+        assert!(full.text.contains("Disk doldu") && !full.again, "{full:?}");
+        let paused = explain(Some(0x202), None, Some(8), Some(100 << 30));
+        assert!(paused.again && paused.text.contains("0x202"), "{paused:?}");
+        let cut = explain(Some(0x602), None, Some(8), Some(100 << 30));
+        assert!(cut.again && cut.text.contains("0x602"), "{cut:?}");
+        if cfg!(target_os = "linux") {
+            let missing = explain(None, None, Some(127), None);
+            assert!(missing.text.contains("lib32gcc-s1") && !missing.again);
+        }
+    }
+
+    #[test]
+    fn only_a_complete_manifest_counts() {
+        let text = |flags: u32| {
+            format!(
+                "\"AppState\"\n{{\n\t\"appid\"\t\t\"258550\"\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"buildid\"\t\t\"27502668\"\n}}\n"
+            )
+        };
+        assert_eq!(complete(&text(4)), Some(27_502_668));
+        assert_eq!(complete(&text(1026)), None);
+        assert_eq!(complete(""), None);
+    }
+
+    #[test]
+    fn macs_are_told_before_anything_is_downloaded() {
+        assert!(supported("macos", "aarch64").unwrap_err().contains("Mac"));
+        assert!(supported("linux", "aarch64").is_err());
+        assert!(supported("linux", "x86_64").is_ok());
+        assert!(supported("windows", "aarch64").is_ok());
+    }
+}

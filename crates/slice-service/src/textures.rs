@@ -159,6 +159,9 @@ impl Service {
 
     /// Haritası, sürümünün inmiş dokularıyla çizilsin.
     pub(crate) fn dress(&self, instance: &Instance) {
+        if instance.game != slice_proto::Game::Minecraft {
+            return;
+        }
         let version = (instance.lock().record.installed.as_ref()).map(|i| i.version.clone());
         let folder = version.and_then(|v| self.texture_shelf().ready(&v));
         self.maps().use_textures(&instance.id, folder);

@@ -310,6 +310,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         items: "http://127.0.0.1:9".into(),
         sessions: root.clone(),
         skins: root.clone(),
+        steam: "http://127.0.0.1:9".into(),
     }
 }
 
