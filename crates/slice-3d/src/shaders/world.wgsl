@@ -80,6 +80,8 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
         discard;
     }
     var albedo = texel.rgb * v.tint;
+    // Gölge payının verildiği yön: eğik kaya ve yaprakta yüzün gerçek yönü.
+    var outward = normal_of(v.face);
     if sheet {
         albedo = draped(albedo, v.uv, dx, dy, v.sheets, v.at.xz + g.offset.xz);
     } else if v.kind >= STONE {
@@ -88,6 +90,7 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // Bu yüzler eğiktir; gerçek yönü ekrandaki eğiminden bulunur, hep kameraya bakar.
         var way = normalize(cross(ay, ax) + vec3(0.0, 1.0e-9, 0.0));
         way *= select(-1.0, 1.0, dot(way, g.eye.xyz - v.at) >= 0.0);
+        outward = way;
         if v.kind == STONE {
             albedo = stone(albedo, place, way, pixel);
         } else {
@@ -106,7 +109,7 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let open = smoothstep(0.35, 0.8, v.light.x);
     var direct = 0.0;
     if facing * open > 0.0 {
-        direct = facing * open * shadow(v.at, n);
+        direct = facing * open * shadow(v.at, outward);
         if sheet {
             // Karoda yamacın gölgesi zaten var; üstüne düşen gölge yarı güçte kalır.
             direct = mix(facing * open, direct, 0.62);

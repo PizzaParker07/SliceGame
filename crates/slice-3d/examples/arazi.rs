@@ -9,7 +9,6 @@ mod synth;
 use std::time::{Duration, Instant};
 
 use slice_3d::{DVec3, Pose, Quality, Size, Viewer};
-use slice_proto::solid::Piece;
 use slice_rustmap::RustMap;
 use synth::{bytes, float, number, step, vector};
 
@@ -133,26 +132,6 @@ fn island() -> Vec<u8> {
     synth::wrap(&out)
 }
 
-/// `slice-rustmap` henüz yazmıyorsa malzeme işaretlerini renge bakarak koyar.
-fn marked(mut piece: Piece) -> Piece {
-    for quad in piece.solid.as_chunks_mut::<4>().0 {
-        let sum = |c: usize| quad.iter().map(|v| i32::from(v.tint[c])).sum::<i32>();
-        let (r, g, b) = (sum(0), sum(1), sum(2));
-        if quad[0].spare != 0 || quad[0].uv[0] != 8 {
-            continue;
-        }
-        let material = if g > r + 40 && g > b + 60 {
-            4
-        } else if (r - b).abs() < 130 {
-            2
-        } else {
-            8
-        };
-        quad.iter_mut().for_each(|v| v.uv[0] = material);
-    }
-    piece
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let folder = args.first().expect("arazi <klasör> [dosya.map]");
@@ -184,7 +163,7 @@ fn main() {
         ("genis", 40.0, 60.0, 420.0, 0.5, 0.5, 0.42),
         ("orta", 40.0, 60.0, 130.0, 0.5, 0.5, 0.42),
         ("yakin", 60.0, 76.0, 22.0, 0.9, 0.35, 0.42),
-        ("yol", -40.0, 70.0, 45.0, 1.2, 0.4, 0.40),
+        ("yol", 100.0, 19.0, 60.0, 1.3, 0.7, 0.40),
         // Uzaklığı eksi: en yakın büyük kaya.
         ("kaya", 0.0, 300.0, -24.0, 0.6, 0.35, 0.42),
         ("karlikaya", 0.0, -480.0, -24.0, 0.8, 0.4, 0.42),
@@ -248,11 +227,11 @@ fn main() {
                 }
                 let far = viewer.wanted_far();
                 for (x, z) in &far {
-                    viewer.put_far(*x, *z, marked(map.far(*x, *z).unwrap_or_default()));
+                    viewer.put_far(*x, *z, map.far(*x, *z).unwrap_or_default());
                 }
                 let near = viewer.wanted();
                 for (x, z) in &near {
-                    viewer.put(*x, *z, marked(map.solid(*x, *z).unwrap_or_default()));
+                    viewer.put(*x, *z, map.solid(*x, *z).unwrap_or_default());
                 }
                 let drapes = if sheets {
                     viewer.wanted_drapes()
