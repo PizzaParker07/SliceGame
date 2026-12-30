@@ -13,6 +13,8 @@ const HEIGHT: usize = 320;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Format {
+    /// 1.2 – 1.12: `Blocks`, `Add`, `Data`; biyomlar bayt.
+    Numbers,
     /// 1.13 – 1.15: `Level`, dizinler kelimeler arasında taşar.
     Spanning,
     /// 1.16 – 1.17: `Level`, dizinler taşmaz, biyomlar sayı.
@@ -261,6 +263,9 @@ impl Synth {
     }
 
     pub fn nbt(&self, at: (i32, i32), format: Format) -> Vec<u8> {
+        if format == Format::Numbers {
+            return self.number_nbt(at);
+        }
         if matches!(format, Format::Spanning | Format::Level) {
             return self.old_nbt(at, format);
         }
@@ -305,6 +310,56 @@ impl Synth {
             }
             n.end();
         }
+        n.end();
+        n.0
+    }
+
+    /// Yalnızca y 0..256. Işık yazılmaz: 1.12'de ışıklandırılmamış chunk da olur.
+    fn number_nbt(&self, at: (i32, i32)) -> Vec<u8> {
+        let mut n = Nbt(vec![10, 0, 0]);
+        n.int("DataVersion", 1343);
+        n.tag(10, "Level");
+        n.int("xPos", at.0);
+        n.int("zPos", at.1);
+        n.tag(1, "TerrainPopulated");
+        n.0.push(!self.proto.contains(&at) as u8);
+        n.tag(7, "Biomes");
+        n.0.extend(256u32.to_be_bytes());
+        for column in 0..256 {
+            let at = (at.0 * 4 + column % 16 / 4, at.1 * 4 + column / 64);
+            n.0.push(match self.biomes.get(&at).copied().unwrap_or("plains") {
+                "swamp" => 6,
+                "forest" => 4,
+                "dark_forest" => 29,
+                "snowy_slopes" => 13,
+                _ => 1,
+            });
+        }
+        let blocks = &self.chunks[&at].blocks[(-BOTTOM * 256) as usize..];
+        let full = |section: &&[u16]| section.iter().any(|id| *id != 0);
+        n.list("Sections", 10, blocks.chunks(4096).filter(full).count());
+        for (i, section) in blocks.chunks(4096).enumerate() {
+            if !full(&section) {
+                continue;
+            }
+            let numbers: Vec<(u16, u8)> = section
+                .iter()
+                .map(|id| number(&self.states[*id as usize]))
+                .collect();
+            let halves = |pick: &dyn Fn(&(u16, u8)) -> u8| -> Vec<u8> {
+                let pairs = numbers.as_chunks::<2>().0.iter();
+                pairs.map(|p| pick(&p[1]) << 4 | pick(&p[0])).collect()
+            };
+            n.tag(1, "Y");
+            n.0.push(i as u8);
+            n.bytes("Blocks", numbers.iter().map(|(id, _)| *id as u8).collect());
+            if numbers.iter().any(|(id, _)| *id > 255) {
+                n.bytes("Add", halves(&|(id, _)| (id >> 8) as u8));
+            }
+            n.bytes("Data", halves(&|(_, data)| *data));
+            n.end();
+        }
+        n.end();
         n.end();
         n.0
     }
@@ -454,6 +509,84 @@ fn pack_as(n: &mut Nbt, name: &str, cells: &[usize], palette: usize, least: usiz
     n.longs(name, &words);
 }
 
+/// Kütüphanedeki tablodan bağımsız, elle yazılmış birkaç kimlik.
+fn number(state: &str) -> (u16, u8) {
+    match state {
+        "air" | "cave_air" => (0, 0),
+        "stone" => (1, 0),
+        "granite" => (1, 1),
+        "andesite" => (1, 5),
+        "grass_block[snowy=false]" => (2, 0),
+        "dirt" => (3, 0),
+        "cobblestone" => (4, 0),
+        "oak_planks" => (5, 0),
+        "birch_planks" => (5, 2),
+        "bedrock" => (7, 0),
+        "water[level=0]" => (9, 0),
+        "lava[level=0]" => (11, 0),
+        "sand" => (12, 0),
+        "gravel" => (13, 0),
+        "oak_log[axis=y]" => (17, 0),
+        "oak_log[axis=x]" => (17, 4),
+        "red_wool" => (35, 14),
+        "light_gray_wool" => (35, 8),
+        "poppy" => (38, 0),
+        "short_grass" => (31, 1),
+        "oak_stairs[facing=east,half=bottom]" => (53, 0),
+        "oak_stairs[facing=south,half=bottom]" => (53, 2),
+        "wheat[age=7]" => (59, 7),
+        "oak_door[facing=south,half=lower,hinge=right,open=true]" => (64, 5),
+        "oak_door[facing=south,half=upper,hinge=right,open=true]" => (64, 9),
+        "snow[layers=2]" => (78, 1),
+        "netherrack" => (87, 0),
+        "glowstone" => (89, 0),
+        "stone_slab[type=bottom]" => (44, 0),
+        "oak_fence" => (85, 0),
+        "vine[east=false,north=true,south=false,up=false,west=false]" => (106, 4),
+        // Forge'un bu dünyada verdiği numaralar; bkz. `level_dat`.
+        "ruby_block" => (300, 0),
+        "zorp" => (4095, 15),
+        other => panic!("numarası yok: {other}"),
+    }
+}
+
+/// 1.12 Forge (`Registries`) ya da 1.7 (`ItemData`) kaydı olan `level.dat`.
+pub fn level_dat(world: &Path, blocks: &[(&str, i32)], modern: bool) {
+    let mut n = Nbt(vec![10, 0, 0]);
+    n.tag(10, "Data");
+    n.string("LevelName", "deneme");
+    n.end();
+    n.tag(10, "FML");
+    let entries = |n: &mut Nbt, prefix: &str| {
+        for (name, id) in blocks {
+            n.string("K", &format!("{prefix}{name}"));
+            n.int("V", *id);
+            n.end();
+        }
+    };
+    if modern {
+        n.tag(10, "Registries");
+        for (registry, shift) in [("minecraft:items", "yanlis"), ("minecraft:blocks", "")] {
+            n.tag(10, registry);
+            n.list("ids", 10, blocks.len());
+            entries(&mut n, shift);
+            n.end();
+        }
+        n.end();
+    } else {
+        n.list("ItemData", 10, blocks.len() * 2);
+        entries(&mut n, "\u{1}");
+        entries(&mut n, "\u{2}yanlis");
+    }
+    n.end();
+    n.end();
+    std::fs::create_dir_all(world).unwrap();
+    let file = std::fs::File::create(world.join("level.dat")).unwrap();
+    let mut zip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    zip.write_all(&n.0).unwrap();
+    zip.finish().unwrap();
+}
+
 struct Nbt(Vec<u8>);
 
 impl Nbt {
@@ -467,6 +600,11 @@ impl Nbt {
     }
     fn end(&mut self) {
         self.0.push(0);
+    }
+    fn bytes(&mut self, name: &str, values: Vec<u8>) {
+        self.tag(7, name);
+        self.0.extend((values.len() as u32).to_be_bytes());
+        self.0.extend(values);
     }
     fn int(&mut self, name: &str, value: i32) {
         self.tag(3, name);

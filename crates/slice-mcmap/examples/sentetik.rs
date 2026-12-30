@@ -20,7 +20,8 @@ fn main() {
     }
     let dimensions = target.join("dimensions/minecraft");
     // `sentetik <klasör> orman`: sık orman, obruk ve mağaralar.
-    if std::env::args().nth(2).as_deref() == Some("orman") {
+    let kind = std::env::args().nth(2);
+    if kind.as_deref() == Some("orman") {
         synth::wilds().write(&dimensions.join("overworld/region"), Format::New);
         println!("{} yazıldı", target.display());
         return;

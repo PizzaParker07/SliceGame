@@ -106,7 +106,10 @@ map.set_atlas(Arc::new(Atlas::from_folder(klasor)));
   ilki seçilir. Yaprakların boşlukları koyu renkle doldurulur.
 - 26.3'ten beri dünya dosyası varsayılan özellikleri yazmaz; sık görülen varsayılanlar
   `assets.rs` içindeki `usual` işlevindedir.
-- Denenen dosyalar: 1.16.5, 1.21.1 ve 26.4.1.
+- Eski düzenler `src/skins.rs` içindedir: 1.8 – 1.12 (`textures/blocks`, eski dosya adları), 1.6 – 1.7
+  (blok modeli yok: kaba biçim + doku) ve 1.5 (`assets` yok; `textures/blocks` ve `misc/grasscolor.png`
+  klasörün kökünde). 1.5 öncesi (`terrain.png`) okunmaz.
+- Denenen dosyalar: 1.5.2, 1.7.10, 1.8.8, 1.12.2, 1.16.5, 1.21.1 ve 26.4.1.
 
 Atlas özgünse 2B harita da dokuludur:
 
@@ -135,11 +138,16 @@ Biçim her chunk'ın kendisinden anlaşılır; güncellenmiş dünyada eski ve y
 
 | Sürüm | Fark |
 |---|---|
+| 1.2 – 1.12 | Palet yok: `Blocks`, `Add`, `Data` dizilerinde sayısal kimlik; biyomlar bayt |
 | 1.13 – 1.15 | `Level` sarmalı, dizinleri kelimeler arasında taşan `BlockStates`, sayı biyomlar |
 | 1.16 – 1.17 | `Level` sarmalı, dizinler taşmaz, sayı biyomlar |
 | 1.18 – 26.2 | Kökte `sections`, biyomlar bölüm içinde palet |
 | 26.3 | Palette `Name`/`Properties` yerine `id`/`properties`, varsayılan durum düz metin |
 | 26.4 | `Status` → `status`; biyomlar 4×4×4 hücre yerine blok başına |
+
+Sayısal kimlikler `src/numbers.rs` içindeki tabloyla bugünkü adlara çevrilir. Mod bloklarının numarası
+dünyaya özeldir: adları `level.dat` içindeki Forge kaydından (`FML/Registries`, 1.7'de `ItemData`)
+okunur, dosya değişince yenilenir. 1.6 ve öncesi yalnızca modun adını yazar.
 
 Klasör şu sırayla seçilir:
 
@@ -171,7 +179,10 @@ modunun ad alanından türeyen griye yakın bir tonda çizilir; aynı modun blok
 - LZ4 yalnızca elle yazılmış küçük bir örnekle denendi.
 - Üst zoom'un ilk isteği altındaki bütün karoları çizer. Zoom 5 bin karo demektir; büyük dünyada
   servis bunları önceden, arka planda istemeli.
-- 1.13 – 1.17 biçimi yalnızca sentetik dünyada denendi. 1.13 öncesi (sayı bloklar) saydam kalır.
+- 1.13 – 1.15 ve 1.2 – 1.12 biçimleri yalnızca sentetik dünyada denendi. McRegion (1.2 öncesi) okunmaz.
+- 1.12.2 ve öncesinde çit bağlantıları komşudan bulunur ama merdiven köşeleri düz kalır; kapının iki
+  yarısı bölüm sınırına (y 16'nın katı) denk gelirse yönü varsayılan olur. `places` orada boş döner:
+  yapılar chunk'ta değil `data/*.dat` içindedir.
 - 1.18 öncesinde modların eklediği biyomlar ova renginde çizilir: numaraları dünyaya göre değişir.
 - Nether'da tavanın altındaki ilk 8 bloktan yüksek boşluğun zemini çizilir; tavanın üstündeki
   yapılar ve alt kattaki mağaralar görünmez.

@@ -15,6 +15,7 @@ use crate::biomes;
 use crate::model::{
     self, CROSS, DOWN, EAST, FULL, Model, NORTH, Paint, Quad, SOUTH, Side, State, UP, WEST,
 };
+use crate::skins;
 
 const MAX_JSON: u64 = 1 << 20;
 const MAX_PNG: u64 = 4 << 20;
@@ -41,9 +42,15 @@ struct Raw {
     elements: Vec<Value>,
 }
 
+struct Root {
+    dir: PathBuf,
+    /// 1.5: ad alanı yoktur, `textures` doğrudan bu klasördedir.
+    bare: bool,
+}
+
 pub struct Assets {
     /// `assets` klasörleri; önce gelen kazanır.
-    roots: Vec<PathBuf>,
+    roots: Vec<Root>,
     textures: HashMap<String, Picture>,
     models: RwLock<HashMap<String, Arc<Raw>>>,
     /// Çimen bloğunun yanı: her biyom için boyanmış dokuların ilki.
@@ -71,22 +78,36 @@ fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
 impl Assets {
     /// Her klasörün içinde `assets` klasörü ya da onun kendisi. Hiç blok dokusu yoksa `None`.
     pub fn open(dirs: &[&Path], sheet: &mut Sheet) -> Option<Self> {
-        let inner = dirs.iter().map(|dir| (dir.join("assets"), dir));
-        let roots: Vec<PathBuf> = inner
-            .map(|(inner, dir)| {
-                if inner.is_dir() {
-                    inner
-                } else {
-                    dir.to_path_buf()
-                }
-            })
-            .collect();
+        let roots = dirs.iter().map(|dir| {
+            let inner = dir.join("assets");
+            let bare = !inner.is_dir() && dir.join("textures/blocks").is_dir();
+            let dir = if inner.is_dir() {
+                inner
+            } else {
+                dir.to_path_buf()
+            };
+            Root { dir, bare }
+        });
+        let roots: Vec<Root> = roots.collect();
         let mut found: Vec<(String, PathBuf)> = Vec::new();
         for root in &roots {
             let mut more = Vec::new();
-            for space in folders(root) {
-                let dir = root.join(&space).join("textures/block");
-                list(&dir, &format!("{space}:block/"), 0, &mut more);
+            let spaces = if root.bare {
+                vec!["minecraft".to_owned()]
+            } else {
+                folders(&root.dir)
+            };
+            for space in spaces {
+                let home = if root.bare {
+                    root.dir.clone()
+                } else {
+                    root.dir.join(&space)
+                };
+                // 1.12.2 ve öncesinde klasör `blocks`.
+                for kind in ["block", "blocks"] {
+                    let dir = home.join("textures").join(kind);
+                    list(&dir, &format!("{space}:{kind}/"), 0, &mut more);
+                }
             }
             // Dizin sırası makineye göre değişir; atlas hep aynı çıksın.
             more.sort();
@@ -98,7 +119,10 @@ impl Assets {
         let mut textures = HashMap::new();
         for (name, path) in found {
             if let Some(tile) = read(&path, MAX_PNG).and_then(|png| first_frame(&png)) {
-                let tile = if name.ends_with("_leaves") || name.contains("/mangrove_roots_") {
+                let tile = if name.ends_with("_leaves")
+                    || name.contains("/leaves")
+                    || name.contains("/mangrove_roots_")
+                {
                     filled(tile)
                 } else {
                     tile
@@ -125,8 +149,13 @@ impl Assets {
 
     fn file(&self, id: &str, kind: &str, end: &str) -> Option<PathBuf> {
         let (space, path) = split(id)?;
-        let place = |root: &PathBuf| {
-            let dir = root.join(space).join(kind);
+        let place = |root: &Root| {
+            let home = if root.bare {
+                root.dir.clone()
+            } else {
+                root.dir.join(space)
+            };
+            let dir = home.join(kind);
             dir.join(format!("{path}.{end}"))
         };
         // Tek klasörde bakmaya gerek yok; olmayan dosya okunurken anlaşılır.
@@ -143,6 +172,71 @@ impl Assets {
         }
     }
 
+    /// 1.12.2 ve öncesinin dokusu; `name` 1.6 – 1.7 adıdır.
+    fn old_texture(&self, name: &str) -> Option<Picture> {
+        let find = |name: &str| {
+            self.textures
+                .get(&format!("minecraft:blocks/{name}"))
+                .copied()
+        };
+        find(name).or_else(|| find(&skins::older(name)?))
+    }
+
+    /// Sıvının yüzey dokusu, sürüme göre adıyla.
+    pub fn fluid(&self, name: &str) -> Option<Picture> {
+        let new = self.texture(&format!("block/{name}"));
+        new.or_else(|| self.old_texture(name))
+    }
+
+    /// Modeli olmayan sürümlerde üst, yan ve alt yüz; biçimi çağıran bulur.
+    pub fn skin(&self, state: &State, sheet: &Sheet) -> Option<[Side; 3]> {
+        let (space, name) = split(state.name)?;
+        if space != "minecraft" {
+            return None;
+        }
+        let faces = skins::faces(name, |key| state.get(key).to_owned())?;
+        let mut sides = Vec::with_capacity(3);
+        for face in &faces {
+            sides.push(Side {
+                spot: sheet.spot(self.old_texture(face)?.slot),
+                paint: Paint::Fixed([255; 3]),
+                turn: 0,
+            });
+        }
+        let sides: [Side; 3] = sides.try_into().ok()?;
+        let green = [
+            "short_grass",
+            "tall_grass",
+            "fern",
+            "large_fern",
+            "vine",
+            "lily_pad",
+        ];
+        let stem = ["pumpkin_stem", "melon_stem", "redstone_wire"];
+        if name == "grass_block" {
+            let around = self
+                .grass_side
+                .map_or(sides[1].paint, |first| Paint::Baked(first as u16));
+            let (top, side) = (Paint::Grass, around);
+            return Some([
+                Side {
+                    paint: top,
+                    ..sides[0]
+                },
+                Side {
+                    paint: side,
+                    ..sides[1]
+                },
+                sides[2],
+            ]);
+        }
+        if name.ends_with("_leaves") || green.contains(&name) || stem.contains(&name) {
+            let paint = tint(state, 0);
+            return Some(sides.map(|side| Side { paint, ..side }));
+        }
+        Some(sides)
+    }
+
     pub fn texture(&self, id: &str) -> Option<Picture> {
         let (space, path) = split(id)?;
         self.textures.get(&format!("{space}:{path}")).copied()
@@ -151,22 +245,44 @@ impl Assets {
     /// Biyom başına çim, yaprak ve su rengi: oyunun renk haritasından.
     pub fn palette(&self) -> Option<Vec<[[u8; 3]; 3]>> {
         let map = |name: &str| {
-            let path = self.file(&format!("colormap/{name}"), "textures", "png")?;
+            let new = self.file(&format!("colormap/{name}"), "textures", "png");
+            // 1.5: `misc/grasscolor.png`.
+            let bare = self.roots.iter().find(|root| root.bare);
+            let old = bare.map(|root| root.dir.join(format!("misc/{name}color.png")));
+            let path = old.filter(|path| path.is_file()).or(new)?;
             let (width, height, pixels) = picture(&read(&path, MAX_PNG)?)?;
             ((width, height) == (256, 256)).then_some(pixels)
         };
-        Some(biomes::original(&map("grass")?, &map("foliage")?))
+        let mut all = biomes::original(&map("grass")?, &map("foliage")?);
+        if self.texture("block/water_still").is_none() {
+            // 1.12.2 ve öncesinde su dokusu zaten parlak mavidir; yalnızca bataklıkta boyanır.
+            let swamp = biomes::index("swamp") as usize;
+            for (i, [.., water]) in all.iter_mut().enumerate() {
+                *water = if i == swamp {
+                    [0xe0, 0xff, 0xae]
+                } else {
+                    [255; 3]
+                };
+            }
+        }
+        Some(all)
     }
 
     /// Çimen bloğunun yanı iki katmandır: toprak ve biyom renginde bir örtü. Üst üste iki yüz
     /// titreşeceği için her biyoma ayrı, boyanmış doku hazırlanır.
     pub fn bake_grass(&mut self, sheet: &mut Sheet, palette: &[[[u8; 3]; 3]]) {
-        let load = |name: &str| {
-            let path = self.file(name, "textures", "png")?;
-            first_frame(&read(&path, MAX_PNG)?)
+        let load = |names: [&str; 2]| {
+            names.iter().find_map(|name| {
+                let path = self.file(name, "textures", "png")?;
+                first_frame(&read(&path, MAX_PNG)?)
+            })
         };
-        let side = load("block/grass_block_side");
-        let (Some(side), Some(cover)) = (side, load("block/grass_block_side_overlay")) else {
+        let side = load(["block/grass_block_side", "blocks/grass_side"]);
+        let cover = load([
+            "block/grass_block_side_overlay",
+            "blocks/grass_side_overlay",
+        ]);
+        let (Some(side), Some(cover)) = (side, cover) else {
             return;
         };
         for (i, [grass, ..]) in palette.iter().enumerate() {
@@ -192,7 +308,8 @@ impl Assets {
     /// Bloğun modeli; dosyası yoksa ya da çizilecek parçası olmayan bir modelse `None`.
     pub fn model(&self, state: &State, sheet: &Sheet) -> Option<Model> {
         let (space, name) = split(state.name)?;
-        let states = self.json(&format!("{space}:{name}"), "blockstates")?;
+        let read = |name: &str| self.json(&format!("{space}:{name}"), "blockstates");
+        let states = read(name).or_else(|| read(&skins::old_state(name)?))?;
         let parts = choose(&states, state);
         let mut shape = Builder::new(self, sheet, state);
         for part in parts.iter().take(MAX_PARTS) {
@@ -219,7 +336,13 @@ impl Assets {
         let mut raw = Raw::default();
         let mut next = Some(id.to_owned());
         for _ in 0..MAX_PARENTS {
-            let Some(mut fields) = next.take().and_then(|id| self.json(&id, "models")) else {
+            // 1.12.2 ve öncesinde blok durumu, modelin adını `block/` olmadan yazar.
+            let short = |id: &str| {
+                let (space, path) = split(id)?;
+                self.json(&format!("{space}:block/{path}"), "models")
+            };
+            let read = |id: String| self.json(&id, "models").or_else(|| short(&id));
+            let Some(mut fields) = next.take().and_then(read) else {
                 break;
             };
             if let Some(Value::Object(textures)) = fields.remove("textures") {

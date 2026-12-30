@@ -381,7 +381,12 @@ fn half_written_files_do_not_break_the_map() {
 /// Rastgele bozulan dosya hiçbir zaman panik ettirmez.
 #[test]
 fn random_damage_never_panics() {
-    for format in [Format::New, Format::Level, Format::Spanning] {
+    for format in [
+        Format::New,
+        Format::Level,
+        Format::Spanning,
+        Format::Numbers,
+    ] {
         damage(format);
     }
 }
@@ -453,7 +458,7 @@ fn oversized_chunks_live_in_their_own_file() {
 
 #[test]
 fn unfinished_chunks_stay_clear() {
-    for format in [Format::New, Format::Level] {
+    for format in [Format::New, Format::Level, Format::Numbers] {
         let folder = Folder::new();
         let mut w = flat(0..2, 0..1);
         w.proto.push((1, 0));
@@ -1470,6 +1475,7 @@ fn structures_are_found_once() {
         kind: kind.into(),
         x,
         z,
+        guess: false,
     };
     for format in [Format::New, Format::Old, Format::Level] {
         let folder = Folder::new();
@@ -1803,4 +1809,203 @@ fn low_and_hanging_blocks_merge() {
     let hanging: Vec<_> = quads(&piece.solid).filter(|q| q[0].face & 7 == 6).collect();
     assert_eq!(hanging.len(), 3);
     assert_eq!(hanging.iter().map(|q| area(q)).sum::<f32>(), 10.0);
+}
+
+// ---- 1.12.2 ve öncesi ----
+
+/// Sayısal kimlikli dünya, aynı dünyanın bugünkü biçimiyle aynı görünür: 2B, sahne ve 3B.
+#[test]
+fn numbered_blocks_look_like_named_ones() {
+    let mut w = flat(-3..5, -3..5);
+    let row = [
+        "granite",
+        "light_gray_wool",
+        "red_wool",
+        "poppy",
+        "short_grass",
+        "wheat[age=7]",
+        "oak_log[axis=x]",
+        "oak_stairs[facing=east,half=bottom]",
+        "glowstone",
+        "snow[layers=2]",
+    ];
+    for (i, name) in row.iter().enumerate() {
+        w.set(i as i32 * 3 - 12, 64, 5, name);
+    }
+    // Kapı bölüm sınırının iki yanında değil: iki yarısı birbirini görür.
+    w.set(
+        3,
+        64,
+        20,
+        "oak_door[facing=south,half=lower,hinge=right,open=true]",
+    );
+    w.set(
+        3,
+        65,
+        20,
+        "oak_door[facing=south,half=upper,hinge=right,open=true]",
+    );
+    for z in 16..32 {
+        w.biome(20, z, "swamp");
+        w.set(25, 63, z, "water[level=0]");
+    }
+    let results = [Format::Old, Format::Numbers].map(|format| {
+        let folder = Folder::new();
+        w.write(&folder.world().join("region"), format);
+        let map = folder.open();
+        let tiles = [(0, 0), (-1, 0)].map(|(x, z)| map.tile(World::Overworld, 0, x, z).unwrap());
+        let area = [-16, 0, 32, 32];
+        (
+            tiles,
+            map.scene(World::Overworld, area, 4, &[]),
+            map.solid(World::Overworld, 0, 0),
+        )
+    });
+    assert!(results[0].0 == results[1].0, "2B");
+    assert!(results[0].1 == results[1].1, "sahne");
+    assert!(results[0].2 == results[1].2, "3B");
+}
+
+#[test]
+fn forge_names_mod_blocks() {
+    let mut w = flat(0..1, 0..1);
+    w.set(4, 63, 4, "ruby_block");
+    w.set(8, 63, 8, "zorp");
+    let colour = |register: &dyn Fn(&Path)| {
+        let folder = Folder::new();
+        w.write(&folder.world().join("region"), Format::Numbers);
+        register(&folder.world());
+        let image = tile(&folder.open(), 0, 0, 0);
+        [image.block(4, 4), image.block(8, 8)]
+    };
+    let blocks = [("gems:ruby_block", 300), ("gems:red_marble", 4095)];
+    let named = colour(&|world| synth::level_dat(world, &blocks, true));
+    assert!(is_red(named[0]), "{named:?}");
+    assert!(named[1][0] > named[1][1] + 30, "{named:?}");
+    // 1.7: blok adının başında işaret vardır, eşyalar karışmaz.
+    assert_eq!(
+        colour(&|world| synth::level_dat(world, &blocks, false)),
+        named
+    );
+    // Kayıt yoksa ya da bozuksa blok yine çizilir, griye yakın.
+    for broken in [&b""[..], b"\x1f\x8b bozuk"] {
+        let plain = colour(&|world| std::fs::write(world.join("level.dat"), broken).unwrap());
+        assert!(plain[0][3] == 255 && !is_red(plain[0]), "{plain:?}");
+    }
+
+    // Mod sonradan eklenince kayıt yeniden okunur.
+    let folder = Folder::new();
+    let region = folder.world().join("region");
+    w.write(&region, Format::Numbers);
+    let map = folder.open();
+    synth::level_dat(&folder.world(), &blocks, true);
+    w.save(0, 0);
+    w.write(&region, Format::Numbers);
+    map.refresh();
+    assert!(is_red(tile(&map, 0, 0, 0).block(4, 4)));
+}
+
+#[test]
+fn old_fences_join_their_neighbours() {
+    let mut w = flat(-3..5, -3..5);
+    // Chunk sınırını aşan üçlü çit; ortadakinin iki kolu vardır.
+    (15..18).for_each(|x| w.set(x, 64, 8, "oak_fence"));
+    let count = |format| {
+        let folder = Folder::new();
+        w.write(&folder.world().join("region"), format);
+        let piece = folder.open().solid(World::Overworld, 0, 0).unwrap();
+        let tall = quads(&piece.solid).filter(|q| q.iter().any(|v| v.at[1] > 64 * 16));
+        let xs: Vec<i16> = tall.flat_map(|q| q.iter().map(|v| v.at[0])).collect();
+        (*xs.iter().min().unwrap(), *xs.iter().max().unwrap())
+    };
+    // Direk 6..10; kollar 15. bloğun ortasından 17.'nin ortasına kesintisiz uzanır.
+    assert_eq!(count(Format::Numbers), (15 * 16 + 6, 17 * 16 + 10));
+    let folder = Folder::new();
+    w.write(&folder.world().join("region"), Format::Numbers);
+    let piece = folder.open().solid(World::Overworld, 0, 0).unwrap();
+    let rail = quads(&piece.solid)
+        .filter(|q| q[0].face & 7 == 3 && q.iter().all(|v| v.at[1] == 64 * 16 + 15));
+    let long: f32 = rail.map(area).sum();
+    // Dört kol, her biri 6/16 × 2/16 blok.
+    assert!((long - 4.0 * 6.0 * 2.0 / 256.0).abs() < 1e-3, "{long}");
+}
+
+/// 1.8 – 1.12, 1.6 – 1.7 ve 1.5 doku düzenleri; hepsi uydurma resimlerle.
+#[test]
+fn old_texture_folders() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(4, 64, 4, "stone");
+    w.set(8, 64, 8, "oak_log[axis=y]");
+    let (stone, bark, ring) = ([10, 20, 30], [90, 60, 30], [180, 150, 90]);
+    let check = |folder: &Folder, dir: PathBuf| {
+        w.write(&folder.world().join("region"), Format::Numbers);
+        let map = folder.open();
+        let atlas = Arc::new(Atlas::from_folder(dir));
+        assert!(atlas.is_original());
+        map.set_atlas(atlas.clone());
+        let piece = map.solid(World::Overworld, 0, 0).unwrap();
+        let at = |x: i16| {
+            move |q: &[Vertex; 4]| {
+                // Zeminin yüzü tam 64'tedir; blok onun üstünde.
+                q.iter().any(|v| v.at[1] > 64 * 16)
+                    && q.iter().all(|v| (x * 16..=x * 16 + 16).contains(&v.at[0]))
+            }
+        };
+        let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
+        assert_eq!(rgb(colour(&piece, &atlas, 3, at(4))), stone);
+        assert_eq!(rgb(colour(&piece, &atlas, 3, at(8))), ring);
+        assert_eq!(rgb(colour(&piece, &atlas, 1, at(8))), bark);
+        // 2B karo da aynı dokuyu kullanır.
+        let top = tile(&map, 0, 0, 0).block(8, 8);
+        assert!(top[0] > 120 && top[2] < top[0], "{top:?}");
+    };
+
+    // 1.12: model JSON'u var, model adında `block/` yok, klasör `blocks`.
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    look.cube_models();
+    for (name, rgb) in [("stone", stone), ("log_oak", bark), ("log_oak_top", ring)] {
+        look.texture(&format!("blocks/{name}"), (16, 16), |_, _| {
+            [rgb[0], rgb[1], rgb[2], 255]
+        });
+    }
+    look.file(
+        "blockstates/stone.json",
+        br#"{"variants": {"normal": {"model": "stone"}}}"#,
+    );
+    look.file(
+        "models/block/stone.json",
+        br#"{"parent": "block/cube_all", "textures": {"all": "blocks/stone"}}"#,
+    );
+    look.file(
+        "blockstates/oak_log.json",
+        br#"{"variants": {"axis=y": {"model": "oak_log"}, "axis=none": {"model": "x"}}}"#,
+    );
+    look.file(
+        "models/block/oak_log.json",
+        br##"{"parent": "block/cube", "textures": {"side": "blocks/log_oak", "up":
+             "blocks/log_oak_top", "down": "#up", "north": "#side", "south": "#side",
+             "west": "#side", "east": "#side"}}"##,
+    );
+    check(&folder, folder.0.join("dokular"));
+
+    // 1.7: yalnızca dokular.
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    for (name, rgb) in [("stone", stone), ("log_oak", bark), ("log_oak_top", ring)] {
+        look.texture(&format!("blocks/{name}"), (16, 16), |_, _| {
+            [rgb[0], rgb[1], rgb[2], 255]
+        });
+    }
+    check(&folder, folder.0.join("dokular"));
+
+    // 1.5: `assets` yok, adlar başka.
+    let folder = Folder::new();
+    let look = Look(folder.0.join("eski"));
+    for (name, rgb) in [("stone", stone), ("tree_side", bark), ("tree_top", ring)] {
+        look.texture(&format!("blocks/{name}"), (16, 16), |_, _| {
+            [rgb[0], rgb[1], rgb[2], 255]
+        });
+    }
+    check(&folder, folder.0.join("eski"));
 }
