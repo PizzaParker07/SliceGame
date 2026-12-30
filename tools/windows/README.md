@@ -11,3 +11,5 @@ Modüller: quad, opaque_quad, shadow, path_tile, underline, monochrome_sprite, s
 `fxc.exe` ve `d3dcompiler_47.dll`, NuGet'teki `Microsoft.Windows.SDK.CPP` paketinin `c/bin/<sürüm>/x64` klasöründedir; Linux'ta Wine ile çalışır.
 
 Paket göndermeden önce `slicegame.exe` en az bir kez açılmalıdır (Windows ya da Wine): eksik çizim kodu derlemede hata vermez, pencere açılırken verir.
+
+16 dosya, Actions'taki Windows makinesinin 0.1.2 için kendi `fxc`'siyle derledikleriyle bayt bayt aynıdır. Özetleri `tools/paket/win-linux/cizim-kodlari.txt` içindedir; kodlar yenilenince o da yenilenir.

@@ -26,20 +26,10 @@ bin=$work/bin
 mkdir -p "$tools" "$bin"
 
 # --- Araçlar: sürüm ve özet sabit ---
-fetch() { # ad, adres, sha256
-    local to=$tools/$1
-    if [ ! -d "$to" ]; then
-        echo "iniyor: $1"
-        curl -fsSL --retry 3 -o "$to.indi" "$2"
-        echo "$3  $to.indi" | sha256sum -c --quiet || { rm -f "$to.indi"; echo "HATA: $1 özeti tutmadı" >&2; exit 1; }
-        rm -rf "$to.yeni" && mkdir "$to.yeni"
-        tar -xf "$to.indi" -C "$to.yeni" --strip-components 1
-        rm "$to.indi" && mv "$to.yeni" "$to"
-    fi
-}
-fetch zig-0.13.0 https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz \
+. "$root/tools/paket/arac.sh"
+fetch "$tools" zig-0.13.0 https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz \
     d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea
-fetch rcodesign-0.29.0 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" \
+fetch "$tools" rcodesign-0.29.0 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" \
     dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 # Bağlayıcı (rust-lld) ve denetim araçları Rust'ın kendi sürümüyle gelir.
 rustup target add "$rust" >/dev/null 2>&1
@@ -116,7 +106,7 @@ sign=$tools/rcodesign-0.29.0/rcodesign
 "$sign" sign --binary-identifier io.github.pizzaparker07.slicegame.service "$app/Contents/MacOS/slice-service" 2>"$work/imza.log"
 "$sign" sign "$app" 2>>"$work/imza.log"
 python3 "$here/cagrilar.py" denetle "$app" "$arch"
-python3 "$here/zip.py" "$app" "$zip"
+python3 tools/paket/zip.py "$app" "$zip"
 python3 tools/paket/icerik.py "$zip"
 rm -rf "$app"
 ls -l "$zip"

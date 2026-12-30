@@ -1,4 +1,4 @@
-"""Paketi çalıştırma izinlerini koruyarak zip'ler: zip.py <SliceGame.app> <çıktı.zip>"""
+"""Klasörü çalıştırma izinlerini koruyarak zip'ler: zip.py <klasör> <çıktı.zip>"""
 
 import sys
 import zipfile

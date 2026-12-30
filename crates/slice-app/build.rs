@@ -14,8 +14,9 @@ fn main() {
     if target("CARGO_CFG_TARGET_OS") != "windows" {
         return;
     }
-    if target("CARGO_CFG_TARGET_ENV") != "msvc" {
-        println!("cargo:warning=Simge yalnızca msvc hedefinde gömülür.");
+    let takes_res = target("CARGO_CFG_TARGET_ENV") == "msvc" || target("CARGO_CFG_TARGET_ABI") == "llvm";
+    if !takes_res {
+        println!("cargo:warning=Simge yalnızca msvc ve gnullvm hedefinde gömülür.");
         return;
     }
     let path = Path::new(&target("OUT_DIR")).join("slicegame.res");
