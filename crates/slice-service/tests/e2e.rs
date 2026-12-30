@@ -193,7 +193,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         };
         let json = match request.uri().path() {
             "/projects/paper" => serde_json::json!({"versions": {
-                "1.21": ["1.21.11", "1.21"], "26.4": ["26.4.1", "26.4-rc-1"], "26.3": ["26.3"]}}),
+                "1.21": ["1.21.11", "1.21"], "1.8": ["1.8.8"], "26.4": ["26.4.1", "26.4-rc-1"], "26.3": ["26.3"]}}),
             "/projects/paper/versions/26.4.1/builds"
             | "/projects/paper/versions/1.21.11/builds"
                 if stable =>
@@ -201,6 +201,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                 serde_json::json!([])
             }
             "/projects/paper/versions/26.4.1/builds" => serde_json::json!([build(94, "BETA")]),
+            "/projects/paper/versions/1.8.8/builds" => serde_json::json!([build(445, "STABLE")]),
             "/projects/paper/versions/26.3/builds/7" => build(7, "STABLE"),
             "/projects/paper/versions/26.3/builds/8" => build(8, "STABLE"),
             "/fabric/v2/versions/game" => serde_json::json!([
@@ -230,7 +231,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
             }
             "/mc/game/version_manifest_v2.json" => {
                 let releases =
-                    ["26.3", "26.2", "26.1", "1.21", "1.12.2", "1.4.7", "1.2.4"].map(|id| {
+                    ["26.3", "26.2", "26.1", "1.21", "1.12.2", "1.8.8", "1.4.7", "1.2.4"].map(|id| {
                         serde_json::json!({"id": id, "type": "release",
                         "url": format!("{base}/26.3.json")})
                     });
@@ -2863,6 +2864,7 @@ async fn versions_come_from_each_source() {
                 ("26.3", true),
                 ("1.21.11", false),
                 ("1.21", true),
+                ("1.8.8", true),
             ],
         ),
         (
@@ -2873,6 +2875,7 @@ async fn versions_come_from_each_source() {
                 ("26.1", true),
                 ("1.21", true),
                 ("1.12.2", true),
+                ("1.8.8", true),
                 ("1.4.7", true),
             ],
         ),
@@ -3837,4 +3840,64 @@ async fn unexplored_land_is_drawn_from_the_seed() {
     let text = fs::read_to_string(&properties).unwrap();
     fs::write(&properties, format!("{text}level-type=minecraft\\:flat\n")).unwrap();
     assert!(!seeded(c, World::Overworld).await);
+}
+
+/// Paper 1.8.8'e `flush` gitmez: gerçeği sonsuz döngüye girip diski doldurdu.
+#[tokio::test]
+async fn old_servers_are_never_asked_to_flush() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let (id, _) = create(c, Software::Paper, Some("1.8.8")).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("eski.txt"), "").unwrap();
+    accept(c, &id).await;
+    start(c, &id).await;
+    c.done(back_up(&id)).await;
+    c.work().await.unwrap();
+    let typed = Ask::Console {
+        server: id.clone(),
+        line: "/save-all  flush".into(),
+    };
+    assert!(c.ask(typed).await.unwrap_err().contains("kilitleyebilir"));
+    c.stop(&id).await;
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    assert!(
+        log.contains("save-all\n") && !log.contains("flush"),
+        "{log}"
+    );
+}
+
+/// Satır selinde servis yanıt vermeye devam eder, bellek dolmaz, kullanıcı tek uyarı görür.
+#[tokio::test]
+async fn a_flood_of_lines_is_counted_not_carried() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    start(c, &id).await;
+    c.console(&id, "sel").await;
+    let warning = c
+        .event(|e| match e {
+            Event::Line { line, .. } if line.kind == LineKind::Warn => Some(line.text.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(
+        warning.contains("gösterilmedi") && warning.contains("All chunks"),
+        "{warning}"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let asked = std::time::Instant::now();
+    let history = Ask::History {
+        server: id.clone(),
+        limit: 2000,
+    };
+    let Ok(Reply::History { lines }) = c.ask(history).await else {
+        panic!()
+    };
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    let flood = lines
+        .iter()
+        .filter(|l| l.text.contains("All chunks") && l.kind == LineKind::Info);
+    let flood = flood.count();
+    assert!((1..=60).contains(&flood), "{flood}");
 }

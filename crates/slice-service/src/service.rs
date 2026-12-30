@@ -1298,6 +1298,13 @@ impl Service {
 
     fn console(&self, id: &ServerId, line: &str) -> Result<Reply> {
         let line = console::command(line)?;
+        let old = oldest::no_flush(self.instance(id)?.version().as_deref());
+        if old && line.split_whitespace().eq(["save-all", "flush"]) {
+            // Paper 1.8.8 bununla sonsuz döngüye girip diski günlükle doldurur.
+            return Err("Bu eski sürümde `save-all flush` sunucuyu kilitleyebilir. \
+                        Yalnızca `save-all` yazın."
+                .into());
+        }
         self.input(id)?
             .try_send(Input::Console(line))
             .map_err(|_| "Sunucu komutları okumuyor.")?;

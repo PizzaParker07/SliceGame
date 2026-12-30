@@ -225,6 +225,16 @@ fn old_rule(command: &str, rules: &mut Rules) {
     }
 }
 
+fn flood() -> ! {
+    let mut out = std::io::BufWriter::new(std::io::stdout());
+    loop {
+        let line = b"[12:00:00 INFO]: ThreadedAnvilChunkStorage (world): All chunks are saved\n";
+        if out.write_all(line).is_err() {
+            exit(1);
+        }
+    }
+}
+
 fn game_rule(command: &str, rules: &mut Rules) {
     let old = fs::exists("eski.txt").unwrap_or(false);
     let (word, colon) = if old {
@@ -360,6 +370,17 @@ fn main() {
             "difficulty" => reply("The difficulty is Easy"),
             "difficulty hard" => reply("The difficulty has been set to Hard"),
             co if co.starts_with("co ") => undo(co, &mode),
+            // Gerçek Paper 1.8.8 burada sonsuz döngüye girdi.
+            "save-all flush"
+                if fs::read_to_string("slice.json")
+                    .unwrap()
+                    .contains("\"1.8.8\"") =>
+            {
+                flood()
+            }
+            "sel" => {
+                std::thread::spawn(|| flood());
+            }
             "yuk" => {
                 std::thread::spawn(|| {
                     loop {
