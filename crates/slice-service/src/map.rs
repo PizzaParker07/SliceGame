@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak,
@@ -12,13 +13,14 @@ use std::{
 };
 
 use axum::body::Bytes;
-use slice_mcmap::{Atlas, BlockChange, MAX_CHANGES, MAX_ZOOM, Map};
+use slice_mcmap::{Atlas, BlockChange, MAX_CHANGES, MAX_ZOOM, Map, guess_far, guess_near};
 use slice_proto::{Event, MapInfo, Place, Position, ServerId, Tile, World};
 use tokio::sync::broadcast;
 
 use crate::{
     PieceRequest, Result, TileRequest, TileSource, harm, level,
     modtex::{self, Jar},
+    seedmap::Guessed,
 };
 
 const CACHE: &str = "slice-harita";
@@ -45,6 +47,8 @@ struct Slot {
     textures: Mutex<Option<PathBuf>>,
     /// Son bakılan mod jar'ları ve dokuları çıkarılanların klasörleri.
     mods: Mutex<(Vec<Jar>, Vec<PathBuf>)>,
+    /// Son 3B parçanın tahmini; eskiyen parçalar aynısıyla yenilenir.
+    guess: Mutex<Option<Guessed>>,
     /// Dünya yokken harita soruldu; oluşunca haber verilmeli.
     missed: AtomicBool,
     /// Kapatılmadan önceki karolar: yeniden açılınca kaybolanlar da duyurulsun.
@@ -60,6 +64,17 @@ struct Slot {
 /// Gerisi sonraki yenilemelere kalır; oyun kaydedince haber seli olmaz.
 const AT_ONCE: usize = 16;
 
+fn mixed(a: impl Hash, b: impl Hash) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (a, b).hash(&mut hash);
+    hash.finish()
+}
+
+fn finished(piece: Option<slice_mcmap::Piece>, stop: &AtomicBool) -> Option<Bytes> {
+    let piece = piece.filter(|_| !stop.load(Ordering::Relaxed))?;
+    Some(piece.write().into())
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Spot {
     server: ServerId,
@@ -71,7 +86,16 @@ struct Spot {
 }
 
 impl Spot {
-    fn stamp(&self, map: &Map) -> Option<u64> {
+    /// `guess`: gezilmemiş yerler de hesaplanıp doldurulacak.
+    fn stamp(&self, map: &Map, guess: Option<&Guessed>) -> Option<u64> {
+        if let Some(guess) = guess {
+            let stamp = if self.far {
+                map.far_stamp_with(self.world, self.x, self.z)
+            } else {
+                map.stamp_with(self.world, self.x, self.z)
+            };
+            return Some(mixed(stamp?, guess.key));
+        }
         if self.far {
             map.far_stamp(self.world, self.x, self.z)
         } else {
@@ -79,13 +103,34 @@ impl Spot {
         }
     }
 
-    fn draw(&self, map: &Map) -> Option<Bytes> {
+    fn draw(&self, map: &Map, guess: Option<&Guessed>, stop: &Arc<AtomicBool>) -> Option<Bytes> {
+        if let Some(guess) = guess {
+            let land = guess.land(stop.clone());
+            let piece = if self.far {
+                map.far_with(&land, self.world, self.x, self.z)
+            } else {
+                map.solid_with(&land, self.world, self.x, self.z)
+            };
+            // Yarıda kesilen hesap eksik parça verir.
+            return finished(piece, stop);
+        }
         let piece = if self.far {
             map.far(self.world, self.x, self.z)
         } else {
             map.solid(self.world, self.x, self.z)
         };
         Some(piece?.write().into())
+    }
+
+    /// Dünya klasörü yokken: yalnızca tahmin.
+    fn dream(&self, atlas: &Atlas, guess: &Guessed, stop: &Arc<AtomicBool>) -> Option<Bytes> {
+        let land = guess.land(stop.clone());
+        let piece = if self.far {
+            guess_far(&land, atlas, self.world, self.x, self.z)
+        } else {
+            guess_near(&land, atlas, self.world, self.x, self.z)
+        };
+        finished(piece, stop)
     }
 
     /// Parçanın içinde kaldığı zoom 0 karosu.
@@ -357,10 +402,13 @@ impl Maps {
             .map(|(spot, (stamp, bytes, used))| (*used, spot.clone(), *stamp, bytes.clone()))
             .collect();
         kept.sort_by_key(|(used, ..)| std::cmp::Reverse(*used));
+        let guess = lock(&self.slot(server).guess).clone();
+        let stop = Arc::default();
         let mut changed = HashSet::new();
         let (mut drawn, mut more) = (0, false);
         for (_, spot, stamp, old) in kept {
-            let now = spot.stamp(map);
+            let guess = guess.as_ref().filter(|_| spot.world == World::Overworld);
+            let now = spot.stamp(map, guess);
             if now == Some(stamp) {
                 continue;
             }
@@ -374,7 +422,7 @@ impl Maps {
                 break;
             }
             drawn += 1;
-            let new = now.and_then(|now| Some((now, spot.draw(map)?)));
+            let new = now.and_then(|now| Some((now, spot.draw(map, guess, &stop)?)));
             if new.as_ref().is_none_or(|(_, bytes)| *bytes != old) {
                 changed.insert(tile);
             }
@@ -578,7 +626,6 @@ impl TileSource for Maps {
     fn piece(&self, request: &PieceRequest) -> Option<Bytes> {
         let slot = self.slot(&request.server);
         slot.work(|| {
-            let map = self.open(&request.server, &slot, &request.folder)?;
             let spot = Spot {
                 server: request.server.clone(),
                 world: request.world,
@@ -586,14 +633,29 @@ impl TileSource for Maps {
                 x: request.x,
                 z: request.z,
             };
+            let guess = request.guess.as_ref();
+            if guess.is_some() {
+                *lock(&slot.guess) = guess.cloned();
+            }
+            let map = self.open(&request.server, &slot, &request.folder);
             // Örmeden önce bakılır: bu sırada yazılırsa sonraki yenileme parçayı eskitir.
-            let stamp = spot.stamp(&map);
+            let stamp = match (&map, guess) {
+                (Some(map), guess) => spot.stamp(map, guess),
+                (None, Some(guess)) => Some(mixed(guess.key, slot.look())),
+                (None, None) => return None,
+            };
             if let Some(stamp) = stamp
                 && let Some(piece) = lock(&self.pieces).get(&spot, stamp)
             {
                 return Some(piece);
             }
-            let bytes = spot.draw(&map)?;
+            let bytes = match map {
+                Some(map) => spot.draw(&map, guess, &request.stop)?,
+                None => {
+                    let atlas = self.load_atlas(&slot.look());
+                    spot.dream(&atlas, guess?, &request.stop)?
+                }
+            };
             if let Some(stamp) = stamp {
                 lock(&self.pieces).put(spot, stamp, bytes.clone());
             }
