@@ -23,13 +23,12 @@ use crate::{
     Result, allow,
     backup::Shelf,
     console,
-    explore::Explorer,
     faces::Faces,
     files::{self, now_ms},
     harmwork::Harms,
     install::{Sources, Web},
     items::Items,
-    java, level,
+    java, leftover, level,
     map::{self, Maps},
     modrinth::{self, Modrinth},
     plugins::{Loaded, Plugins},
@@ -94,9 +93,6 @@ pub struct Record {
     /// Dünyanın tohumu; dünya kurulunca öğrenilir.
     #[serde(default)]
     seed: Option<String>,
-    /// Doğuş çevresinin üretilmiş olup olmadığına bakıldı.
-    #[serde(default)]
-    surroundings: bool,
 }
 
 fn paper() -> Software {
@@ -151,7 +147,6 @@ pub struct Instance {
     offers: Mutex<Vec<modrinth::Plan>>,
     pub harms: Harms,
     pub rules: Rules,
-    pub explorer: Explorer,
 }
 
 impl Instance {
@@ -159,16 +154,6 @@ impl Instance {
     pub fn read_invite_only(&self, data: &mut Data) {
         let version = data.record.installed.as_ref().map(|i| i.version.as_str());
         data.invite_only = allow::invite_only(&self.folder, version);
-    }
-
-    /// Daha önce bakılmış mıydı? Artık bakılmış sayılır.
-    pub fn see_surroundings(&self) -> bool {
-        let mut data = self.lock();
-        let before = std::mem::replace(&mut data.record.surroundings, true);
-        if !before && let Err(e) = self.save(&data.record) {
-            eprintln!("{e}");
-        }
-        before
     }
 
     pub fn set_seed(&self, seed: Option<String>) {
@@ -516,10 +501,6 @@ impl Service {
                 .into_iter()
                 .chain(work)
                 .chain(plugins)
-                .chain(instance.explorer.work().map(|work| Event::Explore {
-                    server: instance.id.clone(),
-                    work: Some(work),
-                }))
                 .collect::<Vec<_>>()
             })
             .collect()
@@ -710,17 +691,14 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
-            Ask::Explore {
+            Ask::Places {
                 server,
                 world,
-                center,
-                radius,
-            } => self.explore(&server, world, center, radius).await,
-            Ask::StopExplore { server } => self.stop_explore(&server).await,
-            Ask::Places { server, world } => {
+                area,
+            } => {
                 let folder = self.map_folder(&server).ok_or("Böyle bir sunucu yok.")?;
                 let maps = self.maps();
-                let read = move || maps.places(&server, &folder, world);
+                let read = move || maps.places(&server, &folder, world, area);
                 let places = tokio::task::spawn_blocking(read).await;
                 let places = places.map_err(|_| "Yapılar okunamadı.")?;
                 Ok(Reply::Places { places })
@@ -789,7 +767,6 @@ impl Service {
             installed: None,
             played_ms: None,
             seed: None,
-            surroundings: false,
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -802,7 +779,6 @@ impl Service {
             offers: Mutex::default(),
             harms: Harms::default(),
             rules: Rules::default(),
-            explorer: Explorer::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
@@ -1110,8 +1086,7 @@ impl Service {
             }
             return Err("Önce Minecraft EULA'sını onaylamanız gerekiyor.".into());
         }
-        // Arazi üretimi bir seferde 128 soru sorar; kullanıcıya da yer kalsın.
-        let (send, receive) = mpsc::channel(256);
+        let (send, receive) = mpsc::channel(64);
         data.input = Some(send);
         data.restart = false;
         instance.set(&mut data, State::Starting);
@@ -1199,7 +1174,7 @@ impl Service {
             listed.plugins.loaded()
         });
         instance.lock().loaded = Some(loaded.await.unwrap_or_default());
-        if instance.explorer.before_start(&instance.folder) {
+        if leftover::is_new(&instance.folder) {
             instance.set_seed(None);
         }
         process::spawn(&java, &instance.folder, record.memory_mb, &start)
@@ -1401,7 +1376,6 @@ fn load(
         offers: Mutex::default(),
         harms: Harms::default(),
         rules: Rules::default(),
-        explorer: Explorer::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,
