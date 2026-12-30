@@ -546,7 +546,7 @@ impl Shell {
             div()
                 .absolute()
                 .left(px(28.))
-                .bottom(px(130.))
+                .bottom(px(self.low() + 102.))
                 .child(rise(card, SharedString::from(key), 0))
                 .into_any_element(),
         )

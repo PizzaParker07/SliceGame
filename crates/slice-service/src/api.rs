@@ -107,6 +107,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         )
         .route("/v1/plugins/{file}", get(plugin_icon))
         .route("/v1/items/{file}", get(item_icon))
+        .route("/v1/faces/{file}", get(face))
         .with_state(api)
         .layer(middleware::from_fn(refuse_browsers))
 }
@@ -306,6 +307,20 @@ async fn item_icon(
         return StatusCode::NOT_FOUND.into_response();
     };
     picture(api.service.items().icon(name).await)
+}
+
+async fn face(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(file): Path<String>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(name) = file.strip_suffix(".png") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    picture(api.service.face(name).await)
 }
 
 async fn harm_picture(

@@ -4,6 +4,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
     },
     thread::JoinHandle,
@@ -65,7 +66,8 @@ pub struct Frame {
     pub image: RgbaImage,
     /// İniş ya da kalkış geçişi sürüyor.
     pub gliding: bool,
-    /// Her şey yerinde: kamera durdu, bekleyen parça kalmadı.
+    /// Her şey yerinde: kamera durdu, bekleyen parça kalmadı ve bu kareden sonra verilmiş
+    /// komut yok.
     pub settled: bool,
 }
 
@@ -98,7 +100,8 @@ type Notify = Box<dyn Fn() + Send>;
 #[derive(Default)]
 struct Shared {
     loaded: Loaded,
-    latest: Option<(Frame, View)>,
+    /// Kare, bakışı ve o ana kadar işlenmiş komut sayısı.
+    latest: Option<(Frame, View, u64)>,
     trouble: Option<String>,
     stats: Stats,
     /// Parça istenecek merkez, bakış yönü ve yarıçap.
@@ -119,6 +122,8 @@ enum Order {
 /// 3B görünüm. Düşünce iş parçacığı da kapanır.
 pub struct Viewer {
     orders: Option<Sender<Order>>,
+    /// Verilen komut sayısı.
+    sent: AtomicU64,
     shared: Arc<Mutex<Shared>>,
     /// Arayüzün elindeki kare hangi bakıştan çizildi, görünümün boyutu ve kesit.
     seen: Mutex<(Option<View>, Size, Option<f64>)>,
@@ -155,6 +160,7 @@ impl Viewer {
         };
         Self {
             orders: Some(orders),
+            sent: AtomicU64::new(0),
             shared,
             seen: Mutex::new((None, size, None)),
             thread,
@@ -163,6 +169,7 @@ impl Viewer {
 
     fn order(&self, order: impl FnOnce(&mut Studio) + Send + 'static) {
         if let Some(orders) = &self.orders {
+            self.sent.fetch_add(1, Ordering::SeqCst);
             // İş parçacığı durduysa neden `trouble()` içindedir.
             let _ = orders.send(Order::Do(Box::new(order)));
         }
@@ -184,7 +191,9 @@ impl Viewer {
 
     /// Son alınandan beri yeni kare varsa verir. Kare alınmadıkça yenisi çizilmez.
     pub fn frame(&self) -> Option<Frame> {
-        let (frame, view) = lock(&self.shared).latest.take()?;
+        let (mut frame, view, done) = lock(&self.shared).latest.take()?;
+        // Kare yoldayken verilen komut (yeni parça, kamera) bu karede yoktur.
+        frame.settled &= done == self.sent.load(Ordering::SeqCst);
         lock(&self.seen).0 = Some(view);
         if let Some(orders) = &self.orders {
             let _ = orders.send(Order::Taken);
@@ -515,6 +524,8 @@ struct Studio {
     /// Görüntünün sise eridiği uzaklık; kaba parçalar gelince ağır ağır açılır.
     reach: f64,
     tuner: Tuner,
+    /// İşlenen komut sayısı.
+    done: u64,
     frame_ms: f32,
     delivered: Instant,
 }
@@ -524,6 +535,8 @@ struct Flying {
     view: View,
     gliding: bool,
     settled: bool,
+    /// Bu kareye giren komut sayısı.
+    done: u64,
     since: Instant,
 }
 
@@ -565,6 +578,7 @@ fn run(inbox: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, size: Size) {
         far_queue: VecDeque::new(),
         reach: 0.0,
         tuner: tuner.unwrap_or_else(|| Tuner::new(true)),
+        done: 0,
         frame_ms: 0.0,
         delivered: Instant::now(),
     };
@@ -711,6 +725,7 @@ impl Studio {
         match order {
             Order::Do(work) => {
                 work(self);
+                self.done += 1;
                 true
             }
             Order::Taken => false,
@@ -838,6 +853,7 @@ impl Studio {
             view,
             gliding: self.mover.gliding(),
             settled: !moving,
+            done: self.done,
             since,
         };
         (flying, moving)
@@ -860,7 +876,7 @@ impl Studio {
                 gliding: done.gliding,
                 settled: done.settled,
             };
-            shared.latest = Some((frame, done.view));
+            shared.latest = Some((frame, done.view, done.done));
         }
         if self.tuner.note(ms) {
             self.retune();

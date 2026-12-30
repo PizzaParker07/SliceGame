@@ -28,7 +28,7 @@ use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCAL
 /// Çizim değişince artır: eski önbellek geçersiz olur.
 const RENDER_VERSION: u64 = 5;
 /// 3B örme değişince artır: servisin sakladığı parçalar geçersiz olur.
-const SOLID_VERSION: u64 = 3;
+const SOLID_VERSION: u64 = 4;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 /// Yakın karonun kenarı, blok.

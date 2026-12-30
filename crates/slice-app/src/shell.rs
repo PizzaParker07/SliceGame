@@ -823,7 +823,8 @@ impl Shell {
             built: stage.built,
             before: stage.before,
             turn: stage.turn,
-            middle: (0.345, 0.45),
+            // Kurulum kartının solunda kalan yerin ortası.
+            middle: (((self.area.0 - 560.0) * 0.5 + 57.0) / self.area.0, 0.45),
         })
     }
 

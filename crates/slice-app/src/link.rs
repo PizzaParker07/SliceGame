@@ -21,7 +21,7 @@ use slice_proto::{Ask, PROTOCOL, ServerId, Tile, ToClient, ToService, World, sol
 use tungstenite::{Message, WebSocket};
 
 use crate::{
-    art::{Picture, picture},
+    art::{Picture, crisp, picture},
     harms::Shot,
     tiles::CLOSE,
 };
@@ -46,6 +46,7 @@ enum Want {
     Shot(ServerId, String),
     Icon(String),
     Item(SharedString),
+    Face(SharedString),
     Harm(ServerId, Shot),
     /// Son alan: 128 blokluk kaba, uzak parça mı?
     Solid(ServerId, World, (i32, i32), bool),
@@ -66,6 +67,8 @@ pub enum News {
     Icon(String, Option<Picture>),
     /// Eşyanın simgesi.
     Item(SharedString, Option<Picture>),
+    /// Oyuncunun kendi yüzü. `None`: hesabı yok ya da şu an alınamadı.
+    Face(SharedString, Option<Picture>),
     /// Zararın resmi.
     Harm(ServerId, Shot, Option<Picture>),
     /// 3B parça. `Ok(None)`: orada dünya yok.
@@ -116,6 +119,13 @@ impl Link {
                             let path = format!("/v1/items/{name}.png");
                             let got = door.and_then(|door| fetch(&door, &path));
                             News::Item(name, got.ok().flatten().map(picture))
+                        }
+                        Want::Face(name) => {
+                            let path = format!("/v1/faces/{name}.png");
+                            let got = door.and_then(|door| fetch(&door, &path));
+                            // 8×8 piksel; büyürken keskin kalsın.
+                            let sharp = |small: RgbaImage| crisp(&small, 16);
+                            News::Face(name, got.ok().flatten().map(sharp))
                         }
                         Want::Harm(server, shot) => {
                             let step = shot.1.map_or("now".into(), |s| s.to_string());
@@ -196,6 +206,10 @@ impl Link {
 
     pub fn harm(&self, server: ServerId, shot: Shot) {
         let _ = self.wants.send(Want::Harm(server, shot));
+    }
+
+    pub fn face(&self, name: SharedString) {
+        let _ = self.wants.send(Want::Face(name));
     }
 
     pub fn icon(&self, project: String) {

@@ -38,3 +38,12 @@ Alttaki dock ile gezilir. Haritada sürükle ve tekerlekle yakınlaş; yüze tı
 ## Üçüncü taraf
 
 Geist ve Geist Mono (OFL), Phosphor simgeleri (MIT). Yüzler, eşyalar ve haritalar kodla çizilir.
+
+## Hangi adreslere bağlanır?
+
+- Sunucu, Java ve eklenti dosyaları: PaperMC, Mojang, Fabric, Forge, NeoForge, Adoptium, Modrinth.
+- Oyuncu yüzleri: oyuncunun adı ya da kimliği Mojang'a sorulur.
+- Özgün dokular: yalnızca sen "İndir" deyince, Mojang'dan.
+- Eşya simgeleri: mcitemgallery.com.
+
+SliceGame'in Mojang ya da Microsoft ile bağlantısı yoktur. Sunucu verilerin hiçbir yere yüklenmez.

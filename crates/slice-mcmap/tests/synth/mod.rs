@@ -98,7 +98,18 @@ impl Synth {
             .map(|state| {
                 let name = state.split('[').next().unwrap();
                 let thin = [
-                    "air", "grass", "litter", "poppy", "roots", "fence", "lantern", "torch",
+                    "air",
+                    "grass",
+                    "litter",
+                    "vine",
+                    "propagule",
+                    "petals",
+                    "carpet",
+                    "poppy",
+                    "roots",
+                    "fence",
+                    "lantern",
+                    "torch",
                 ];
                 if name.ends_with("_leaves") || name == "water" {
                     1
@@ -802,6 +813,14 @@ fn tall_tree(w: &mut Synth, x: i32, y: i32, z: i32) {
         }
     }
     w.column(x, z, y, y + trunk, "dark_oak_log[axis=y]");
+    // Gövdeden ve taçtan sarkanlar.
+    let long = (hash(x, z, 51) * trunk as f32) as i32;
+    let vine = "vine[east=false,north=false,south=true,up=false,west=false]";
+    w.column(x, z - 1, y + trunk - 3 - long, y + trunk - 3, vine);
+    if hash(x, z, 52) > 0.5 && w.get(x + 2, y + trunk - 3, z) == "air" {
+        let hanging = "mangrove_propagule[age=4,hanging=true,stage=0,waterlogged=false]";
+        w.set(x + 2, y + trunk - 3, z, hanging);
+    }
 }
 
 /// Kapalı tavan, lav denizi, kızıl orman, ruh kumu vadisi ve kalın duvarlar.
@@ -928,7 +947,16 @@ pub fn wilds() -> Synth {
             match hash(x, z, 35) {
                 r if r > 0.8 => w.set(x, y, z, "short_grass"),
                 r if r > 0.7 => w.set(x, y, z, "leaf_litter[facing=north,segment_amount=3]"),
-                r if r > 0.68 => w.set(x, y, z, "mangrove_roots[waterlogged=false]"),
+                r if r > 0.66 => {
+                    let roots = 1 + (hash(x, z, 37) * 4.0) as i32;
+                    w.column(x, z, y, y + roots, "mangrove_roots[waterlogged=false]");
+                }
+                r if r > 0.64 => w.set(x, y, z, "pink_petals[facing=north,flower_amount=4]"),
+                r if r > 0.60 => w.set(x, y, z, "moss_carpet"),
+                r if r > 0.597 => {
+                    let log = "oak_log[axis=x]";
+                    (0..4).for_each(|i| w.set((x + i).min(95), y, z, log));
+                }
                 _ => {}
             }
         }

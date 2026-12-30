@@ -24,6 +24,7 @@ use crate::{
     backup::Shelf,
     console,
     explore::Explorer,
+    faces::Faces,
     files::{self, now_ms},
     harmwork::Harms,
     install::{Sources, Web},
@@ -394,6 +395,7 @@ struct Inner {
     maps: Arc<Maps>,
     modrinth: Modrinth,
     items: Items,
+    faces: Faces,
     textures: textures::Shelf,
 }
 
@@ -437,6 +439,11 @@ impl Service {
         let service = Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
             items: Items::new(&config.sources.items, &config.home)?,
+            faces: Faces::new(
+                &config.sources.sessions,
+                &config.sources.skins,
+                &config.home,
+            )?,
             textures: textures::Shelf::new(&config.home),
             modrinth: Modrinth::new(
                 &config.sources.modrinth,
@@ -540,6 +547,10 @@ impl Service {
 
     pub(crate) fn modrinth(&self) -> &Modrinth {
         &self.0.modrinth
+    }
+
+    pub(crate) fn faces(&self) -> &Faces {
+        &self.0.faces
     }
 
     pub(crate) fn items(&self) -> &Items {

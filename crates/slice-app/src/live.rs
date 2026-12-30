@@ -98,6 +98,8 @@ pub struct Live {
     pub game_drag: Option<(usize, f32)>,
     pub explore: Option<Explore>,
     pub deep: Option<Deep>,
+    /// Yüzü alınamayanlar ve yeniden sorulacakları tur.
+    faceless: Vec<(SharedString, u32)>,
     pub places: [Vec<Place>; 3],
     pub show_places: bool,
     pub textures: Option<Textures>,
@@ -179,6 +181,7 @@ impl Live {
             game_drag: None,
             explore: None,
             deep: None,
+            faceless: Vec::new(),
             places: Default::default(),
             show_places: true,
             textures: None,
@@ -344,6 +347,9 @@ impl Shell {
                 live.ask_tiles(dim, wanted);
             }
             items.into_iter().for_each(|name| live.link.item(name));
+            let turn = self.turn;
+            let late = live.faceless.extract_if(.., |(_, at)| *at < turn);
+            late.for_each(|(name, _)| live.link.face(name));
             if let (true, Some(server)) = (damage, live.current.clone()) {
                 // Kayıtlar gecikmeyle yazılır; ekran açıkken arada bir yeniden sorulur.
                 if frame.is_multiple_of(300)
@@ -434,6 +440,14 @@ impl Shell {
                     }
                 }
             }
+            News::Face(name, Some(face)) => {
+                if let Some(i) = self.people.iter().position(|p| p.name == name) {
+                    let old = std::mem::replace(&mut self.art.faces[i], face);
+                    live.tiles.discard(Some(old));
+                }
+            }
+            // Mojang'a o an ulaşılamamış olabilir; birkaç dakika sonra yeniden sorulur.
+            News::Face(name, None) => live.faceless.push((name, self.turn + 5400)),
             News::Item(name, picture) => {
                 self.art.real.insert(name, picture);
             }
@@ -739,6 +753,7 @@ impl Shell {
             live.upgrade = None;
             live.explore = None;
             live.textures = None;
+            live.faceless.clear();
             live.places = Default::default();
             if let Some(deep) = live.deep.take() {
                 live.tiles.discard(deep.picture);
@@ -1013,6 +1028,9 @@ impl Shell {
         self.walkers.push(Walker::new((0.0, 0.0)));
         self.speech.push(None);
         self.art.faces.push(face(seed(name)));
+        if let Some(live) = &mut self.live {
+            live.link.face(name.to_owned().into());
+        }
         self.gone.push(i);
         i
     }

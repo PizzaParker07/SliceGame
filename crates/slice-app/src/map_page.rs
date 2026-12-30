@@ -311,6 +311,11 @@ impl Shell {
             )
     }
 
+    /// Dar pencerede sol alt köşe dock'un üstüne çıkar.
+    pub fn low(&self) -> f32 {
+        if self.area.0 < 1250.0 { 134. } else { 28. }
+    }
+
     pub fn numbers(&self) -> Option<impl IntoElement> {
         let item = |value: String, label: &'static str| {
             div()
@@ -354,7 +359,7 @@ impl Shell {
             self.glass(26.)
                 .absolute()
                 .left(px(28.))
-                .bottom(px(28.))
+                .bottom(px(self.low()))
                 .flex()
                 .items_center()
                 .gap(px(26.))

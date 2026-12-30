@@ -22,7 +22,7 @@ const SLOT: usize = PIXELS * REPEAT;
 const MAX_MODELS: usize = 20_000;
 
 /// Renksiz desenler; asıl renk köşenin `tint`'inden gelir.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 enum Pattern {
     Rough,
@@ -56,6 +56,8 @@ pub struct Sheet {
     per_row: usize,
     count: usize,
     rgba: Vec<u8>,
+    /// Yuvadaki dokunun adı; hangi bloğun yer kapladığını ölçmek için.
+    names: Vec<String>,
 }
 
 impl Sheet {
@@ -64,6 +66,7 @@ impl Sheet {
             per_row,
             count: 0,
             rgba: Vec::new(),
+            names: Vec::new(),
         }
     }
 
@@ -72,7 +75,8 @@ impl Sheet {
     }
 
     /// Dokuyu ekler, yuvasını döndürür.
-    pub fn add(&mut self, tile: &Tile) -> usize {
+    pub fn add(&mut self, name: &str, tile: &Tile) -> usize {
+        self.names.push(name.to_owned());
         let slot = self.count;
         self.count += 1;
         let width = self.width();
@@ -233,6 +237,12 @@ impl Atlas {
         png_file::encode(&self.sheet.rgba, self.sheet.width()).unwrap_or_default()
     }
 
+    /// Atlasın o pikselindeki dokunun adı; bir parçayı neyin büyüttüğünü ölçmek için.
+    pub fn texture_at(&self, u: u16, v: u16) -> &str {
+        let slot = v as usize / SLOT * self.sheet.per_row + u as usize / SLOT;
+        self.sheet.names.get(slot).map_or("", String::as_str)
+    }
+
     /// Genişlik ve yükseklik, piksel.
     pub fn size(&self) -> (u32, u32) {
         let width = self.sheet.width();
@@ -293,12 +303,14 @@ impl Atlas {
         }
         let fronts = ["furnace", "smoker", "jack_o_lantern"];
         let fronted = fronts.iter().any(|end| state.name.ends_with(end));
+        let mut model = self.shape(state);
+        model.tidy();
         Model {
             glows: blocks::glows(state.name, props),
             mouth: model::facing(state.get("facing"))
                 .filter(|_| fronted)
                 .map(|dir| dir as u8),
-            ..self.shape(state)
+            ..model
         }
     }
 
@@ -327,7 +339,9 @@ impl Atlas {
         if own.group == 2 {
             // Dokusunun boşlukları dolduruldu: `covers` modelden geldiği gibi kalır.
             model.group = 2;
-            model.airy = own.airy;
+        }
+        if own.airy {
+            (model.group, model.airy) = (own.group, true);
         }
         model
     }
@@ -373,10 +387,12 @@ impl Atlas {
             let Side {
                 spot: [u, v],
                 paint,
+                turn,
             } = sides[model::UP];
+            let straight = [[u, v], [u, v + 16], [u + 16, v + 16], [u + 16, v]];
             quads.push(Quad {
                 at: model::corners(model::FULL, model::UP),
-                uv: [[u, v], [u, v + 16], [u + 16, v + 16], [u + 16, v]],
+                uv: std::array::from_fn(|i| straight[(i + turn as usize) % 4]),
                 dir: model::UP as u8,
                 cull: None,
                 paint,
@@ -494,10 +510,12 @@ impl Atlas {
             Some(picture) => Side {
                 spot: self.sheet.spot(picture.slot),
                 paint,
+                turn: 0,
             },
             None => Side {
                 spot: self.spot(pattern),
                 paint: rgb,
+                turn: 0,
             },
         }
     }
@@ -567,6 +585,7 @@ impl Atlas {
         let side = Side {
             spot: self.spot(pattern),
             paint,
+            turn: 0,
         };
         let mut sides = [side; 6];
         match style.texture {
@@ -576,6 +595,7 @@ impl Atlas {
                     sides[dir] = Side {
                         spot: self.spot(Rough),
                         paint: dirt,
+                        turn: 0,
                     };
                 }
             }
@@ -593,10 +613,12 @@ impl Atlas {
                 let around = Side {
                     spot: self.spot(Bark),
                     paint: Paint::Fixed(bark.rgb),
+                    turn: 0,
                 };
                 let ring = Side {
                     spot: self.spot(LogTop),
                     paint: Paint::Fixed(inside.rgb),
+                    turn: 0,
                 };
                 let ends = match state.get("axis") {
                     "x" => [0, 1],
@@ -669,6 +691,10 @@ impl Atlas {
             model.group = 2;
             model.airy = name.ends_with("leaves");
         }
+        if name == "mangrove_roots" {
+            model.group = own_group(name);
+            model.airy = true;
+        }
         model
     }
 }
@@ -702,10 +728,14 @@ fn pixel_under(quad: &Quad, u: usize, v: usize) -> Option<[usize; 2]> {
 fn add_patterns(sheet: &mut Sheet) -> usize {
     let first = sheet.count;
     for pattern in PATTERNS {
-        sheet.add(&std::array::from_fn(|i| {
-            let (gray, alpha) = texel(pattern, i % PIXELS, i / PIXELS);
-            [gray, gray, gray, alpha]
-        }));
+        let name = format!("{pattern:?}");
+        sheet.add(
+            &name,
+            &std::array::from_fn(|i| {
+                let (gray, alpha) = texel(pattern, i % PIXELS, i / PIXELS);
+                [gray, gray, gray, alpha]
+            }),
+        );
     }
     first
 }
@@ -829,7 +859,7 @@ mod tests {
         assert!(model("minecraft:oak_leaves").cube.is_some());
         assert!(model("minecraft:air").quads.is_empty());
         assert_eq!(model("minecraft:water").fluid, Fluid::Water);
-        assert_eq!(model("minecraft:poppy").quads.len(), 4);
+        assert_eq!(model("minecraft:poppy").quads.len(), 2);
         assert!(!model("minecraft:glass").blocks_view());
         assert!(model("minecraft:red_stained_glass").clear);
         assert!(model("minecraft:packed_ice").blocks_view());
