@@ -48,21 +48,25 @@ fn check(version: &str) {
     let Some(rules) = rules(version) else {
         return eprintln!("{version}: SLICE_SEED_RULES yok, atlandı");
     };
+    compare(version, Some(&rules));
+}
+
+fn compare(version: &str, rules: Option<&Rules>) {
     let (seed, cells) = cells(version);
     let start = Instant::now();
-    let world = World::new(
-        version,
-        seed,
-        Dimension::Overworld,
-        Preset::Normal,
-        Some(&rules),
-    )
-    .expect("dünya kurulmalı");
+    let world = World::new(version, seed, Dimension::Overworld, Preset::Normal, rules)
+        .expect("dünya kurulmalı");
     println!("{version}: dünya {:?}", start.elapsed());
     let mut wrong = BTreeMap::new();
     for ([x, y, z], biome) in &cells {
         let got = world.biome(x * 4, y * 4, z * 4);
-        if got != biome {
+        // 1.16.5 dosyasında ad değil numara yazar.
+        let number = biome.strip_prefix('#').map(|number| {
+            let at = world.biomes().iter().position(|b| b == got);
+            let known = at.zip(world.numbers()).map(|(at, all)| all[at]);
+            number.parse().ok() == known
+        });
+        if !number.unwrap_or(got == biome) {
             *wrong.entry(format!("{biome} yerine {got}")).or_insert(0) += 1;
         }
     }
@@ -73,6 +77,64 @@ fn check(version: &str) {
         cells.len()
     );
     assert!(right >= 99.0, "{version}: %{right:.2}");
+}
+
+/// Katmanlı üretim oyunun dosyasını istemez; bu test her yerde çalışır.
+#[test]
+fn v1_16_5() {
+    compare("1.16.5", None);
+}
+
+/// cubiomes ile aynı çıkan sayılar. Alan: başlangıç noktasının 8000 blok çevresi.
+#[test]
+fn old_structures_stay_put() {
+    let stop = AtomicBool::new(false);
+    let count = |version, seed, dimension, kinds: &[&str]| {
+        let world = World::new(version, seed, dimension, Preset::Normal, None).expect("dünya");
+        let places = world.places([-8000, -8000, 8000, 8000], false, &stop);
+        let places = places.expect("durdurulmadı");
+        let of = |kind: &&str| places.iter().filter(|p| p.kind.ends_with(*kind)).count();
+        kinds.iter().map(of).collect::<Vec<_>>()
+    };
+    let kinds = ["village", "monument", "stronghold", "desert_pyramid"];
+    assert_eq!(
+        count("1.8.9", 777, Dimension::Overworld, &kinds),
+        [132, 135, 3, 68]
+    );
+    assert_eq!(
+        count("1.12.2", -99, Dimension::Overworld, &kinds),
+        [201, 43, 17, 49]
+    );
+    assert_eq!(
+        count("1.17.1", -4, Dimension::Overworld, &kinds),
+        [187, 70, 15, 38]
+    );
+    assert_eq!(count("1.12.2", 5, Dimension::Nether, &["fortress"]), [1257]);
+    let nether = ["fortress", "bastion_remnant"];
+    assert_eq!(count("1.16.5", 5, Dimension::Nether, &nether), [547, 674]);
+    assert_eq!(count("1.12.2", 5, Dimension::End, &["endcity"]), [250]);
+}
+
+/// Ölçüm, eski sürümler.
+#[test]
+fn old_speed() {
+    let stop = AtomicBool::new(false);
+    for version in ["1.2.5", "1.12.2", "1.16.5"] {
+        let world = World::new(version, 1, Dimension::Overworld, Preset::Normal, None);
+        let world = world.expect("dünya kurulmalı");
+        for step in [4, 16, 64, 256] {
+            let start = Instant::now();
+            let tile = world
+                .surface(-9000, 5000, step, 256, &stop)
+                .expect("durdurulmadı");
+            let high = tile.iter().map(|s| s.height).max();
+            let wet = tile.iter().filter(|s| s.water).count();
+            println!(
+                "{version} adım {step}: {:?}, {high:?}, su {wet}",
+                start.elapsed()
+            );
+        }
+    }
 }
 
 #[test]

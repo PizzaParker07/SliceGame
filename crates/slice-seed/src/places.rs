@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::Value;
 use slice_proto::Place;
 
+use crate::Version;
 use crate::random::{Legacy, Random};
 use crate::rules::{Rules, full_name};
 
@@ -28,58 +29,102 @@ pub trait Land {
 }
 
 pub struct Places {
-    seed: i64,
-    sets: Vec<Set>,
+    pub(crate) seed: i64,
+    pub(crate) sets: Vec<Set>,
 }
 
-struct Set {
-    placement: Placement,
-    options: Vec<Choice>,
+pub(crate) struct Set {
+    pub placement: Placement,
+    pub options: Vec<Choice>,
+    pub order: Order,
 }
 
-enum Placement {
+/// Kümedeki yapılardan hangisi denenir?
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Order {
+    /// Ağırlıkla biri; olmazsa kalanlardan biri.
+    Retry,
+    /// Ağırlıkla biri; olmazsa hiçbiri (1.18 ve 1.18.1).
+    Once,
+    /// `Once`, ama sayı yeri bulan üreteçten çekilir (1.16 ve 1.17).
+    FromPlacement,
+}
+
+pub(crate) enum Placement {
     Spread(Spread),
+    /// 1.15 ve öncesinin Nether kalesi: 16 chunk'lık karelerin üçte biri.
+    OldFortress,
     Rings {
         distance: i32,
         spread: i32,
         count: i32,
         preferred: Vec<bool>,
-        /// 1.19.3'ten beri her kale, biyomunu kendi üreteciyle arar.
-        forked: bool,
+        style: Rings,
         /// Kaleler sırayla bulunur ve pahalıdır; bir kez hesaplanır.
         found: OnceLock<Vec<[i32; 2]>>,
     },
 }
 
+/// Kale halkalarının sürüme göre değişen yanları.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Rings {
+    /// 1.8 ve öncesi: tek halkada üç kale.
+    Three,
+    /// 1.9 – 1.12: biyom ararken sayaç yalnız yer değişince artar.
+    Old,
+    /// 1.13 – 1.19.2.
+    Shared,
+    /// 1.19.3'ten beri her kale, biyomunu kendi üreteciyle arar.
+    Forked,
+}
+
 #[derive(Clone)]
-struct Spread {
-    spacing: i32,
-    separation: i32,
-    triangular: bool,
-    salt: i32,
-    frequency: f32,
-    method: Method,
+pub(crate) struct Spread {
+    pub spacing: i32,
+    pub separation: i32,
+    pub triangular: bool,
+    pub salt: i32,
+    pub frequency: f32,
+    pub method: Method,
     /// Bu kadar chunk yakında öteki kümenin yeri varsa yapı çıkmaz.
-    exclusion: Option<(Box<Spread>, i32)>,
+    pub exclusion: Option<(Box<Spread>, i32)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Method {
+pub(crate) enum Method {
     Default,
     Outpost,
     Treasure,
     Mineshaft,
+    /// 1.12 ve öncesi: başlangıç noktasına yakın yerde daha seyrektir.
+    OldMineshaft,
 }
 
-struct Choice {
-    kind: String,
-    weight: i32,
-    biomes: Vec<bool>,
-    start: Start,
+pub(crate) struct Choice {
+    pub kind: String,
+    pub weight: i32,
+    pub biomes: Vec<bool>,
+    pub start: Start,
+}
+
+/// Eski sürümlerin biyom sınadığı nokta.
+#[derive(Clone, Copy)]
+pub(crate) enum Probe {
+    /// Chunk'ın ortasındaki dört blokluk hücre.
+    Cell,
+    /// Chunk'ın köşesinden bu kadar içerideki blok.
+    Block(i32),
 }
 
 /// Biyomun sorulduğu nokta.
-enum Start {
+pub(crate) enum Start {
+    /// 1.17 ve öncesi: bütün noktalar uymalı ve çevredeki bütün hücreler listede olmalı.
+    Old {
+        probes: Vec<Probe>,
+        around: Vec<(i32, Vec<bool>)>,
+        /// 1.14 ve 1.15: bu kadar chunk yakında gerçekten çıkan bir köy varsa karakol çıkmaz.
+        away: Option<(Box<Set>, i32)>,
+    },
     /// Yeri zaten biyoma göre aranmıştır.
     Always,
     /// Chunk'ın ortası, zemin.
@@ -104,7 +149,7 @@ enum Start {
 }
 
 #[derive(Clone, Copy)]
-struct Height {
+pub(crate) struct Height {
     low: i32,
     high: i32,
 }
@@ -159,6 +204,11 @@ impl Spread {
 
     /// Izgaranın bu gözündeki tek aday chunk.
     fn candidate(&self, seed: i64, gx: i32, gz: i32) -> [i32; 2] {
+        self.draw(seed, gx, gz).0
+    }
+
+    /// Aday ve onu bulan üretecin kaldığı yer.
+    fn draw(&self, seed: i64, gx: i32, gz: i32) -> ([i32; 2], Legacy) {
         let mut random = salted(seed, gx, gz, self.salt);
         let limit = self.spacing - self.separation;
         let mut next = || {
@@ -169,7 +219,8 @@ impl Spread {
             }
         };
         let (dx, dz) = (next(), next());
-        [gx * self.spacing + dx, gz * self.spacing + dz]
+        let at = [gx * self.spacing + dx, gz * self.spacing + dz];
+        (at, random)
     }
 
     /// Seyreltme ve komşu kümeden uzaklık.
@@ -185,6 +236,13 @@ impl Spread {
                 }
                 Method::Treasure => {
                     next_float(&mut salted(seed, x, z, 10_387_320)) < self.frequency
+                }
+                Method::OldMineshaft => {
+                    let mut random = large(seed, x, z);
+                    random.next(32);
+                    let far = x.abs().max(z.abs());
+                    random.next_double() < f64::from(self.frequency)
+                        && (far >= 80 || random.next_int(80) < far)
                 }
                 Method::Mineshaft => large(seed, x, z).next_double() < f64::from(self.frequency),
             };
@@ -226,8 +284,7 @@ fn biome_names(rules: &Rules, value: &Value, out: &mut HashSet<String>, depth: u
 }
 
 impl Places {
-    /// `forked`: sürüm 1.19.3 ya da sonrası mı?
-    pub fn new(rules: &Rules, seed: i64, biomes: &[String], forked: bool) -> Self {
+    pub fn new(rules: &Rules, seed: i64, biomes: &[String], version: Version) -> Self {
         let allow = |value: &Value| -> Vec<bool> {
             let mut names = HashSet::new();
             biome_names(rules, value, &mut names, 0);
@@ -267,14 +324,27 @@ impl Places {
                         spread: whole("spread").clamp(1, 1023),
                         count: whole("count").clamp(0, 4095),
                         preferred,
-                        forked,
+                        style: if version < Version(1, 19, 3) {
+                            Rings::Shared
+                        } else {
+                            Rings::Forked
+                        },
                         found: OnceLock::new(),
                     })
                 }
                 _ => None,
             };
             if let Some(placement) = placement {
-                sets.push(Set { placement, options });
+                let order = if set["placement"]["once"] == Value::Bool(true) {
+                    Order::Once
+                } else {
+                    Order::Retry
+                };
+                sets.push(Set {
+                    placement,
+                    options,
+                    order,
+                });
             }
         }
         Self { seed, sets }
@@ -334,6 +404,18 @@ impl Places {
                     }
                 }
                 Placement::Spread(_) => {}
+                Placement::OldFortress => {
+                    for gz in chunks[1] >> 4..=chunks[3] >> 4 {
+                        for gx in chunks[0] >> 4..=chunks[2] >> 4 {
+                            let mut random = Legacy::new(i64::from(gx ^ (gz << 4)) ^ self.seed);
+                            random.next(32);
+                            if random.next_int(3) == 0 {
+                                let mut near = |v: i32| v * 16 + 4 + random.next_int(8);
+                                check(set, [near(gx), near(gz)]);
+                            }
+                        }
+                    }
+                }
                 Placement::Rings { found, .. } => {
                     let found = found.get_or_init(|| self.rings(land, &set.placement));
                     let near = found.iter().filter(|at| inside(**at));
@@ -345,16 +427,22 @@ impl Places {
     }
 
     /// Bu chunk'ta kümenin hangi yapısı çıkar ve nerede durur?
-    fn choose<'s>(
+    fn choose<'s, L: Land>(
         &self,
-        land: &impl Land,
+        land: &L,
         set: &'s Set,
         at: [i32; 2],
     ) -> Option<(&'s str, [i32; 2])> {
         if let [only] = &set.options[..] {
-            return Some((&only.kind, only.place(land, self.seed, at)?));
+            return Some((&only.kind, only.place(land, self, at)?));
         }
-        let mut random = large(self.seed, at[0], at[1]);
+        let mut random = match (set.order, &set.placement) {
+            (Order::FromPlacement, Placement::Spread(spread)) => {
+                let [gx, gz] = at.map(|v| v.div_euclid(spread.spacing));
+                spread.draw(self.seed, gx, gz).1
+            }
+            _ => large(self.seed, at[0], at[1]),
+        };
         let mut options: Vec<&Choice> = set.options.iter().collect();
         while !options.is_empty() {
             let mut pick = random.next_int(options.iter().map(|o| o.weight).sum());
@@ -363,8 +451,11 @@ impl Places {
                 pick < 0
             });
             let option = options.remove(chosen?);
-            if let Some(place) = option.place(land, self.seed, at) {
+            if let Some(place) = option.place(land, self, at) {
                 return Some((&option.kind, place));
+            }
+            if set.order != Order::Retry {
+                break;
             }
         }
         None
@@ -376,7 +467,7 @@ impl Places {
             spread,
             count,
             preferred,
-            forked,
+            style,
             ..
         } = placement
         else {
@@ -388,15 +479,20 @@ impl Places {
         let (mut on_ring, mut ring) = (0, 0);
         let mut found = Vec::new();
         for i in 0..*count {
-            let far = 4.0 * distance
-                + distance * f64::from(ring) * 6.0
-                + (random.next_double() - 0.5) * (distance * 2.5);
-            let first = [angle.cos(), angle.sin()].map(|v| (v * far + 0.5).floor() as i32);
-            let near = if *forked {
-                let mut own = Legacy::new(random.next_long());
-                search(land, first, preferred, &mut own)
+            let far = if *style == Rings::Three {
+                (1.25 + random.next_double()) * distance
             } else {
-                search(land, first, preferred, &mut random)
+                4.0 * distance
+                    + distance * f64::from(ring) * 6.0
+                    + (random.next_double() - 0.5) * (distance * 2.5)
+            };
+            let first = [angle.cos(), angle.sin()].map(|v| (v * far + 0.5).floor() as i32);
+            let near = if *style == Rings::Forked {
+                let mut own = Legacy::new(random.next_long());
+                search(land, first, preferred, &mut own, false)
+            } else {
+                let old = matches!(style, Rings::Three | Rings::Old);
+                search(land, first, preferred, &mut random, old)
             };
             found.push(near.unwrap_or(first));
             angle += std::f64::consts::TAU / f64::from(spread);
@@ -418,6 +514,7 @@ fn search(
     chunk: [i32; 2],
     allowed: &[bool],
     random: &mut Legacy,
+    old: bool,
 ) -> Option<[i32; 2]> {
     const RADIUS: i32 = 28;
     const SIDE: i32 = RADIUS * 2 + 1;
@@ -427,10 +524,11 @@ fn search(
     let mut count = 0;
     for (i, biome) in (0..).zip(cells) {
         if allowed[usize::from(biome)] {
-            if found.is_none() || random.next_int(count + 1) == 0 {
+            let taken = found.is_none() || random.next_int(count + 1) == 0;
+            if taken {
                 found = Some([(x + i % SIDE) >> 2, (z + i / SIDE) >> 2]);
             }
-            count += 1;
+            count += i32::from(taken || !old);
         }
     }
     found
@@ -502,7 +600,8 @@ impl Height {
 
 impl Choice {
     /// Yapı bu chunk'ta çıkıyorsa haritadaki yeri.
-    fn place(&self, land: &impl Land, seed: i64, [cx, cz]: [i32; 2]) -> Option<[i32; 2]> {
+    fn place(&self, land: &impl Land, places: &Places, [cx, cz]: [i32; 2]) -> Option<[i32; 2]> {
+        let seed = places.seed;
         let (x, z) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
         let middle = [x + 8, z + 8];
         let fits = |[x, z]: [i32; 2], y: Option<i32>| {
@@ -514,6 +613,47 @@ impl Choice {
             |[x, z]: [i32; 2], [w, d]: [i32; 2]| [[x, z], [x, z + d], [x + w, z], [x + w, z + d]];
         match &self.start {
             Start::Always => Some(middle),
+            Start::Old {
+                probes,
+                around,
+                away,
+            } => {
+                let fits = probes.iter().all(|probe| {
+                    let biome = match *probe {
+                        Probe::Cell => land.cells([cx * 4 + 2, 0, cz * 4 + 2], [1; 3])[0],
+                        Probe::Block(at) => land.biome(x + at, 0, z + at),
+                    };
+                    self.biomes[usize::from(biome)]
+                });
+                let inside = |(reach, allowed): &(i32, Vec<bool>)| {
+                    let low = middle.map(|v| (v - reach) >> 2);
+                    let high = middle.map(|v| (v + reach) >> 2);
+                    let size = [high[0] - low[0] + 1, 1, high[1] - low[1] + 1];
+                    let cells = land.cells([low[0], 0, low[1]], size);
+                    cells.iter().all(|biome| allowed[usize::from(*biome)])
+                };
+                let lonely = || {
+                    let Some((set, near)) = away else {
+                        return true;
+                    };
+                    let Placement::Spread(spread) = &set.placement else {
+                        return true;
+                    };
+                    let cells = |v: i32| {
+                        (v - near).div_euclid(spread.spacing)
+                            ..=(v + near).div_euclid(spread.spacing)
+                    };
+                    !cells(cz).any(|gz| {
+                        cells(cx).any(|gx| {
+                            let at = spread.candidate(seed, gx, gz);
+                            (at[0] - cx).abs() <= *near
+                                && (at[1] - cz).abs() <= *near
+                                && places.choose(land, set, at).is_some()
+                        })
+                    })
+                };
+                (fits && around.iter().all(inside) && lonely()).then_some(middle)
+            }
             Start::Middle => fits(middle, None).then_some(middle),
             Start::Corner(y) => fits([x, z], *y).then_some(middle),
             Start::Dry(size) => (fits(middle, None)

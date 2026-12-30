@@ -231,6 +231,53 @@ fn md5(input: &[u8]) -> [u64; 2] {
     [half(state[0], state[1]), half(state[2], state[3])]
 }
 
+/// Tohumun SHA-256 özetinin ilk sekiz baytı. Oyun, hücre kenarlarını bununla oynatır ki oyuncu
+/// oradan asıl tohumu bulamasın.
+pub fn hashed_seed(seed: i64) -> i64 {
+    let primes = (2_u32..).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0));
+    let primes: Vec<f64> = primes.take(64).map(f64::from).collect();
+    let fraction = |v: f64| (v.fract() * 4_294_967_296.0) as u32;
+    let start: [u32; 8] = std::array::from_fn(|i| fraction(primes[i].sqrt()));
+    let mut words = [0_u32; 64];
+    let bytes = seed.to_le_bytes();
+    words[0] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    words[1] = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    (words[2], words[15]) = (0x8000_0000, 64);
+    let turn = |v: u32, by: [u32; 3]| by.map(|b| v.rotate_right(b)).iter().fold(0, |a, b| a ^ b);
+    for i in 16..64 {
+        let (a, b) = (words[i - 15], words[i - 2]);
+        let near = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
+        let far = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
+        words[i] = words[i - 16]
+            .wrapping_add(near)
+            .wrapping_add(words[i - 7])
+            .wrapping_add(far);
+    }
+    let mut s = start;
+    for i in 0..64 {
+        let [a, b, c, d, e, f, g, h] = s;
+        let first = h
+            .wrapping_add(turn(e, [6, 11, 25]))
+            .wrapping_add((e & f) ^ (!e & g))
+            .wrapping_add(fraction(primes[i].cbrt()))
+            .wrapping_add(words[i]);
+        let second = turn(a, [2, 13, 22]).wrapping_add((a & b) ^ (a & c) ^ (b & c));
+        s = [
+            first.wrapping_add(second),
+            a,
+            b,
+            c,
+            d.wrapping_add(first),
+            e,
+            f,
+            g,
+        ];
+    }
+    let half = |i: usize| start[i].wrapping_add(s[i]).to_be_bytes();
+    let ([a, b, c, d], [e, f, g, h]) = (half(0), half(1));
+    i64::from_le_bytes([a, b, c, d, e, f, g, h])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +289,15 @@ mod tests {
         // 56–63 bayt arası, uzunluk için ikinci blok ister.
         let long = [b'a'; 60];
         assert_eq!(md5(&long)[0], 0xcc7e_d669_cf88_f201);
+    }
+
+    #[test]
+    fn hash_known_value() {
+        // printf '\1\0\0\0\0\0\0\0' | sha256sum
+        assert_eq!(
+            hashed_seed(1).to_le_bytes(),
+            [0x7c, 0x9f, 0xa1, 0x36, 0xd4, 0x41, 0x3f, 0xa6]
+        );
     }
 
     #[test]
