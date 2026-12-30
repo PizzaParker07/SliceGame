@@ -1,12 +1,14 @@
 //! Rust oyununun ayarları: PvE, çürüme, gün uzunluğu ve sunucu listesinde görünen yazılar.
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, Window, div, prelude::*, px};
-use slice_proto::{Ask, RustSettings};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, IntoElement, Stateful, Window, div, prelude::*, px,
+};
+use slice_proto::{Ask, ModuleChange, Modules, RustSettings};
 
 use crate::{
     icons::icon,
     live::Wait,
-    shell::{Field, Shell},
+    shell::{Field, Page, Shell},
     sound::Taps,
     ui::{LIME, bold, c, pill, soft, switch, white},
 };
@@ -136,7 +138,7 @@ fn shown(dial: Dial, now: &RustSettings) -> String {
         Dial::Decay => match now.decay.unwrap_or(1.0) {
             0.0 => "Çürümez".into(),
             1.0 => "Normal".into(),
-            v => format!("{v}x").replace('.', ","),
+            v => times(v),
         },
         Dial::Idle => match now.idle_kick_minutes.unwrap_or(30) {
             0 => "Kapalı".into(),
@@ -147,6 +149,94 @@ fn shown(dial: Dial, now: &RustSettings) -> String {
             n => format!("{n} kişi"),
         },
     }
+}
+
+/// 1.5 → "1,5x".
+fn times(value: f32) -> String {
+    format!("{value}x").replace('.', ",")
+}
+
+/// Carbon'la gelen çarpanlar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Boost {
+    Gather,
+    Stack,
+}
+const BOOSTS: [(Boost, &str, &str); 2] = [
+    (Boost::Gather, "Toplama", "Odun, taş, hayvan ve ekin"),
+    (Boost::Stack, "Eşya yığını", "Bir yığına sığan eşya"),
+];
+const TIMES: [f32; 9] = [1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+
+impl Boost {
+    fn of(self, now: &Modules) -> f32 {
+        match self {
+            Self::Gather => now.gather,
+            Self::Stack => now.stack,
+        }
+    }
+
+    /// Yeni hâli ve yollanacak değişiklik.
+    fn turn(self, mut now: Modules, up: bool) -> (Modules, ModuleChange) {
+        let value = step(&TIMES, self.of(&now), up);
+        let mut change = ModuleChange::default();
+        match self {
+            Self::Gather => (now.gather, change.gather) = (value, Some(value)),
+            Self::Stack => (now.stack, change.stack) = (value, Some(value)),
+        }
+        (now, change)
+    }
+}
+
+/// Adı, eksi ve artı düğmeleri, ortada değeri.
+fn knob(
+    name: &'static str,
+    about: &'static str,
+    value: String,
+    turn: impl Fn(&mut Shell, bool) + Copy + 'static,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let part = |id: &'static str, label: &'static str, up: bool| {
+        div()
+            .id(id)
+            .size(px(42.))
+            .flex_none()
+            .rounded(px(14.))
+            .bg(white(0.14))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .taps()
+            .hover(|s| s.bg(white(0.24)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                turn(this, up);
+                cx.notify();
+            }))
+            .child(bold(19., label))
+    };
+    div()
+        .id(name)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .py(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(bold(17., name))
+                .child(soft(14., about)),
+        )
+        .child(part("less", "−", false))
+        .child(
+            bold(17., value)
+                .w(px(96.))
+                .text_center()
+                .whitespace_nowrap(),
+        )
+        .child(part("more", "+", true))
 }
 
 const WORDS: [(Field, &str, &str); 3] = [
@@ -164,6 +254,33 @@ impl Shell {
         let Some(live) = &mut self.live else { return };
         if let Some(server) = live.current.clone() {
             live.ask(Ask::RustSettings { server }, Wait::RustSettings);
+        }
+    }
+
+    fn has_carbon(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.mods.ready())
+    }
+
+    pub fn ask_boosts(&mut self) {
+        let carbon = self.has_carbon();
+        let Some(live) = self.live.as_mut().filter(|_| carbon) else {
+            return;
+        };
+        if let Some(server) = live.current.clone() {
+            live.ask(Ask::Modules { server }, Wait::Boosts);
+        }
+    }
+
+    fn boost(&mut self, boost: Boost, up: bool) {
+        let Some(live) = &mut self.live else { return };
+        let (Some(now), Some(server)) = (live.boosts, live.current.clone()) else {
+            return;
+        };
+        let (next, change) = boost.turn(now, up);
+        if next != now {
+            // Açık sunucu geç yanıtlar; arka arkaya basınca sayı geride kalmasın.
+            live.boosts = Some(next);
+            live.ask(Ask::SetModules { server, change }, Wait::BoostSet);
         }
     }
 
@@ -273,49 +390,41 @@ impl Shell {
             });
         let choices: Vec<_> = choices.collect();
         let dials = DIALS.iter().map(|&(dial, name, about)| {
-            let part = |id: &'static str, label: &'static str, up: bool| {
-                div()
-                    .id((id, dial as usize))
-                    .size(px(42.))
-                    .flex_none()
-                    .rounded(px(14.))
-                    .bg(white(0.14))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .taps()
-                    .hover(|s| s.bg(white(0.24)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let now = this.live.as_ref().and_then(|l| l.rust.clone());
-                        this.set_rust(turn(dial, &now.unwrap_or_default(), up));
-                        cx.notify();
-                    }))
-                    .child(bold(19., label))
+            let turned = move |this: &mut Self, up: bool| {
+                let now = this.live.as_ref().and_then(|l| l.rust.clone());
+                this.set_rust(turn(dial, &now.unwrap_or_default(), up));
             };
+            knob(name, about, shown(dial, now), turned, cx)
+        });
+        let dials: Vec<_> = dials.collect();
+        let boosts = self.live.as_ref().and_then(|l| l.boosts);
+        let boosts = boosts.filter(|_| self.has_carbon());
+        let need = (!self.has_carbon()).then(|| {
             div()
                 .relative()
                 .flex()
-                .items_center()
-                .gap(px(10.))
-                .py(px(8.))
+                .flex_col()
+                .gap(px(14.))
+                .child(soft(
+                    15.5,
+                    "2x, 5x gibi toplama oranları için Carbon gerekir. Eklentiler sayfasından kurulur.",
+                ))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(bold(17., name))
-                        .child(soft(14., about)),
+                    pill("to-carbon", "Eklentilere git", white(0.16), gpui::white())
+                        .relative()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = Page::Plugins;
+                            cx.notify();
+                        })),
                 )
-                .child(part("less", "−", false))
-                .child(
-                    bold(17., shown(dial, now))
-                        .w(px(96.))
-                        .text_center()
-                        .whitespace_nowrap(),
-                )
-                .child(part("more", "+", true))
         });
-        let dials: Vec<_> = dials.collect();
+        let boosts = boosts.map(|now| {
+            BOOSTS.map(|(boost, name, about)| {
+                let turned = move |this: &mut Self, up| this.boost(boost, up);
+                knob(name, about, times(boost.of(&now)), turned, cx)
+            })
+        });
+        let boosts = boosts.into_iter().flatten();
         let words = WORDS.iter().map(|&(field, name, hint)| {
             div().relative().child(bold(16., name).mb(px(7.))).child(
                 div()
@@ -350,7 +459,16 @@ impl Shell {
                     .items_start()
                     .gap(px(16.))
                     .child(column().child(card().child(title("Oyun")).children(choices)))
-                    .child(column().child(card().child(title("Hız ve sınırlar")).children(dials)))
+                    .child(
+                        column()
+                            .child(
+                                card()
+                                    .child(title("Çarpanlar"))
+                                    .children(boosts)
+                                    .children(need),
+                            )
+                            .child(card().child(title("Hız ve sınırlar")).children(dials)),
+                    )
                     .child(
                         column().child(
                             card()
@@ -386,6 +504,20 @@ mod tests {
         assert_eq!(change.max_team, Some(6));
         // Yalnızca çevrilen değer yollanır.
         assert_eq!(change.day_minutes, None);
+    }
+
+    #[test]
+    fn a_boost_changes_only_itself() {
+        let now = Modules {
+            gather: 1.0,
+            stack: 5.0,
+        };
+        let (next, change) = Boost::Gather.turn(now, true);
+        assert_eq!((next.gather, next.stack), (1.5, 5.0));
+        assert_eq!((change.gather, change.stack), (Some(1.5), None));
+        assert_eq!(times(next.gather), "1,5x");
+        // Oyunun kendi değerinin altına inilmez.
+        assert_eq!(Boost::Gather.turn(now, false).0, now);
     }
 
     #[test]

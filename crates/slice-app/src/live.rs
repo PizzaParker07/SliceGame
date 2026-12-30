@@ -5,8 +5,9 @@ use std::{collections::HashMap, time::SystemTime};
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Cause, Change, Death, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
-    LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Report, RustSettings,
-    Server, ServerId, Software, Staff, State, Stats, Textures, Thing, Tile, ToClient, World,
+    LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Recorder, Reply, Report,
+    RustSettings, Server, ServerId, Software, Staff, State, Stats, Textures, Thing, Tile, ToClient,
+    World,
 };
 
 use crate::{
@@ -65,6 +66,8 @@ pub enum Wait {
     Reports,
     /// Yetki yazıldı; liste yeniden okunur.
     StaffSet,
+    Boosts,
+    BoostSet,
     /// Eklentinin ayarı yazıldı; dosya yeniden okunur.
     SettingsSaved(String),
     PluginFile,
@@ -97,6 +100,8 @@ pub struct Live {
     pub mods: crate::carbon::Mods,
     pub rust: Option<RustSettings>,
     pub staff: Vec<Staff>,
+    /// Carbon'la gelen çarpanlar; Carbon yoksa bilinmez.
+    pub boosts: Option<Modules>,
     /// Eskiden yeniye.
     pub deaths: Vec<Death>,
     pub reports: Vec<Report>,
@@ -216,6 +221,7 @@ impl Live {
             mods: Default::default(),
             rust: None,
             staff: Vec::new(),
+            boosts: None,
             deaths: Vec::new(),
             reports: Vec::new(),
             fresh_reports: 0,
@@ -634,6 +640,11 @@ impl Shell {
                     return;
                 }
                 // Yazılamayan ayarın gerçek hâli gösterilsin.
+                if matches!(wait, Some(Wait::BoostSet)) {
+                    self.tell(message);
+                    self.ask_boosts();
+                    return;
+                }
                 if let Some(Wait::SettingsSaved(file)) = wait {
                     self.tell(message);
                     self.open_settings(file);
@@ -707,12 +718,19 @@ impl Shell {
             (Reply::Deaths { deaths }, Some(Wait::Deaths)) => live.deaths = deaths,
             (Reply::Reports { reports }, Some(Wait::Reports)) => live.reports = reports,
             (Reply::Done, Some(Wait::StaffSet)) => self.ask_staff(),
+            (Reply::Modules { modules }, Some(Wait::Boosts)) => live.boosts = Some(modules),
+            (Reply::Done, Some(Wait::BoostSet)) => {
+                if !live.waits.values().any(|w| matches!(w, Wait::BoostSet)) {
+                    self.ask_boosts();
+                }
+            }
             (Reply::Done, Some(Wait::SettingsSaved(file))) => self.open_settings(file),
             (Reply::RustSettings { settings }, Some(Wait::RustSettings)) => {
                 self.take_rust(settings);
             }
             (Reply::Framework { framework }, Some(Wait::Framework)) => {
                 live.mods.framework = Some(framework);
+                self.ask_boosts();
             }
             (
                 Reply::PluginFile {
@@ -795,6 +813,12 @@ impl Shell {
                 plugins,
                 restart,
             } if mine(&server) => live.plugins.fill(plugins, restart),
+            // Arada yeni bir değişiklik yollandıysa eski sayı ekrana dönmesin.
+            Event::Modules { server, modules }
+                if mine(&server) && !live.waits.values().any(|w| matches!(w, Wait::BoostSet)) =>
+            {
+                live.boosts = Some(modules);
+            }
             Event::Death { server, death } if mine(&server) => self.take_death(death),
             Event::Report { server, report } if mine(&server) => self.take_report(report),
             Event::RustSettings { server, settings } if mine(&server) => {
@@ -950,6 +974,7 @@ impl Shell {
             live.mods = Default::default();
             live.rust = None;
             live.staff.clear();
+            live.boosts = None;
             live.deaths.clear();
             live.reports.clear();
             live.fresh_reports = 0;
