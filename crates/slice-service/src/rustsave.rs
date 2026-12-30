@@ -156,6 +156,13 @@ impl Service {
         all
     }
 
+    /// `own` dışındaki Rust sunucuları kapalı mı?
+    pub(crate) fn others_closed(&self, own: &ServerId) -> Result<()> {
+        let mut others = self.rust_servers();
+        others.retain(|other| other.id != *own);
+        others.iter().try_for_each(|other| idle(&other.lock()))
+    }
+
     /// Ortak dosyaları yeniler. Dosyalar bütün Rust sunucularının olduğu için hepsi kapalı olmalı;
     /// önce her birinin yedeği alınır, biri bile alınamazsa güncellenmez.
     pub(crate) fn update_rust(&self, server: &ServerId, version: Option<&str>) -> Result<Reply> {
@@ -225,7 +232,7 @@ impl Service {
                 () = until_cancelled(first) => return first.check().map(|()| false),
             }
         };
-        if steam::installed(self.home()).is_some_and(|now| now >= latest) {
+        if steam::installed(self.home()).is_some_and(|now| now >= latest.build) {
             return Ok(false);
         }
         for job in jobs {
@@ -268,10 +275,10 @@ impl Service {
         };
         // Ağ yoksa birkaç saat sonra yine bakılır.
         if let Ok(latest) = latest
-            && latest > now
-            && *told != Some(latest)
+            && latest.build > now
+            && *told != Some(latest.build)
         {
-            *told = Some(latest);
+            *told = Some(latest.build);
             for server in servers {
                 server.say(
                     LineKind::Warn,

@@ -152,8 +152,53 @@ pub struct Server {
     /// Rust haritasının kenarı, metre. Minecraft'ta `None`.
     #[serde(default)]
     pub world_size: Option<u32>,
+    /// Rust: sıfırlama takvimi. `None`: elle.
+    #[serde(default)]
+    pub wipe: Option<WipePlan>,
+    /// Sıradaki planlı sıfırlama. Geçmişte kalmışsa yapılmayı bekliyordur.
+    #[serde(default)]
+    pub wipe_at_ms: Option<u64>,
     #[serde(flatten)]
     pub state: State,
+}
+
+/// Rust sunucusunun sıfırlama takvimi. Gün ve saat, servisin çalıştığı bilgisayarın saatidir.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipePlan {
+    pub every: WipeEvery,
+    /// 1 pazartesi .. 7 pazar. `Forced`'da kullanılmaz, saat de öyle.
+    pub day: u8,
+    /// 0..=23
+    pub hour: u8,
+    /// 0..=59
+    pub minute: u8,
+    pub seed: WipeSeed,
+    /// Öğrenilen planlar kaç sıfırlamada bir silinsin; 1 her seferinde. `None`: hiç.
+    pub blueprints_every: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WipeEvery {
+    Weekly,
+    /// Ayın birinci, üçüncü ve varsa beşinci haftasındaki o gün.
+    Biweekly,
+    /// Ayın ilk haftasındaki o gün.
+    Monthly,
+    /// Oyunun zorunlu güncelleme günü: ayın ilk perşembesi, 19.00 Londra saati. Güncelleme çıkınca
+    /// önce o kurulur; bunun için öteki Rust sunucuları kapalı olmalıdır.
+    Forced,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "seed", rename_all = "snake_case")]
+pub enum WipeSeed {
+    Same,
+    Random,
+    /// Sırayla; bitince başa döner.
+    List {
+        seeds: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -270,6 +315,8 @@ pub enum BackupReason {
     Scheduled,
     BeforeUpdate,
     BeforeRestore,
+    /// Rust: sıfırlamadan önce.
+    BeforeWipe,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,8 +667,28 @@ pub enum Ask {
         server: ServerId,
         player: String,
     },
+    /// Rust: yeni dünya. Harita, yapılar, eşyalar, ölümler ve tabela resimleri silinir; klanlar ve
+    /// yasaklar durur. Önce yedek alınır, alınamazsa dokunulmaz. Açık sunucu duyurup kapanır ve
+    /// yeniden açılır. İlerlemesi [`Event::BackupWork`] ile gelir; silme başlayana dek
+    /// `CancelBackup` ile bırakılır.
+    Wipe {
+        server: ServerId,
+        /// Öğrenilen planlar da silinsin.
+        blueprints: bool,
+        /// `None`: aynı harita. Boş yazı: rastgele.
+        #[serde(default)]
+        seed: Option<String>,
+        /// `None`: aynı boy.
+        #[serde(default)]
+        world_size: Option<u32>,
+    },
     Bans {
         server: ServerId,
+    },
+    /// `None` takvimi kaldırır.
+    PlanWipe {
+        server: ServerId,
+        plan: Option<WipePlan>,
     },
     /// Rust: haritadaki araçlar, helikopterler ve dolaplar. Açık değilse boş liste.
     Things {
@@ -1023,6 +1090,8 @@ mod tests {
             seed: Some("-4172144997902289642".into()),
             state: State::Running { since_ms: 5 },
             world_size: None,
+            wipe: None,
+            wipe_at_ms: None,
         };
         let event = ToClient::Event {
             event: Event::Server { server },

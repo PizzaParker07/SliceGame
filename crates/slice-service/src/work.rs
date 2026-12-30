@@ -47,6 +47,8 @@ pub enum Kind {
     /// Sunucunun dosyaları değişiyor: ayarlara da dokunulmasın.
     Restore,
     Plugin,
+    /// Rust: yeni dünya.
+    Wipe,
     /// Zararı geri alma ya da bunu bozma.
     Harm,
     /// Bir anlık iş, haberi yapılmaz.
@@ -67,7 +69,7 @@ fn news(server: &ServerId, kind: Kind, work: Option<Work>, error: Option<String>
             work,
             error,
         }),
-        Kind::Backup | Kind::Update | Kind::Restore => Some(Event::BackupWork {
+        Kind::Backup | Kind::Update | Kind::Restore | Kind::Wipe => Some(Event::BackupWork {
             server,
             work,
             error,
@@ -223,6 +225,7 @@ pub fn not_busy(data: &Data) -> Result<()> {
             Err(software::wording(data.record.software, text.into()))
         }
         Some(Kind::Harm) => Err("Geri alma sürüyor. Bitmesini bekleyin.".into()),
+        Some(Kind::Wipe) => Err("Sıfırlama sürüyor. Bitmesini bekleyin.".into()),
         Some(_) => Err("Yedekleme sürüyor. Bitmesini bekleyin.".into()),
     }
 }
@@ -272,7 +275,7 @@ impl Service {
     pub(crate) fn cancel_backup(&self, server: &ServerId) -> Result<Reply> {
         let instance = self.instance(server)?;
         let data = instance.lock();
-        let kinds = [Kind::Backup, Kind::Update, Kind::Restore];
+        let kinds = [Kind::Backup, Kind::Update, Kind::Restore, Kind::Wipe];
         let busy = data.busy.as_ref();
         if busy.is_some_and(|busy| busy.cancel_if(&kinds)) {
             Ok(Reply::Done)
@@ -610,6 +613,9 @@ impl Service {
                 );
             }
             record.installed.clone_from(&mine.installed);
+            // Yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
+            record.wipe_plan.clone_from(&mine.wipe_plan);
+            (record.wipe_at, record.wipes) = (mine.wipe_at, mine.wipes);
         }
         let installed = record
             .installed

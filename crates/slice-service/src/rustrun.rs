@@ -26,7 +26,7 @@ use crate::{
     rustthings::Things,
     rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
-    steam,
+    steam, wipe, wipeplan,
 };
 
 /// Oyunun verisi `server/<IDENTITY>/` altındadır.
@@ -107,6 +107,14 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
     if let Some(size) = record.world_size {
         set("server.worldsize", size.to_string());
     }
+    if let (Some(plan), Some(at)) = (&record.wipe_plan, record.wipe_at) {
+        // Oyuncular oyunun kendi sayacında ve sunucu listesinde görsün.
+        set(
+            "wipetimer.wipeunixtimestampoverride",
+            (at / 1000).to_string(),
+        );
+        set("server.tags", wipeplan::tag(plan).into());
+    }
     // Açık kalırsa haritayı Facepunch'a yüklemeye çalışır ve açılış dakikalarca durabilir.
     set("server.autouploadmap", "false".into());
     set("server.autouploadmapimages", "false".into());
@@ -162,14 +170,14 @@ impl Service {
         &self,
         instance: &Arc<Instance>,
     ) -> Result<(tokio::process::Child, Access)> {
-        let (record, orphan) = {
-            let mut data = instance.lock();
-            (data.record.clone(), data.orphan.take())
-        };
+        let orphan = instance.lock().orphan.take();
         if let Some(orphan) = orphan.filter(|orphan| orphan.alive()) {
             instance.say(LineKind::Warn, "Önceki süreç kapatılıyor.".into());
             self.close_orphan(instance, orphan).await;
         }
+        // Yarıda kalmış sıfırlama; yarısı silinmiş dünyayla açılmasın.
+        wipe::finish(instance)?;
+        let record = instance.lock().record.clone();
         let game = steam::game_folder(self.home());
         steam::installed(self.home()).ok_or("Sunucu kurulu değil.")?;
         facepunch::link(instance.folder(), &game)?;
@@ -245,6 +253,8 @@ struct Watch<'a> {
     booted: bool,
     early: VecDeque<String>,
     ready: bool,
+    /// Kendi isteğiyle kapanıyor.
+    left: bool,
     next: i64,
     /// Kullanıcının yanıtı beklenen komutları.
     typed: HashMap<i64, Typed>,
@@ -318,6 +328,7 @@ async fn supervise(
         booted: false,
         early: VecDeque::new(),
         ready: false,
+        left: false,
         next: FIRST,
         typed: HashMap::new(),
         asks: HashMap::new(),
@@ -418,8 +429,9 @@ async fn supervise(
         State::Stopped
     } else if let Some(reason) = watch.fatal {
         State::Crashed { reason }
-    } else if watch.ready && status.is_some_and(|status| status.success()) {
-        // Konsoldan `quit` ya da `restart` yazılmış.
+    } else if watch.left || watch.ready && status.is_some_and(|status| status.success()) {
+        // Konsoldan `quit` ya da `restart` yazılmış. Oyun kaydettikten sonra kendini SIGKILL ile
+        // kapatıyor, çıkış koduna bakılmaz.
         State::Stopped
     } else {
         let mut reason = process::describe(status);
@@ -507,6 +519,7 @@ impl Watch<'_> {
                 self.ready = true;
                 self.instance.became_ready();
             }
+            line if line.ends_with("Server Shutting Down (quit)") => self.left = true,
             line if line.starts_with("WebSocket RCON Started") => {
                 self.booted = true;
                 self.early.clear();

@@ -41,6 +41,8 @@ pub mod software;
 mod steam;
 mod textures;
 pub mod track;
+mod wipe;
+mod wipeplan;
 mod work;
 
 pub use api::{PieceRequest, TileRequest, TileSource};

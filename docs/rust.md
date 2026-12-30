@@ -19,9 +19,10 @@ Denenen yollar:
 | Yol | Sonuç |
 |---|---|
 | Çalışma dizini sunucunun klasörü, bağ yok | Açılmıyor: `Bundles/Bundles` çalışma dizininde aranıyor |
-| **Aynısı, klasörde yalnızca `Bundles` bağı** | **Çalışıyor, seçilen bu.** Kayıt, harita, `server.backup` hep sunucunun klasöründe |
+| **Aynısı, klasörde `Bundles` ve `cfg/ai` bağları** | **Çalışıyor, seçilen bu.** Kayıt, harita, `server.backup` hep sunucunun klasöründe |
 | Ortak klasörde çalış, `+server.identity ../../servers/<id>` | Açılıyor ama `server.backup` yedeği ortak klasörde yanlış yere yazıyor |
 
+- `cfg/ai` botların davranışlarıdır. Bağ yokken sunucu açılıyor ama bir dakika kadar sonra konsola yüzlerce `... failed to load AI design!` düşüyor.
 - Bağ Linux'ta sembolik bağ, Windows'ta klasör kavşağıdır (`mklink /J`, yönetici izni istemez). Her açılışta denetlenir; veri klasörü taşındıysa yenilenir. Sunucu silinince yalnızca bağ kalkar.
 - Windows sürümü Wine 9'da bu düzenle `Server startup complete` satırına kadar açıldı. Kavşağı Wine kuramadığı için o denemede sembolik bağ kullanıldı: **kavşak gerçek Windows'ta denenmedi.** exFAT diskte kavşak kurulamaz, hata söylenir.
 
@@ -89,6 +90,33 @@ Portlar:
 - `Update` bütün Rust sunucuları kapalıyken çalışır, önce her birinin yedeğini alır, biri alınamazsa güncellemez.
 - Altı saatte bir bakılır, yeni sürüm varsa bütün Rust sunucularının konsoluna uyarı yazılır. Kendiliğinden güncellenmez.
 - **Güncelleme dünyayı sıfırlayabilir.** 2636'dan 2638'e geçerken kayıt biçiminin numarası 290'dan 291'e çıktı; oyun `...290.sav`'ı açmadı, yeni dünya kurdu. Dosya ve yedek duruyor ama yeni sürüm onları açamaz. Olunca konsola uyarı yazılır; öncesinden bilinemiyor.
+
+## Sıfırlama (wipe)
+
+`src/wipe.rs`, `Ask::Wipe`. Önce yedek; alınamazsa dokunulmaz.
+
+| Dosya (`server/dunya/`) | Ne tutar | Sıfırlamada |
+|---|---|---|
+| `proceduralmap.*`, `*.sav*` | harita, yapılar, eşyalar, takımlar | silinir |
+| `player.states`, `player.deaths`, `relationship`, `sv.files` | oyuncu durumu, ölümler, takım sayacı, tabela resimleri | silinir |
+| `player.blueprints` | öğrenilen planlar | yalnızca istenirse |
+| `clans`, `player.identities`, `player.tokens`, `sv.ugc_moderation`, `cfg/` | klanlar, adlar, Rust+ eşleşmeleri, yasaklar | durur |
+
+- Oyun, haritası silinince ötekileri kendisi temizlemiyor: satır koyup yalnız haritayı sildik, hepsi duruyordu.
+- Ne silineceği önce `slice-sifirlama.json` dosyasına yazılır; yarıda kesilirse servis ya da sunucu açılırken tamamlanır.
+- 1000 metrede, sunucu açıkken istenip yeniden açılması 100 saniye sürdü.
+- Rust `quit` sonrasında kendini SIGKILL ile kapatır. Kapanışın olağan olduğu `Server Shutting Down (quit)` satırından anlaşılır.
+
+### Takvim
+
+`src/wipeplan.rs`, `Ask::PlanWipe`. Sıradaki an `Server.wipe_at_ms`'tedir, servis on saniyede bir bakar.
+
+- Haftalık, iki haftalık ve aylık planlarda gün ve saat servisin çalıştığı bilgisayarındır; yaz saatine geçişte saat yerinde kalır (`jiff`). İki haftalık, oyunun kendi sayacındaki gibi ayın birinci, üçüncü ve varsa beşinci haftasıdır.
+- `Forced`: ayın ilk perşembesi 19.00 Londra saati (<https://wiki.facepunch.com/rust/Server-Wipe-Timer>), Türkiye'de kışın 22.00, yazın 21.00. Güncelleme çıkınca önce o kurulur. Son bir gün içinde yayımlanmış yapı kuruluysa hemen, güncelleme çıkmadıysa en çok altı saat beklenip sıfırlanır. Öteki Rust sunucuları açıksa kapatılmaz, konsola yazılıp beklenir.
+- Sohbete 24 saat, 1 saat, 10 dakika ve 1 dakika kala yazılır; sunucu arada açıldıysa kalan gerçek süre söylenir.
+- Servis kapalıyken geçen sıfırlama, servis açılınca bir kez yapılır (sunucu kapalı da olsa). Yapılamazsa yarım saat sonra yeniden denenir.
+- Yedeğe dönmek takvimi değiştirmez: yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
+- Oyunun kendi sayacına da söylenir (`wipetimer.wipeunixtimestampoverride`, `server.tags`). Değeri alıyor ama `printwipe` "WipeTimer not found!" dedi; oyunda göründüğü doğrulanmadı.
 
 ## WebRCON
 

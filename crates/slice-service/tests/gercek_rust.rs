@@ -13,7 +13,7 @@ use tokio::{sync::broadcast::Receiver, time::timeout};
 async fn until(
     events: &mut Receiver<Event>,
     id: &ServerId,
-    wanted: impl Fn(&State) -> bool,
+    mut wanted: impl FnMut(&State) -> bool,
 ) -> State {
     let wait = async {
         loop {
@@ -350,6 +350,133 @@ fn the_real_world_survives_a_backup_a_restore_and_an_update() {
             cupboards(&service, &id).await
         );
         println!("{}", service.servers()[0].version);
+        stop(&service, &mut events, &id).await;
+    });
+}
+
+/// Veritabanındaki satır sayısı; dosya yoksa `None`.
+fn rows(data: &std::path::Path, file: &str, table: &str) -> Option<i64> {
+    let database = rusqlite::Connection::open_with_flags(
+        data.join(file),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    );
+    let count = |row: &rusqlite::Row<'_>| row.get(0);
+    let ask = format!("SELECT count(*) FROM {table}");
+    database.ok()?.query_row(&ask, [], count).ok()
+}
+
+#[test]
+#[ignore = "gerçek sunucuyu açar"]
+fn the_real_server_is_wiped_while_open() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        let data = home().join("servers").join(&id.0).join("server/dunya");
+        // Oyuncu yok; oynamış gibi satır konur.
+        let put = |file: &str, sql: &str| {
+            let database = rusqlite::Connection::open(data.join(file)).unwrap();
+            database.execute_batch(sql).unwrap();
+        };
+        let one = "INSERT OR REPLACE INTO data VALUES";
+        put(
+            "player.blueprints.20.db",
+            &format!("{one}('76561198000000001', x'0801', 1)"),
+        );
+        put(
+            "player.deaths.20.db",
+            &format!("{one}('76561198000000001', 1, 2, x'0801')"),
+        );
+        put(
+            "player.identities.20.db",
+            &format!("{one}(76561198000000001, 'Ali')"),
+        );
+        start(&service, &mut events, &id).await;
+        let old = service.servers()[0].seed.clone();
+        let asked = std::time::Instant::now();
+        let wipe = Ask::Wipe {
+            server: id.clone(),
+            blueprints: false,
+            seed: Some("4242".into()),
+            world_size: None,
+        };
+        service.answer(wipe).await.unwrap();
+        let mut closed = false;
+        let running = until(&mut events, &id, |s| {
+            closed |= matches!(s, State::Stopped);
+            closed && matches!(s, State::Running { .. } | State::Crashed { .. })
+        });
+        assert!(matches!(running.await, State::Running { .. }));
+        println!(
+            "{old:?} → {:?}, {:?}",
+            service.servers()[0].seed,
+            asked.elapsed()
+        );
+        stop(&service, &mut events, &id).await;
+        let names = std::fs::read_dir(&data).unwrap().flatten();
+        let maps: Vec<_> = names
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with("proceduralmap"))
+            .collect();
+        println!("{maps:?}");
+        assert!(maps.iter().all(|name| name.contains(".4242.")));
+        assert_eq!(rows(&data, "player.blueprints.20.db", "data"), Some(1));
+        assert_eq!(rows(&data, "player.identities.20.db", "data"), Some(1));
+        assert_eq!(rows(&data, "player.deaths.20.db", "data"), Some(0));
+    });
+}
+
+#[test]
+#[ignore = "gerçek sunucuyu açar, beş dakika sürer"]
+fn the_real_server_wipes_itself_on_time() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        start(&service, &mut events, &id).await;
+        let at = jiff::Zoned::now() + jiff::SignedDuration::from_secs(150);
+        let plan = WipePlan {
+            every: WipeEvery::Weekly,
+            day: at.weekday().to_monday_one_offset() as u8,
+            hour: at.hour() as u8,
+            minute: at.minute() as u8,
+            seed: WipeSeed::List {
+                seeds: vec!["777".into()],
+            },
+            blueprints_every: Some(1),
+        };
+        let ask = Ask::PlanWipe {
+            server: id.clone(),
+            plan: Some(plan),
+        };
+        service.answer(ask).await.unwrap();
+        let planned = service.servers()[0].wipe_at_ms.unwrap();
+        let timer = Ask::Console {
+            server: id.clone(),
+            line: "wipetimer.wipeunixtimestampoverride".into(),
+        };
+        service.answer(timer).await.unwrap();
+        println!("{at} → {planned}");
+        tokio::spawn(service.clone().keep_wipes());
+        let mut closed = None;
+        let running = until(&mut events, &id, |s| {
+            if matches!(s, State::Stopping) {
+                closed = Some(slice_service::files::now_ms());
+            }
+            closed.is_some() && matches!(s, State::Running { .. } | State::Crashed { .. })
+        });
+        assert!(matches!(running.await, State::Running { .. }));
+        let late = closed.unwrap() - planned;
+        println!("{late} ms sonra kapandı");
+        assert!(late < 60_000);
+        let server = service.servers().remove(0);
+        assert_eq!(server.seed.as_deref(), Some("777"));
+        assert!(server.wipe_at_ms.unwrap() > planned);
+        let end = Ask::PlanWipe {
+            server: id.clone(),
+            plan: None,
+        };
+        service.answer(end).await.unwrap();
         stop(&service, &mut events, &id).await;
     });
 }
