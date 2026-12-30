@@ -87,6 +87,18 @@ impl Terrain {
         self.heights(x, z)[1]
     }
 
+    /// Zeminin hücreler arası yumuşak yüksekliği; `z` KUZEYE.
+    pub fn smooth_height(&self, x: f32, z: f32) -> f32 {
+        let grid = &self.levels[0].height;
+        let place = |v: f32| (v / self.size + 0.5) * (grid.side - 1) as f32;
+        let (x, z) = (place(x), place(z));
+        let (left, low) = (x.floor(), z.floor());
+        let (a, b) = (x - left, z - low);
+        let at = |dx, dz| f32::from(grid.at(left as i64 + dx, low as i64 + dz)[0]);
+        let row = |dz| at(0, dz) * (1.0 - a) + at(1, dz) * a;
+        MapFile::metres(row(0) * (1.0 - b) + row(1) * b)
+    }
+
     fn heights(&self, x: f64, z: f64) -> [f32; 2] {
         let grid = &self.levels[0].height;
         let long = (grid.side - 1) as f64;

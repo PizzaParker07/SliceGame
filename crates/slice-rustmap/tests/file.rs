@@ -46,7 +46,7 @@ fn broken_files_are_errors() {
     let small = Synth {
         size: 200,
         side: 16,
-        biomes: 5,
+        ..Synth::default()
     };
     let whole = small.file();
     assert!(MapFile::read(&whole).is_ok());

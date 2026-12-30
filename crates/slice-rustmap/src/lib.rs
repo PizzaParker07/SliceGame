@@ -9,6 +9,7 @@ mod lines;
 mod lz4;
 mod map;
 mod md5;
+mod no_build;
 mod noise;
 mod rocks;
 mod solid;

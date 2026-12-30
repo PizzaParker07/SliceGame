@@ -54,6 +54,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         times[times.len() / 2],
         times[times.len() - 1]
     );
+    // İnşaat yasağı katmanı; `YASAK=klasör` verilirse karoları oraya yazar.
+    let start = Instant::now();
+    let mut count = 0;
+    for z in z0..=z1 {
+        for x in x0..=x1 {
+            if let Some(png) = map.no_build(zoom, x, z) {
+                count += 1;
+                if let Ok(folder) = std::env::var("YASAK") {
+                    std::fs::write(format!("{folder}/{zoom}_{x}_{z}.png"), png)?;
+                }
+            }
+        }
+    }
+    println!(
+        "yasak: {count} karo, ortalama {:?}, tam: {}",
+        start.elapsed() / times.len() as u32,
+        map.no_build_complete()
+    );
     let file = std::io::BufWriter::new(std::fs::File::create(out)?);
     let mut encoder = png::Encoder::new(file, (wide * SIDE) as u32, (tall * SIDE) as u32);
     encoder.set_color(png::ColorType::Rgb);
