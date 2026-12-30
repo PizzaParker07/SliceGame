@@ -34,6 +34,9 @@ fn changeable(data: &Data) -> Result<bool> {
 
 fn target(data: &Data) -> Result<Target> {
     let software = data.record.software;
+    if software == Software::Facepunch {
+        return Err("Rust sunucularında eklenti desteği henüz yok.".into());
+    }
     if software::addons(software).is_none() {
         return Err(
             "Vanilla sunucu eklenti ya da mod çalıştırmaz. Eklenti için Paper, mod için \

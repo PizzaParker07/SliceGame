@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slice_proto::{Backup, BackupPlan, BackupReason, Event, Reply, ServerId, State, Work};
+use slice_proto::{Backup, BackupPlan, BackupReason, Event, Game, Reply, ServerId, State, Work};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -683,7 +683,10 @@ impl Service {
 
     /// `now`: duvar saati. Kaçırılan süre ne kadar uzun olursa olsun tek yedek alınır.
     pub async fn back_up_due(&self, now: u64) {
-        for instance in self.all() {
+        // Rust sunucusunun yedeği henüz alınamıyor.
+        let mut instances = self.all();
+        instances.retain(|instance| instance.game == Game::Minecraft);
+        for instance in instances {
             let shelf = self.shelf(&instance.id);
             let Some(hours) = shelf.plan().every_hours else {
                 continue;

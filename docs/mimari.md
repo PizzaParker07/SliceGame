@@ -20,6 +20,7 @@ slice-app (GPUI arayüzü)  ⇄  slice-service (arka plan servisi)  →  oyun su
 - Veri klasörü: `SLICEGAME_HOME`, yoksa Windows'ta `%LOCALAPPDATA%\SliceGame`, macOS'ta `~/Library/Application Support/SliceGame`, Linux'ta `~/.local/share/slicegame`. Sunucular `servers/<id>/` altındadır. Seçilen port ve sürüm `service.json` içine yazılır.
 - Minecraft EULA'sını hiçbir kod kullanıcının yerine onaylamaz. `eula.txt` yalnızca `AcceptEula` iletisiyle yazılır.
 - İndirilen dosyanın özeti (hash) kaynağın verdiğiyle karşılaştırılır; tutmazsa dosya silinir.
+- Rust sunucularının oyun dosyaları tek kopyadır (`rust/`), sunucunun klasöründe yalnızca oraya giden bir bağ durur (bkz. docs/rust.md).
 - Bilinmeyen değer `None` olur, uydurulmaz.
 - `slice-proto` değişikliği iki tarafı da etkiler: önce ana sohbette konuşulur.
 

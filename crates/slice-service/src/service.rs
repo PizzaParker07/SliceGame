@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::{
     Result, allow,
     backup::Shelf,
-    console,
+    console, facepunch,
     faces::Faces,
     files::{self, now_ms},
     harmwork::Harms,
@@ -37,7 +37,7 @@ use crate::{
     rules::Rules,
     seedmap::SeedMaps,
     software::{self, Release},
-    textures,
+    steam, textures,
     work::{self, Busy, not_busy},
 };
 
@@ -78,14 +78,14 @@ impl Config {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
     pub name: String,
-    game: Game,
+    pub game: Game,
     /// Eski kayıtlarda yoktur; o zamanlar yalnızca Paper vardı.
     #[serde(default = "paper")]
     pub software: Software,
     /// Kullanıcının istediği sürüm; `None` en yeni kararlı.
     pub wanted: Option<String>,
     pub port: u16,
-    slots: u32,
+    pub slots: u32,
     memory_mb: u32,
     /// Kurulum bitince dolar.
     pub installed: Option<Installed>,
@@ -95,6 +95,9 @@ pub struct Record {
     /// Dünyanın tohumu; dünya kurulunca öğrenilir.
     #[serde(default)]
     pub seed: Option<String>,
+    /// Rust haritasının kenarı, metre.
+    #[serde(default)]
+    pub world_size: Option<u32>,
 }
 
 fn paper() -> Software {
@@ -103,6 +106,7 @@ fn paper() -> Software {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installed {
+    /// Minecraft sürümü. Rust'ta sunucunun açılınca söylediği sürüm; o zamana kadar boş.
     pub version: String,
     pub build: u32,
     pub java: u32,
@@ -137,6 +141,7 @@ pub struct Data {
 
 pub struct Instance {
     pub id: ServerId,
+    pub game: Game,
     folder: PathBuf,
     data: Mutex<Data>,
     events: broadcast::Sender<Event>,
@@ -154,6 +159,9 @@ pub struct Instance {
 impl Instance {
     /// İzin ayarını dosyadan yeniden okur.
     pub fn read_invite_only(&self, data: &mut Data) {
+        if self.game == Game::Rust {
+            return;
+        }
         let version = data.record.installed.as_ref().map(|i| i.version.as_str());
         data.invite_only = allow::invite_only(&self.folder, version);
     }
@@ -262,12 +270,16 @@ impl Instance {
     pub fn view(&self, data: &Data) -> Server {
         let record = &data.record;
         let version = (record.installed.as_ref().map(|i| &i.version)).or(record.wanted.as_ref());
+        let version = version.filter(|version| !version.is_empty());
         Server {
             id: self.id.clone(),
             name: record.name.clone(),
             game: record.game,
             software: record.software,
-            minecraft: version.cloned().unwrap_or_default(),
+            minecraft: match record.game {
+                Game::Minecraft => version.cloned().unwrap_or_default(),
+                Game::Rust => String::new(),
+            },
             version: match version {
                 Some(version) => format!("{} {version}", software::label(record.software)),
                 None => software::label(record.software).into(),
@@ -278,7 +290,7 @@ impl Instance {
             invite_only: data.invite_only,
             seed: record.seed.clone(),
             state: data.state.clone(),
-            world_size: None,
+            world_size: record.world_size,
         }
     }
 
@@ -369,7 +381,8 @@ impl Instance {
     }
 
     pub fn resting(&self) -> State {
-        if self.eula_accepted() {
+        // Rust'ta onaylanacak bir EULA sorulmuyor.
+        if self.game == Game::Rust || self.eula_accepted() {
             State::Stopped
         } else {
             State::NeedsEula
@@ -377,13 +390,15 @@ impl Instance {
     }
 }
 
-struct Inner {
+pub struct Inner {
     config: Config,
     web: Web,
     servers: RwLock<BTreeMap<ServerId, Arc<Instance>>>,
     events: broadcast::Sender<Event>,
     /// Aynı Java iki kez indirilmesin.
     java: tokio::sync::Mutex<()>,
+    /// Rust sunucularının ortak dosyalarına aynı anda tek SteamCMD dokunsun.
+    pub(crate) steam: tokio::sync::Mutex<()>,
     closing: AtomicBool,
     retired: tokio::sync::Notify,
     maps: Arc<Maps>,
@@ -395,7 +410,7 @@ struct Inner {
 }
 
 #[derive(Clone)]
-pub struct Service(Arc<Inner>);
+pub struct Service(pub(crate) Arc<Inner>);
 
 impl Service {
     /// Kayıtlı sunucuları yükler. Hiçbirini kendiliğinden başlatmaz.
@@ -450,6 +465,7 @@ impl Service {
             servers: RwLock::new(servers),
             events,
             java: tokio::sync::Mutex::new(()),
+            steam: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
             retired: tokio::sync::Notify::new(),
             maps,
@@ -502,10 +518,13 @@ impl Service {
                     },
                     Event::Textures {
                         server: instance.id.clone(),
-                        textures: (data.record.installed.as_ref())
-                            .map_or(slice_proto::Textures::Missing, |i| {
-                                self.0.textures.state(&i.version)
-                            }),
+                        textures: (data.record.installed.as_ref()).map_or(
+                            slice_proto::Textures::Missing,
+                            |i| match instance.game {
+                                Game::Minecraft => self.0.textures.state(&i.version),
+                                Game::Rust => slice_proto::Textures::Missing,
+                            },
+                        ),
                     },
                     backups,
                 ]
@@ -606,6 +625,9 @@ impl Service {
                 continue;
             }
             for instance in self.all() {
+                if instance.game == Game::Rust {
+                    continue;
+                }
                 let open = matches!(
                     instance.lock().state,
                     State::Starting | State::Running { .. } | State::Stopping
@@ -659,6 +681,9 @@ impl Service {
     }
 
     async fn carry_out(&self, ask: Ask) -> Result<Reply> {
+        if let Some(answer) = self.rust_answer(&ask) {
+            return answer;
+        }
         match ask {
             Ask::Hello { .. } => Err("Zaten bağlısınız.".into()),
             Ask::Servers => Ok(Reply::Servers {
@@ -760,11 +785,15 @@ impl Service {
     }
 
     fn create(&self, new: NewServer) -> Result<Server> {
-        if new.game != Game::Minecraft {
-            return Err("Şimdilik yalnızca Minecraft kurulabiliyor.".into());
+        if (new.game == Game::Rust) != (new.software == Software::Facepunch) {
+            return Err("Sunucu türü bu oyuna ait değil.".into());
         }
         let name = checked_name(&new.name)?;
         let seed = new.seed.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let land = match new.game {
+            Game::Minecraft => None,
+            Game::Rust => Some(facepunch::land(seed, new.world_size)?),
+        };
         if seed.is_some_and(|s| s.chars().count() > 100 || s.chars().any(char::is_control)) {
             return Err("Tohum en çok 100 karakterlik tek satır olabilir.".into());
         }
@@ -788,16 +817,18 @@ impl Service {
             name,
             game: new.game,
             software: new.software,
-            wanted: new.version.filter(|v| !v.trim().is_empty()),
+            wanted: (new.version).filter(|v| land.is_none() && !v.trim().is_empty()),
             port: new.port,
             slots: new.slots,
             memory_mb: new.memory_mb,
             installed: None,
             played_ms: None,
-            seed: None,
+            seed: land.map(|(seed, _)| seed.to_string()),
+            world_size: land.map(|(_, size)| size),
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
+            game: new.game,
             plugins: Plugins::new(
                 folder.clone(),
                 software::addons(new.software),
@@ -813,17 +844,19 @@ impl Service {
             map_seen: AtomicU64::new(0),
         });
         instance.save(&record)?;
-        // Baştan yazılır: yazılmazsa oyunun varsayılanı sürümden sürüme değişir.
-        write_properties(&instance.folder, &record, true)?;
-        allow::set_invite_only(&instance.folder, new.invite_only)?;
-        if let Some(seed) = seed {
+        if new.game == Game::Minecraft {
+            // Baştan yazılır: yazılmazsa oyunun varsayılanı sürümden sürüme değişir.
+            write_properties(&instance.folder, &record, true)?;
+            allow::set_invite_only(&instance.folder, new.invite_only)?;
+            instance.lock().invite_only = new.invite_only;
+        }
+        if let Some(seed) = seed.filter(|_| new.game == Game::Minecraft) {
             // Oyun bunu yalnızca dünyayı kurarken okur.
             let path = instance.folder.join("server.properties");
             let text = files::read_or_empty(&path)?;
             let text = files::set_properties(&text, &[("level-seed", seed.to_owned())]);
             files::write_atomic(&path, text.as_bytes())?;
         }
-        instance.lock().invite_only = new.invite_only;
         servers.insert(id, instance.clone());
         drop(servers);
         self.begin_install(&instance, &mut instance.lock(), None);
@@ -854,6 +887,9 @@ impl Service {
         let mut data = instance.lock();
         not_restoring(&data)?;
         let invite = change.invite_only.filter(|on| *on != data.invite_only);
+        if invite.is_some() && instance.game == Game::Rust {
+            return Err("Rust sunucusunda izin listesi yok.".into());
+        }
         if let Some(on) = invite {
             if allow::by_command(&data)? {
                 let (reply, _) = oneshot::channel();
@@ -986,6 +1022,9 @@ impl Service {
                 instance.set(&mut instance.lock(), installing(step, done));
             }
         };
+        if instance.game == Game::Rust {
+            return self.install_rust(instance, &mut report).await;
+        }
         report("Sürüm aranıyor", 0.0);
         let record = instance.lock().record.clone();
         let before = record.installed.as_ref();
@@ -1101,18 +1140,26 @@ impl Service {
         not_busy(&data)?;
         let ready = data.record.installed.as_ref().is_some_and(|i| {
             let software = data.record.software;
-            software::launch(&instance.folder, software, i.loader.as_deref()).is_ok()
+            match instance.game {
+                Game::Minecraft => {
+                    software::launch(&instance.folder, software, i.loader.as_deref()).is_ok()
+                }
+                Game::Rust => steam::installed(self.home()).is_some(),
+            }
         });
         if !ready {
             // Yarım kalan kurulum baştan yapılır.
             self.begin_install(instance, &mut data, None);
             return Ok(Reply::Done);
         }
-        if !instance.eula_accepted() {
+        if instance.game == Game::Minecraft && !instance.eula_accepted() {
             if data.state != State::NeedsEula {
                 instance.set(&mut data, State::NeedsEula);
             }
             return Err("Önce Minecraft EULA'sını onaylamanız gerekiyor.".into());
+        }
+        if instance.game == Game::Rust {
+            return Err("Rust sunucuları henüz açılamıyor.".into());
         }
         let (send, receive) = mpsc::channel(64);
         data.input = Some(send);
@@ -1444,6 +1491,7 @@ fn load(
         .filter(|running| running.alive());
     let instance = Instance {
         id,
+        game: record.game,
         plugins: Plugins::new(
             folder.clone(),
             software::addons(record.software),
