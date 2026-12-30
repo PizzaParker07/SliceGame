@@ -82,7 +82,7 @@ let zemin = map.ground(-1, 0);         // uzak parçaya giydirilecek karo: ağa�
 let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
 ```
 
-![slice-3d ile çizilmiş orman ve kar](../../docs/gorseller/rustmap-3b.jpg)
+![slice-3d ile çizilmiş, zemin karosu serili hâli](../../docs/gorseller/rustmap-3b.jpg)
 
 ![Önemli yerlerin siluetleri](../../docs/gorseller/rustmap-siluet.jpg)
 
