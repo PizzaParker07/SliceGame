@@ -556,7 +556,8 @@ impl Start {
             "mineshaft" if config["mineshaft_type"] == "mesa" || config["type"] == "mesa" => {
                 Self::Middle
             }
-            // Parçalar deniz altına kaydırılır; tam yeri parçalar kurulmadan bilinmez.
+            // Parçalar deniz altına kaydırılır; tam yeri parçalar kurulmadan bilinmez. Çorak
+            // toprakta bu yüzden iki türden yanlışı yazılabilir (gerçek dünyada 20 ocakta 3).
             "mineshaft" => Self::Corner(Some(0)),
             "nether_fossil" => Self::Corner(Some(64)),
             "ruined_portal" => Self::Corner(None),

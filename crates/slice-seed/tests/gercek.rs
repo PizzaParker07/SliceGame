@@ -23,6 +23,20 @@ fn rules(version: &str) -> Option<Rules> {
     Some(rules.expect("kurallar okunmalı"))
 }
 
+/// Tohum ve satırlar.
+fn rows(name: &str) -> (i64, Vec<Vec<String>>) {
+    let path = format!("{}/tests/veri/{name}.csv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).expect("veri dosyası");
+    let (head, body) = text.split_once('\n').expect("başlık satırı");
+    let seed = head.trim_start_matches("# tohum ");
+    let seed = seed[..seed.find(';').expect("tohum")]
+        .parse()
+        .expect("sayı");
+    let row = |line: &str| line.split(',').map(str::to_owned).collect();
+    let lines = body.lines().filter(|line| !line.is_empty());
+    (seed, lines.map(row).collect())
+}
+
 /// Tohum ve hücreler: dört blokluk x, y, z ve biyom.
 fn cells(version: &str) -> (i64, Vec<([i32; 3], String)>) {
     let path = format!("{}/tests/veri/{version}.csv", env!("CARGO_MANIFEST_DIR"));
@@ -77,6 +91,72 @@ fn compare(version: &str, rules: Option<&Rules>) {
         cells.len()
     );
     assert!(right >= 99.0, "{version}: %{right:.2}");
+}
+
+/// Sayısal kimlikli eski dünyalar: blok x, z ve biyom.
+#[test]
+fn old_worlds() {
+    for version in ["1.2.5", "1.7.10", "1.12.2"] {
+        let (seed, rows) = rows(version);
+        let world = World::new(version, seed, Dimension::Overworld, Preset::Normal, None);
+        let world = world.expect("dünya kurulmalı");
+        let numbers = world.numbers().expect("eski sürüm");
+        let mut bad = 0;
+        for row in &rows {
+            let [x, z, biome] = [0, 1, 2].map(|i| row[i].parse::<i32>().expect("sayı"));
+            let got = world.biome(x, 0, z);
+            let at = world.biomes().iter().position(|b| b == got);
+            bad += i32::from(at.map(|at| numbers[at]) != Some(biome));
+        }
+        println!("{version}: {bad}/{} yanlış", rows.len());
+        assert!(bad as usize * 100 <= rows.len(), "{version}");
+    }
+}
+
+/// Gerçek dünyalarda kayıtlı yapılar. Liste yalnız "var" der; olmayanı kanıtlamaz.
+#[test]
+fn real_structures() {
+    for version in ["1.16.5", "1.20.1", "26.1.2", "26.3", "26.4.1"] {
+        let old = version == "1.16.5";
+        let rules = if old { None } else { rules(version) };
+        if rules.is_none() && !old {
+            continue;
+        }
+        let (seed, rows) = rows(&format!("yapilar-{version}"));
+        let mut missed = Vec::new();
+        for (name, dimension) in [
+            ("overworld", Dimension::Overworld),
+            ("nether", Dimension::Nether),
+            ("end", Dimension::End),
+        ] {
+            let world = World::new(version, seed, dimension, Preset::Normal, rules.as_ref());
+            let world = world.expect("dünya kurulmalı");
+            for row in rows.iter().filter(|row| row[0] == name) {
+                let [x, z] = [2, 3].map(|i| row[i].parse::<i32>().expect("sayı"));
+                // Kayıtlı yer ilk parçanın ortasıdır; başlangıç chunk'ından biraz kayabilir.
+                let [cx, cz] = [x, z].map(|v| (v >> 4) * 16);
+                let area = [cx - 32, cz - 32, cx + 48, cz + 48];
+                let near = world.places(area, true, &AtomicBool::new(false));
+                let near = near.expect("durdurulmadı");
+                if !near.iter().any(|place| place.kind == row[1]) {
+                    let near: Vec<_> = near.iter().map(|p| (&p.kind[10..], p.x, p.z)).collect();
+                    missed.push(format!("{} {x},{z}; yakında {near:?}", row[1]));
+                }
+            }
+        }
+        println!(
+            "{version}: yapı {} / {} bulundu %",
+            rows.len() - missed.len(),
+            rows.len()
+        );
+        missed.iter().for_each(|m| println!("  yok % {m}"));
+        // Maden ocağının derinliği parçaları kurulmadan bilinmez; çorak toprakta türü şaşabilir.
+        assert!(
+            missed
+                .iter()
+                .all(|m| m.starts_with("minecraft:mineshaft_mesa"))
+        );
+    }
 }
 
 /// Katmanlı üretim oyunun dosyasını istemez; bu test her yerde çalışır.
