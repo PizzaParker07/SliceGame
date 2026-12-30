@@ -79,6 +79,14 @@ fn steer(held: &HashSet<String>) -> Steer {
     }
 }
 
+fn before_textures(version: &str) -> bool {
+    let mut parts = version.split('.').map(str::parse);
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Ok(1u32)), Some(Ok(0..=4u32)))
+    )
+}
+
 /// 2B karonun kapladığı 3B parçalar.
 fn pieces(tile: Tile) -> impl Iterator<Item = (i32, i32)> {
     let side = 128 / slice_proto::solid::SIDE;
@@ -490,6 +498,10 @@ impl Shell {
     pub fn texture_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let live = self.live.as_ref()?;
         let state = live.textures.as_ref()?;
+        // 1.5'ten önce ayrı doku dosyası yoktu; düz renkle çizilir.
+        if live.server().is_some_and(|s| before_textures(&s.minecraft)) {
+            return None;
+        }
         if live.no_textures && !matches!(state, Textures::Loading { .. }) {
             return None;
         }
@@ -566,6 +578,13 @@ mod tests {
         );
         assert_eq!(steer(&held(&["w", "s"])).forward, 0.0);
         assert_eq!(steer(&held(&["left", "space"])).right, -1.0);
+    }
+
+    #[test]
+    fn only_the_oldest_versions_lack_textures() {
+        assert!(before_textures("1.2.5") && before_textures("1.4.7"));
+        assert!(!before_textures("1.5.2") && !before_textures("1.20.1"));
+        assert!(!before_textures("26.3") && !before_textures(""));
     }
 
     #[test]

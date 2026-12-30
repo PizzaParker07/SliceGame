@@ -41,14 +41,18 @@ fn kind(place: &Place) -> Option<usize> {
     KINDS.iter().position(|k| id.contains(k.0))
 }
 
+/// Türü, ekrandaki yeri, tohumdan mı hesaplandı?
+type Pin = (usize, Spot, bool);
+
 /// Ekranda üst üste binenlerden ilki kalır; liste önem sırasındadır.
-fn spread(mut all: Vec<(usize, Spot)>) -> Vec<(usize, Spot)> {
-    all.sort_by_key(|(kind, _)| *kind);
-    let mut kept: Vec<(usize, Spot)> = Vec::new();
-    for (kind, at) in all {
-        let far = |o: &(usize, Spot)| (o.1.0 - at.0).hypot(o.1.1 - at.1) > 34.0;
+fn spread(mut all: Vec<Pin>) -> Vec<Pin> {
+    // Aynı yapının hesaplananı, kayıtlı olanının altında kalır.
+    all.sort_by_key(|(kind, _, guess)| (*kind, *guess));
+    let mut kept: Vec<Pin> = Vec::new();
+    for (kind, at, guess) in all {
+        let far = |o: &Pin| (o.1.0 - at.0).hypot(o.1.1 - at.1) > 34.0;
         if kept.len() < 80 && kept.iter().all(far) {
-            kept.push((kind, at));
+            kept.push((kind, at, guess));
         }
     }
     kept
@@ -60,17 +64,21 @@ impl Shell {
             return Vec::new();
         };
         let (area, deep) = (self.area, self.deep().is_some());
+        // Çok uzaktan bakınca yapılar sorulmaz; eskiler de ortada tek tük kalmasın.
+        if !deep && area.0 / self.view().scale > 16_000.0 {
+            return Vec::new();
+        }
         let seen = live.places[self.dim].iter().filter_map(|place| {
             // Yapının yüksekliği kayıtta yok; 3B'de yere yakın bir yer yeterli.
             let at = self.spot_of((place.x as f32, place.z as f32), 74.0)?;
             let inside = (-20.0..area.0 + 20.0).contains(&at.0) && (-20.0..area.1).contains(&at.1);
-            inside.then_some((kind(place)?, at))
+            inside.then_some((kind(place)?, at, place.guess))
         });
         let pins = spread(seen.collect());
         let named = pins.len() < 14 && !deep;
         pins.into_iter()
             .enumerate()
-            .map(|(i, (kind, (x, y)))| {
+            .map(|(i, (kind, (x, y), guess))| {
                 let (_, name, glyph, color) = KINDS[kind];
                 div()
                     .absolute()
@@ -90,7 +98,7 @@ impl Shell {
                             .size(px(34.))
                             .rounded(px(12.))
                             .border_2()
-                            .border_color(gpui::white())
+                            .border_color(gpui::white().opacity(if guess { 0.45 } else { 1.0 }))
                             .bg(c(color))
                             .shadow_md()
                             .tooltip(tip(name))
@@ -133,10 +141,12 @@ mod tests {
     #[test]
     fn crowded_pins_are_thinned() {
         let pins = spread(vec![
-            (11, (10.0, 10.0)),
-            (0, (20.0, 10.0)),
-            (3, (200.0, 0.0)),
+            (11, (10.0, 10.0), false),
+            (0, (20.0, 10.0), true),
+            (0, (22.0, 10.0), false),
+            (3, (200.0, 0.0), true),
         ]);
-        assert_eq!(pins, vec![(0, (20.0, 10.0)), (3, (200.0, 0.0))]);
+        let kept = vec![(0, (22.0, 10.0), false), (3, (200.0, 0.0), true)];
+        assert_eq!(pins, kept);
     }
 }
