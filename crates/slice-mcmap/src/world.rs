@@ -29,7 +29,7 @@ use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCAL
 /// Çizim değişince artır: eski önbellek geçersiz olur.
 const RENDER_VERSION: u64 = 6;
 /// 3B örme değişince artır: servisin sakladığı parçalar geçersiz olur.
-const SOLID_VERSION: u64 = 5;
+const SOLID_VERSION: u64 = 6;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 /// Yakın karonun kenarı, blok.
@@ -867,24 +867,36 @@ fn around(tile: At) -> impl Iterator<Item = At> {
 /// `from`'u yarıya küçültüp `to`'nun `(i, j)` çeyreğine yazar.
 fn shrink(from: &[u8], to: &mut [u8], (i, j): (usize, usize)) {
     const HALF: usize = TILE / 2;
-    for z in 0..HALF {
-        for x in 0..HALF {
+    let small = halve(from, TILE);
+    for (z, row) in small.as_chunks::<{ HALF * 4 }>().0.iter().enumerate() {
+        let at = ((j * HALF + z) * TILE + i * HALF) * 4;
+        to[at..at + row.len()].copy_from_slice(row);
+    }
+}
+
+/// Kare resmi yarı boyuta indirir; saydam pikseller rengi etkilemez.
+pub fn halve(from: &[u8], width: usize) -> Vec<u8> {
+    let half = width / 2;
+    let mut to = vec![0; half * half * 4];
+    for z in 0..half {
+        for x in 0..half {
             let mut sum = [0u32; 4];
             for (u, v) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let at = ((z * 2 + v) * TILE + x * 2 + u) * 4;
+                let at = ((z * 2 + v) * width + x * 2 + u) * 4;
                 let alpha = from[at + 3] as u32;
                 for (sum, value) in sum.iter_mut().zip(&from[at..at + 3]) {
                     *sum += *value as u32 * alpha;
                 }
                 sum[3] += alpha;
             }
-            let at = ((j * HALF + z) * TILE + i * HALF + x) * 4;
+            let at = (z * half + x) * 4;
             for c in 0..3 {
                 to[at + c] = sum[c].checked_div(sum[3]).unwrap_or(0) as u8;
             }
             to[at + 3] = (sum[3] / 4) as u8;
         }
     }
+    to
 }
 
 /// En yakın komşuyla `times` kat büyütür: pikseller keskin kalır.

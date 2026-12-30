@@ -656,29 +656,65 @@ fn fbm(mut x: f32, mut z: f32, salt: u32) -> f32 {
 }
 
 /// Dere, göl, köy, orman ve karlı dağ. x −192..192, z −128..128; köy (0, 0) çevresinde.
+const SEA: i32 = 62;
+
+fn village(x: i32, z: i32) -> f32 {
+    (x as f32 / 44.0).hypot(z as f32 / 34.0)
+}
+
+/// `overworld` arazisinin yüksekliği; dünyanın dışında da sürer.
+fn height(x: i32, z: i32) -> i32 {
+    let (fx, fz) = (x as f32, z as f32);
+    let mut y = 55.0 + fbm(fx * 0.014 + 4.0, fz * 0.014 + 9.0, 1) * 27.0;
+    let far = ((fx - 60.0) / 50.0).clamp(0.0, 1.0) * ((-fz + 10.0) / 50.0).clamp(0.0, 1.0);
+    y += (fbm(fx * 0.017 + 30.0, fz * 0.017, 5) - 0.36).max(0.0) * 170.0 * far;
+    let v = village(x, z);
+    y = 67.0 + (y - 67.0) * ((v - 0.8) / 0.6).clamp(0.0, 1.0);
+    // Dere batıdan geçip güneydeki göle açılır.
+    let bed = -58.0 + (fz * 0.035).sin() * 16.0 + (fbm(fz * 0.03, 3.0, 8) - 0.5) * 34.0;
+    let river = ((fx - bed).abs() - 7.0) / 9.0;
+    let lake = ((fx + 10.0) / 58.0).hypot((fz - 84.0) / 30.0);
+    let lake = (lake + (fbm(fx * 0.04, fz * 0.04, 6) - 0.5) * 0.7 - 1.0) * 3.0;
+    let wet = river.min(lake).clamp(-1.0, 1.0);
+    if wet < 1.0 {
+        let keep = (wet + 1.0) / 2.0;
+        y = y * keep + 54.0 * (1.0 - keep);
+    }
+    y as i32
+}
+
+fn overworld_biome(x: i32, z: i32, y: i32) -> &'static str {
+    let dark = fbm(x as f32 * 0.022 + 60.0, z as f32 * 0.022 + 20.0, 41);
+    match (dark, y) {
+        (_, 90..) => "snowy_slopes",
+        (d, _) if d > 0.55 && village(x, z) > 1.0 => "dark_forest",
+        (d, _) if d > 0.47 && village(x, z) > 1.0 => "forest",
+        _ => "plains",
+    }
+}
+
+/// `overworld` arazisini tohumdan hesaplanmış gibi verir: köy ve ağaç bilgisi yoktur.
+pub struct Seed;
+
+impl slice_mcmap::Guess for Seed {
+    fn surface(&self, x0: i32, z0: i32, step: u32, n: u32) -> Vec<slice_mcmap::GuessColumn<'_>> {
+        let at = |i: u32| ((i % n) * step, (i / n) * step);
+        let each = (0..n * n).map(at).map(|(i, j)| {
+            let (x, z) = (x0 + i as i32, z0 + j as i32);
+            let ground = height(x, z);
+            slice_mcmap::GuessColumn {
+                biome: overworld_biome(x, z, ground),
+                ground: ground as i16,
+                water: (ground < SEA).then_some(SEA as i16),
+            }
+        });
+        each.collect()
+    }
+}
+
+/// Dere, göl, köy, orman ve karlı dağ. x −192..192, z −128..128; köy (0, 0) çevresinde.
 pub fn overworld() -> Synth {
-    const SEA: i32 = 62;
     let mut w = Synth::new();
-    let village = |x: i32, z: i32| (x as f32 / 44.0).hypot(z as f32 / 34.0);
-    let height = |x: i32, z: i32| {
-        let (fx, fz) = (x as f32, z as f32);
-        let mut y = 55.0 + fbm(fx * 0.014 + 4.0, fz * 0.014 + 9.0, 1) * 27.0;
-        let far = ((fx - 60.0) / 50.0).clamp(0.0, 1.0) * ((-fz + 10.0) / 50.0).clamp(0.0, 1.0);
-        y += (fbm(fx * 0.017 + 30.0, fz * 0.017, 5) - 0.36).max(0.0) * 170.0 * far;
-        let v = village(x, z);
-        y = 67.0 + (y - 67.0) * ((v - 0.8) / 0.6).clamp(0.0, 1.0);
-        // Dere batıdan geçip güneydeki göle açılır.
-        let bed = -58.0 + (fz * 0.035).sin() * 16.0 + (fbm(fz * 0.03, 3.0, 8) - 0.5) * 34.0;
-        let river = ((fx - bed).abs() - 7.0) / 9.0;
-        let lake = ((fx + 10.0) / 58.0).hypot((fz - 84.0) / 30.0);
-        let lake = (lake + (fbm(fx * 0.04, fz * 0.04, 6) - 0.5) * 0.7 - 1.0) * 3.0;
-        let wet = river.min(lake).clamp(-1.0, 1.0);
-        if wet < 1.0 {
-            let keep = (wet + 1.0) / 2.0;
-            y = y * keep + 54.0 * (1.0 - keep);
-        }
-        y as i32
-    };
     for z in -128..128 {
         for x in -192..192 {
             let y = height(x, z);
@@ -720,15 +756,8 @@ pub fn overworld() -> Synth {
             w.column(x, z, y - 3, y, soil);
             w.set(x, y, z, top);
             w.column(x, z, y + 1, SEA + 1, "water[level=0]");
-            let dark = fbm(x as f32 * 0.022 + 60.0, z as f32 * 0.022 + 20.0, 41);
-            let name = match (dark, y) {
-                (_, 90..) => "snowy_slopes",
-                (d, _) if d > 0.55 && village(x, z) > 1.0 => "dark_forest",
-                (d, _) if d > 0.47 && village(x, z) > 1.0 => "forest",
-                _ => "plains",
-            };
             if x & 3 == 0 && z & 3 == 0 {
-                w.biome(x, z, name);
+                w.biome(x, z, overworld_biome(x, z, y));
             }
         }
     }
