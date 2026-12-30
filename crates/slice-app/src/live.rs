@@ -32,9 +32,13 @@ pub const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 /// Oyunun komutlarındaki kip adları, `data::MODES` sırasıyla.
 pub const MODE_WORDS: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
 pub const MEMORY: [u32; 2] = [1024, 16384];
+/// Mac'te Rust yalnızca eklenti ve özellik denemek içindir: bir iki kişi, küçük harita.
+const TRIAL: bool = cfg!(target_os = "macos");
 /// Rust haritasının kenarı, metre.
-pub const RUST_SIZE: [u32; 2] = [1000, 6000];
-pub const RUST_SLOTS: f32 = 200.0;
+pub const RUST_SIZE: [u32; 2] = if TRIAL { [1000, 2000] } else { [1000, 6000] };
+pub const RUST_SLOTS: f32 = if TRIAL { 10.0 } else { 200.0 };
+/// Yeni Rust sunucusunda önerilen harita boyu ve kişi sayısı.
+pub const RUST_DRAFT: (u32, u32) = if TRIAL { (1000, 2) } else { (3000, 50) };
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Status {
@@ -239,7 +243,7 @@ impl Live {
             setup: false,
             creating: false,
             draft: (20, 4096),
-            draft_size: 3000,
+            draft_size: RUST_DRAFT.0,
             draft_door: true,
             draft_software: Software::Paper,
             draft_version: None,
@@ -1224,7 +1228,7 @@ impl Shell {
         if rust == (game == Game::Rust) {
             return;
         }
-        live.draft.0 = if rust { 20 } else { 50 };
+        live.draft.0 = if rust { 20 } else { RUST_DRAFT.1 };
         self.pick_software(if rust {
             Software::Paper
         } else {
