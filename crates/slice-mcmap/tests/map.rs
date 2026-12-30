@@ -1470,6 +1470,7 @@ fn structures_are_found_once() {
         kind: kind.into(),
         x,
         z,
+        guess: false,
     };
     for format in [Format::New, Format::Old, Format::Level] {
         let folder = Folder::new();

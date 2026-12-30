@@ -74,6 +74,7 @@ impl Places {
             kind: kind.clone(),
             x,
             z,
+            guess: false,
         });
         places.collect()
     }
@@ -204,5 +205,10 @@ fn start(r: &mut Reader, key: &str, at: At) -> Result<Option<Place>> {
         format!("minecraft:{name}")
     };
     let (x, z) = middle;
-    Ok(Some(Place { kind, x, z }))
+    Ok(Some(Place {
+        kind,
+        x,
+        z,
+        guess: false,
+    }))
 }
