@@ -32,6 +32,8 @@ pub const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 /// Oyunun komutlarındaki kip adları, `data::MODES` sırasıyla.
 pub const MODE_WORDS: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
 pub const MEMORY: [u32; 2] = [1024, 16384];
+pub const NO_STEAM: &str = "Steam'e bağlanılamadı, oyuncular giremeyebilir";
+
 /// Mac'te Rust yalnızca eklenti ve özellik denemek içindir: bir iki kişi, küçük harita.
 pub const TRIAL: bool = cfg!(target_os = "macos");
 /// Rust haritasının kenarı, metre.
@@ -960,6 +962,9 @@ impl Shell {
                 let on = |s: &Server| matches!(s.state, State::Running { .. });
                 let opened = !on(old) && on(&server) && live.current.as_ref() == Some(&server.id);
                 let id = server.id.clone();
+                let lost = old.steam != Some(false)
+                    && server.steam == Some(false)
+                    && live.current.as_ref() == Some(&id);
                 let turned =
                     std::mem::discriminant(&old.state) != std::mem::discriminant(&server.state);
                 // Sıfırlama ölüm listesini siler; sunucu o sırada kapanıp açılır.
@@ -975,6 +980,13 @@ impl Shell {
                 }
                 if again {
                     self.ask_incidents();
+                }
+                // Haritada şerit durur; öteki sayfalarda da duyulsun.
+                if lost {
+                    sound::play(Sound::Fail);
+                    if self.page != Page::Map {
+                        self.tell(NO_STEAM);
+                    }
                 }
             }
             None => live.servers.push(server),

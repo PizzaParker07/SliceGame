@@ -10,7 +10,7 @@ use crate::{
     game::SOFTWARE,
     game::{install_step, newer, suggested},
     icons::icon,
-    live::{MEMORY, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status, TRIAL},
+    live::{MEMORY, NO_STEAM, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status, TRIAL},
     motion::{TIGHT, filled, rise},
     shell::{Field, Grab, Page, Shell},
     sound::Taps,
@@ -490,6 +490,29 @@ impl Shell {
             let place = div().absolute().left_0().right_0().bottom(px(146.));
             let place = place.flex().justify_center();
             return Some(place.child(rise(strip, "closed", 0)).into_any_element());
+        }
+        if self.charted() && server.steam == Some(false) {
+            let strip = self
+                .glass(24.)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .px(px(22.))
+                .py(px(13.))
+                .child(div().relative().child(icon("shield-warning", 26., c(AMBER))))
+                .child(
+                    div()
+                        .relative()
+                        .child(bold(16., NO_STEAM))
+                        .child(soft(
+                            14.,
+                            "İnternetini, antivirüsünü ve güvenlik duvarını denetle. Bağlanınca bu yazı kalkar.",
+                        )),
+                );
+            let place = div().absolute().left_0().right_0().bottom(px(146.));
+            let place = place.flex().justify_center();
+            return Some(place.child(rise(strip, "no-steam", 0)).into_any_element());
         }
         let accent = c(LIME);
         let card = self
