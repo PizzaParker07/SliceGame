@@ -141,6 +141,21 @@ aynıdır. Hesabı `Guess`'i uygulayan yapar; `slice-mcmap` yalnızca çizer.
 - Ağaç, çiçek ve otların yeri tahmin değildir; konuma bağlı dokudur. Yapılar çizilmez.
 - Karo diske saklanmaz.
 
+### Tahminin 3B'si
+
+```rust
+map.far_with(&tohum, World::Overworld, x, z);   // ufuk, `far` ızgarası
+map.solid_with(&tohum, World::Overworld, x, z); // yakın, `solid` ızgarası
+```
+
+- Kayıtlı chunk'lar gerçek, kalanı tahmindir; ikisi tek parçada örülür, sınırda yarık kalmaz. Hepsi
+  kayıtlıysa sonuç `far` ve `solid` ile aynıdır, tahmin hiç sorulmaz.
+- Dünya klasörü yoksa `guess_far` ve `guess_near`. Nether ve End'de tahmin yoktur, `None` döner.
+- Kimlikleri `far_stamp_with` ve `stamp_with`: boş yerde de sayı verir, çevredeki ilk chunk kaydedilince
+  değişir. Tohumu ve sürümü içermez, saklayan eklemelidir.
+- Ağaçlar 2B tahmin karosundakilerle aynı yerdedir. Mağara, yapı ve göl kıyısı ayrıntısı yoktur.
+- `surface` aralığı hep 4'tür: ufukta 48×48, yakında 22×22 nokta.
+
 ## Komut satırı örnekleri
 
 ```sh
@@ -149,6 +164,7 @@ cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # b
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
+cargo run --release -p slice-mcmap --example parca -- /tmp/dunya 3b.png --tohum --uzak 4   # 3B, kaydedilmemiş yerler tahmin
 cargo run --release -p slice-mcmap --example tohum -- tohum.png 0            # tahmin + gerçek yan yana
 cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3] [--denetle] [--dokum]  # 3B parçaların basit görüntüsü
 ```
