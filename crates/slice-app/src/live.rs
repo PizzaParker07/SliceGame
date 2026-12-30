@@ -18,7 +18,7 @@ use crate::{
     link::{Link, News, TileAsk},
     map::{Room, Spot, View, Walker},
     plugins::Plugins,
-    shell::{Field, LineKind, Page, Shell},
+    shell::{Field, LineKind, Page, Shell, for_rust},
     solid::Deep,
     sound::{self, Sound},
     tiles::Tiles,
@@ -791,7 +791,9 @@ impl Shell {
                 // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
                 if opened {
                     sound::play(Sound::Ready);
-                    live.ask(Ask::GameSettings { server: id }, Wait::Game);
+                    if live.server().is_some_and(|s| s.game == Game::Minecraft) {
+                        live.ask(Ask::GameSettings { server: id }, Wait::Game);
+                    }
                 }
             }
             None => live.servers.push(server),
@@ -861,7 +863,9 @@ impl Shell {
             Wait::History,
         );
         live.ask(Ask::Players { server: id }, Wait::Players);
-        if let Some(server) = live.current.clone() {
+        let rust = live.server().is_some_and(|s| s.game == Game::Rust);
+        live.tiles.sea = rust;
+        if let Some(server) = live.current.clone().filter(|_| !rust) {
             live.ask(
                 Ask::Backups {
                     server: server.clone(),
@@ -894,7 +898,13 @@ impl Shell {
             );
             live.ask(Ask::Textures { server }, Wait::Textures);
         }
-        (0..3).for_each(|dim| live.ask_map(dim));
+        (0..if rust { 1 } else { 3 }).for_each(|dim| live.ask_map(dim));
+        if rust {
+            self.dim = 0;
+            if !for_rust(self.page) {
+                self.page = Page::Map;
+            }
+        }
     }
 
     pub fn create_server(&mut self) {

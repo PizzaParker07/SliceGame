@@ -13,6 +13,7 @@ use slice_proto::Software;
 
 use crate::{
     art::{Picture, picture},
+    tiles::SEA,
     ui::{c, white},
 };
 
@@ -345,9 +346,6 @@ fn build(software: Software) -> Vec<Placed> {
     seen.sort_by_key(|p| (p.at[0] + p.at[2], p.at[1], p.at[0]));
     seen
 }
-
-/// Ada resminin deniz rengi.
-const SEA: u32 = 0x11374A;
 
 const KINDS: [Software; 5] = [
     Software::Paper,
