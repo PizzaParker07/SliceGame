@@ -228,6 +228,20 @@ pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
         })
 }
 
+/// Üst üste duran iki resim; ikisi de yoksa boş kutu.
+pub fn crops(
+    (pictures, middle, wide): ([Option<Picture>; 2], Spot, f32),
+    radius: f32,
+) -> Vec<impl IntoElement> {
+    let mut all: Vec<_> = pictures.into_iter().flatten().map(Some).collect();
+    if all.is_empty() {
+        all.push(None);
+    }
+    all.into_iter()
+        .map(|p| crop(p, middle, wide, radius))
+        .collect()
+}
+
 /// Haritanın bir parçası: `middle` (0..1) kutunun ortasına gelir, `wide` bütün haritanın eni.
 pub fn crop(picture: Option<Picture>, middle: Spot, wide: f32, radius: f32) -> impl IntoElement {
     canvas(

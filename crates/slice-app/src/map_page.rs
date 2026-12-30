@@ -11,7 +11,7 @@ use crate::{
     live::opening,
     shell::{Grab, LineKind, Page, Shell, sample_views},
     sound::Taps,
-    ui::{LIME, RED, bar, bold, c, crop, head, ink, meter, pill, round, slot, soft, tip, white},
+    ui::{LIME, RED, bar, bold, c, crops, head, ink, meter, pill, round, slot, soft, tip, white},
 };
 
 impl Shell {
@@ -278,7 +278,7 @@ impl Shell {
                         .w(px(90.))
                         .h(px(74.))
                         .rounded(px(17.))
-                        .child(crop(thumb.0, thumb.1, thumb.2, 17.))
+                        .children(crops(thumb, 17.))
                         .child(
                             div()
                                 .absolute()
