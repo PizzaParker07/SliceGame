@@ -974,7 +974,8 @@ pub enum Ask {
     RemoveFramework {
         server: ServerId,
     },
-    /// Bu bilgisayardaki `.cs` dosyasını okur; eklemez, çalıştırmaz. Yalnızca Rust.
+    /// Bu bilgisayardaki eklenti dosyasını okur; eklemez, çalıştırmaz. Rust'ta `.cs`, Minecraft'ta
+    /// `.jar`.
     ReadPlugin {
         server: ServerId,
         path: std::path::PathBuf,

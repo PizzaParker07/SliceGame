@@ -2,15 +2,13 @@
 
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, Context, Div, FontWeight, PathPromptOptions, SharedString, Window, div, prelude::*,
-    px,
-};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
 use serde_json::Value;
 use slice_proto::{Ask, Framework, Plugin, State};
 
 use crate::{
     backups::weight,
+    game::modded,
     icons::icon,
     live::Wait,
     shell::{Field, Shell},
@@ -27,7 +25,9 @@ pub struct Mods {
     pub framework: Option<Framework>,
     /// Seçilen dosya ve servisin içinde gördüğü eklenti; onay bekler.
     offer: Option<Offer>,
-    path: Option<PathBuf>,
+    pub path: Option<PathBuf>,
+    /// Dosya kopyalanıyor.
+    pub busy: bool,
     picked: Option<String>,
     settings: Option<Settings>,
     /// Silme ya da kaldırma onayı bekliyor.
@@ -138,6 +138,11 @@ impl Mods {
             .is_some_and(|f| f.installed.is_some())
     }
 
+    /// Bir dosya okunuyor ya da onay bekliyor.
+    pub fn asking(&self) -> bool {
+        self.busy || self.path.is_some() || self.offer.is_some()
+    }
+
     pub fn offered(&mut self, plugin: Plugin, replaces: Option<String>, sha256: String) {
         self.offer = self.path.take().map(|path| Offer {
             path,
@@ -179,38 +184,6 @@ impl Shell {
             Wait::Framework,
         );
         live.ask(Ask::Plugins { server }, Wait::Plugins);
-    }
-
-    fn pick_plugin(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Eklentiyi seç".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if path
-                    .extension()
-                    .is_none_or(|e| !e.eq_ignore_ascii_case("cs"))
-                {
-                    this.tell("Rust eklentisi .cs uzantılı tek bir dosyadır");
-                } else if let Some(live) = &mut this.live
-                    && let Some(server) = live.current.clone()
-                {
-                    live.mods.path = Some(path.clone());
-                    live.ask(Ask::ReadPlugin { server, path }, Wait::PluginFile);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub fn open_settings(&mut self, file: String) {
@@ -472,6 +445,12 @@ impl Shell {
         card.into_any_element_in_middle()
     }
 
+    /// Seçilen dosya, eklenmeden önce.
+    pub fn file_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let offer = self.live.as_ref()?.mods.offer.as_ref()?;
+        Some(self.offer_card(offer, cx))
+    }
+
     fn offer_card(&self, offer: &Offer, cx: &mut Context<Self>) -> AnyElement {
         let plugin = &offer.plugin;
         let by = match plugin.authors.is_empty() {
@@ -486,6 +465,12 @@ impl Shell {
             .child(heading(32., plugin.name.clone()))
             .child(soft(17., format!("{version}. {by}.")))
             .children(plugin.about.clone().map(|about| soft(16., about)))
+            .when(self.software().is_some_and(modded), |d| {
+                d.child(soft(
+                    16.,
+                    "Oyuna blok ya da eşya ekliyorsa oyuncuların da kurması gerekir.",
+                ))
+            })
             .child(
                 div()
                     .relative()
@@ -504,6 +489,9 @@ impl Shell {
                             cx.listener(|this, _, _, cx| {
                                 let offer = this.mods().and_then(|m| m.offer.take());
                                 if let Some(offer) = offer {
+                                    if let Some(live) = &mut this.live {
+                                        live.plugins.shop = false;
+                                    }
                                     this.order(|server| Ask::AddPlugin {
                                         server,
                                         path: offer.path,

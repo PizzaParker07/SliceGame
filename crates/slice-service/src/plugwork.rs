@@ -32,7 +32,7 @@ pub(crate) fn changeable(data: &Data) -> Result<bool> {
     }
 }
 
-fn target(data: &Data) -> Result<Target> {
+pub(crate) fn target(data: &Data) -> Result<Target> {
     let software = data.record.software;
     if software == Software::Facepunch {
         return Err("Rust sunucularında eklenti desteği henüz yok.".into());
@@ -407,7 +407,7 @@ impl Service {
         blocking(job, move |job| job.instance.plugins.find(&file)).await
     }
 
-    async fn apply(&self, job: &Arc<Job>, changes: Vec<Change>) -> Result<()> {
+    pub(crate) async fn apply(&self, job: &Arc<Job>, changes: Vec<Change>) -> Result<()> {
         blocking(job, move |job| {
             // Kilitli dosya yalnızca süreç dururken bekletilir.
             let open = job.instance.lock().loaded.is_some();

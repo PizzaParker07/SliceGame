@@ -23,6 +23,7 @@ mod map;
 pub mod modrinth;
 mod modtex;
 mod oldest;
+mod plugfile;
 pub mod plugins;
 mod plugwork;
 mod process;

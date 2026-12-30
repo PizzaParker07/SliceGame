@@ -22,3 +22,15 @@ Türler `slice-proto` içinde: `Plugin`, `FoundPlugin`, `PluginOffer`.
 ## Sonraki adım: Zararlar
 
 "Evi kim yıktı?" ekranı blok kaydı tutan bir eklentiye dayanır. Eklenti kurma çalışınca hazır bir kayıt eklentisine bağlanmak ile kendi küçük eklentimizi yazmak karşılaştırılır.
+
+## Modrinth'te olmayanlar ve CurseForge
+
+CurseForge'un API'si geliştiriciye özel, paylaşılması yasak bir anahtar ister ([koşullar](https://support.curseforge.com/support/solutions/articles/9000207405)); uygulamanın içine konan anahtar herkese açılmış olur. Dosyaları doğrudan indirmek de anahtar ister. Bu yüzden API kullanılmaz ve site taranmaz:
+
+1. "CurseForge'da ara" siteyi kullanıcının tarayıcısında, sunucunun sürümü ve yükleyicisiyle açar. İndirmeyi kullanıcı yapar.
+2. Uygulama yarım saat boyunca İndirilenler klasörüne yeni gelen `.jar` dosyalarına bakar (`bring.rs`). Boyu iki bakışta değişmeyen dosya inmiş sayılır.
+3. Dosya `<veri>/gelen/` altına kopyalanır, çünkü Mac İndirilenler'i yalnızca izin verilen programa açar. Servis kopyayı okur (`Ask::ReadPlugin`), kullanıcı onaylarsa ekler (`Ask::AddPlugin`, `plugfile.rs`).
+
+"Dosyadan ekle" aynı yolu elle seçilen dosyayla kullanır. Başka yükleyicinin modu ve yalnız oyuncuda çalışan Fabric modu nedeni söylenerek geri çevrilir. Aynı adla kendini tanıtan eski dosyanın yerine geçilir, önce yedek alınır.
+
+İleride API istenirse: CurseForge'dan onaylı anahtar ve onu saklayan bir aracı sunucu gerekir.

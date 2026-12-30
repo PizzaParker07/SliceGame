@@ -203,6 +203,11 @@ impl Shell {
             return div().into_any_element();
         };
         let plugins = &live.plugins;
+        if plugins.work.is_none()
+            && let Some(offer) = self.file_offer(cx)
+        {
+            return offer;
+        }
         let running = live
             .server()
             .is_some_and(|s| matches!(s.state, State::Running { .. }));
@@ -280,7 +285,8 @@ impl Shell {
                             .child(left)
                             .child(div().flex_none().w(px(388.)).children(right)),
                     )
-                    .children(foot),
+                    .children(foot)
+                    .children(self.watch_bar(cx)),
             )
             .into_any_element()
     }
@@ -370,7 +376,7 @@ impl Shell {
                         .child(icon("plus", 44., gpui::white())),
                 ),
             )
-            .child(bold(15.5, "Modrinth'te ara"));
+            .child(bold(15.5, "Yeni ekle"));
         let grid = div()
             .id("own-plugins")
             .flex_1()
@@ -642,6 +648,7 @@ impl Shell {
             .flex_col()
             .gap(px(14.))
             .child(field)
+            .child(self.other_ways(cx))
             .child(
                 div()
                     .id("shop")

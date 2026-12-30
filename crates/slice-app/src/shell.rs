@@ -167,6 +167,8 @@ pub struct Shell {
     pub wipe_draft: wipe::Draft,
     /// Verilecek yetki.
     pub staff_role: Role,
+    /// Getirilen her dosyanın ve bakışın numarası.
+    pub turn_file: u64,
     pub notice: Option<(SharedString, u32)>,
     /// 3B görünümün tuş odağı.
     pub wings: FocusHandle,
@@ -287,6 +289,7 @@ impl Shell {
             refreshing: false,
             wipe_draft: Default::default(),
             staff_role: Role::Owner,
+            turn_file: 0,
             notice: None,
             wings: cx.focus_handle(),
             turn: 0,
@@ -1079,6 +1082,11 @@ impl Shell {
                 .right_0()
                 .bottom(px(if self.page == Page::Damage && !self.on_rust() {
                     278.
+                } else if self.page == Page::Plugins
+                    && self.live.as_ref().is_some_and(|l| l.watch.is_some())
+                {
+                    // Alttaki şeridi örtmesin.
+                    226.
                 } else {
                     168.
                 }))

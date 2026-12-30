@@ -3937,3 +3937,80 @@ async fn a_flood_of_lines_is_counted_not_carried() {
     let flood = flood.count();
     assert!((1..=60).contains(&flood), "{flood}");
 }
+
+#[tokio::test]
+async fn a_mod_is_added_from_a_file() {
+    let (mut w, _shop) = world_with_shop(|_| {}).await;
+    let c = &mut w.client;
+    let (id, _) = create(c, Software::Fabric, None).await;
+    let mods = w.home.0.join("servers").join(&id.0).join("mods");
+    let away = w.home.0.join("indirilenler");
+    fs::create_dir_all(&away).unwrap();
+    let read = |path: &Path| Ask::ReadPlugin {
+        server: id.clone(),
+        path: path.into(),
+    };
+    let add = |path: &Path, sha256: &str| Ask::AddPlugin {
+        server: id.clone(),
+        path: path.into(),
+        sha256: sha256.into(),
+    };
+
+    let wrong = away.join("eklenti.jar");
+    fs::write(&wrong, plugin_jar("Eklenti", "1")).unwrap();
+    let told = c.ask(read(&wrong)).await.unwrap_err();
+    assert!(
+        told.contains("Paper için") && told.contains("Fabric"),
+        "{told}"
+    );
+    let broken = away.join("bozuk.jar");
+    fs::write(&broken, "yarım").unwrap();
+    assert!(c.ask(read(&broken)).await.unwrap_err().contains("bozuk"));
+
+    let first = away.join("Benim-1.jar");
+    fs::write(&first, mod_jar("Benim", "1")).unwrap();
+    let Ok(Reply::PluginFile {
+        plugin,
+        replaces,
+        sha256,
+    }) = c.ask(read(&first)).await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (plugin.name.as_str(), plugin.version.as_str()),
+        ("Benim", "1")
+    );
+    assert_eq!(replaces, None);
+    // Okumak eklemez.
+    assert!(!mods.join("Benim-1.jar").exists());
+    c.events.clear();
+    c.done(add(&first, &sha256)).await;
+    c.plugin_work().await.unwrap();
+    assert_eq!(names(&mods), ["Benim-1.jar"]);
+
+    // Yeni sürüm, adı değişse de eskisinin yerine geçer; önce yedek alınır.
+    let second = away.join("Benim-2 (1).jar");
+    fs::write(&second, mod_jar("Benim", "2")).unwrap();
+    let Ok(Reply::PluginFile {
+        plugin,
+        replaces,
+        sha256: new,
+    }) = c.ask(read(&second)).await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (plugin.file.as_str(), replaces.as_deref()),
+        ("Benim-2.jar", Some("1"))
+    );
+    c.events.clear();
+    c.done(add(&second, &sha256)).await;
+    assert!(c.plugin_work().await.unwrap_err().contains("değişti"));
+    assert_eq!(names(&mods), ["Benim-1.jar"]);
+    c.events.clear();
+    c.done(add(&second, &new)).await;
+    c.plugin_work().await.unwrap();
+    assert_eq!(names(&mods), ["Benim-2.jar"]);
+    assert_eq!(c.backups(&id).await[0].reason, BackupReason::BeforeUpdate);
+}

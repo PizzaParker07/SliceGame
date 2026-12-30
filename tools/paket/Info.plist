@@ -26,6 +26,8 @@
 	<string>12.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>CurseForge'dan indirdiğin modu bulup sunucuna eklemek için İndirilenler klasörüne bakar.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

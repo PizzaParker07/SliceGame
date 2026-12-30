@@ -25,7 +25,7 @@ pub const WORKSHOP: &str = "slice-eklenti";
 const QUEUE: &str = "sira.json";
 
 /// Bundan büyük dosyanın içine bakılmaz; en büyük eklentiler 100 MB'ın altındadır.
-const MAX_JAR: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_JAR: u64 = 256 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 256 * 1024;
 
 /// Dosyanın değişip değişmediğini anlamaya yeten iz.
@@ -636,6 +636,51 @@ fn forge(text: &str) -> Option<Manifest> {
         description: word("description"),
         author: None,
         authors: Authors::Many(people),
+    })
+}
+
+/// Bilgisayardan seçilen jar. Bu sunucuda çalışmayacaksa nedenini söyler.
+pub(crate) fn read_jar(
+    path: &Path,
+    file: &str,
+    software: Software,
+    minecraft: &str,
+) -> Result<Plugin> {
+    let open = || {
+        let file = File::open(path).ok()?;
+        let mut jar = zip::ZipArchive::new(io::BufReader::new(file)).ok()?;
+        let names: Vec<String> = jar.file_names().map(str::to_owned).collect();
+        Some((names, inside(&mut jar, "fabric.mod.json")))
+    };
+    let read = std::panic::catch_unwind(open).ok().flatten();
+    let (names, fabric) = read.ok_or("Bu .jar dosyası bozuk ya da yarım inmiş.")?;
+    let has = |name: &str| names.iter().any(|n| n == name);
+    let old = crate::software::numbers(minecraft).is_some_and(|v| v < [1, 20, 5]);
+    if let Some(reason) = crate::plugfile::misfit(&has, software, old) {
+        return Err(reason);
+    }
+    let fabric: Option<serde_json::Value> = fabric.and_then(|t| serde_json::from_str(&t).ok());
+    let side = fabric.as_ref().and_then(|f| f.get("environment")?.as_str());
+    if software == Software::Fabric && side == Some("client") {
+        return Err("Bu mod yalnız oyuncunun bilgisayarında çalışır, sunucuya konmaz.".into());
+    }
+    let (kind, _) = manifest(path).ok_or("Bu .jar dosyası bir eklenti değil.")?;
+    if kind == Kind::Mod && software == Software::Paper {
+        return Err("Bu dosya bir mod kütüphanesi, Paper eklentisi değil.".into());
+    }
+    let info = inspect(path, file);
+    Ok(Plugin {
+        file: file.to_owned(),
+        name: info.name,
+        version: info.version,
+        about: info.about,
+        authors: info.authors,
+        on: true,
+        project: None,
+        newer: None,
+        waits: false,
+        trouble: None,
+        settings: false,
     })
 }
 

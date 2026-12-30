@@ -842,11 +842,15 @@ impl Service {
             Ask::SwitchPlugin { server, file, on } => self.switch_plugin(&server, file, on).await,
             Ask::UpdatePlugin { server, file } => self.update_plugin(&server, file),
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
+            Ask::ReadPlugin { server, path } => self.read_plugin(&server, path).await,
+            Ask::AddPlugin {
+                server,
+                path,
+                sha256,
+            } => self.add_plugin(&server, path, sha256),
             Ask::Framework { .. }
             | Ask::InstallFramework { .. }
             | Ask::RemoveFramework { .. }
-            | Ask::ReadPlugin { .. }
-            | Ask::AddPlugin { .. }
             | Ask::PluginSettings { .. }
             | Ask::Modules { .. }
             | Ask::SetModules { .. }

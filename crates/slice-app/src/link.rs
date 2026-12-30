@@ -265,7 +265,7 @@ impl Link {
 }
 
 /// Servisteki `files::home` ile aynı yer.
-fn home() -> Option<PathBuf> {
+pub fn home() -> Option<PathBuf> {
     if let Some(home) = env::var_os("SLICEGAME_HOME").filter(|h| !h.is_empty()) {
         return Some(home.into());
     }
