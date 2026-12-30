@@ -16,7 +16,7 @@ use gpui::{
     canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgba, size,
 };
 use image::{RgbaImage, imageops};
-use slice_proto::{Ask, Software, State};
+use slice_proto::{Ask, Role, Software, State};
 
 use crate::{
     art::{Art, Picture, frosted, hash, picture},
@@ -96,6 +96,8 @@ pub enum Field {
     About,
     Website,
     Banner,
+    /// Yetki verilecek SteamID.
+    Staff,
 }
 
 /// Fareyle sürüklenen şey.
@@ -163,6 +165,8 @@ pub struct Shell {
     /// Rust güncellemesi onay bekliyor.
     pub refreshing: bool,
     pub wipe_draft: wipe::Draft,
+    /// Verilecek yetki.
+    pub staff_role: Role,
     pub notice: Option<(SharedString, u32)>,
     /// 3B görünümün tuş odağı.
     pub wings: FocusHandle,
@@ -199,8 +203,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 12],
-    focus: [FocusHandle; 12],
+    pub texts: [String; 13],
+    focus: [FocusHandle; 13],
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
     pub clock: u32,
@@ -282,6 +286,7 @@ impl Shell {
             erasing: false,
             refreshing: false,
             wipe_draft: Default::default(),
+            staff_role: Role::Owner,
             notice: None,
             wings: cx.focus_handle(),
             turn: 0,
@@ -610,6 +615,10 @@ impl Shell {
                     }
                     Field::About | Field::Website | Field::Banner => {
                         self.texts[field as usize] = text;
+                    }
+                    Field::Staff => {
+                        self.texts[field as usize] = text;
+                        self.add_staff();
                     }
                     Field::Value => {
                         self.texts[field as usize] = text;
@@ -1148,6 +1157,7 @@ impl Shell {
                         }
                         // Kurulu eklenti yoksa raf boş görünmesin, mağaza açılsın.
                         if page == Page::Plugins
+                            && !this.on_rust()
                             && let Some(live) = &mut this.live
                         {
                             live.plugins.shop |=

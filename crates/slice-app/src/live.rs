@@ -6,7 +6,7 @@ use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
     LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, RustSettings, Server,
-    ServerId, Software, State, Stats, Textures, Thing, Tile, ToClient, World,
+    ServerId, Software, Staff, State, Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -60,6 +60,11 @@ pub enum Wait {
     Things,
     Framework,
     RustSettings,
+    Staff,
+    /// Yetki yazıldı; liste yeniden okunur.
+    StaffSet,
+    /// Eklentinin ayarı yazıldı; dosya yeniden okunur.
+    SettingsSaved(String),
     PluginFile,
     PluginSettings(String),
     Places(usize),
@@ -89,6 +94,7 @@ pub struct Live {
     /// Rust eklentileri.
     pub mods: crate::carbon::Mods,
     pub rust: Option<RustSettings>,
+    pub staff: Vec<Staff>,
     /// Tohum haritası için kalan sorma hakkı (üç boyut birlikte).
     patience: u32,
     /// Yapıların en son sorulduğu alan.
@@ -202,6 +208,7 @@ impl Live {
             show_things: true,
             mods: Default::default(),
             rust: None,
+            staff: Vec::new(),
             patience: PATIENCE,
             asked_places: [[0; 4]; 3],
             backups: Backups::default(),
@@ -616,6 +623,12 @@ impl Shell {
                     self.take_harms(Recorder::Broken { reason }, Vec::new());
                     return;
                 }
+                // Yazılamayan ayarın gerçek hâli gösterilsin.
+                if let Some(Wait::SettingsSaved(file)) = wait {
+                    self.tell(message);
+                    self.open_settings(file);
+                    return;
+                }
                 if let Some(Wait::Versions(software)) = wait {
                     // Boş liste "alınamadı" demek; kullanıcı isteyince yeniden sorulur.
                     live.versions.insert(software, Vec::new());
@@ -680,6 +693,9 @@ impl Shell {
             }
             (Reply::Places { places }, Some(Wait::Places(dim))) => live.places[dim] = places,
             (Reply::Things { things }, Some(Wait::Things)) => live.things = things,
+            (Reply::Staff { staff }, Some(Wait::Staff)) => live.staff = staff,
+            (Reply::Done, Some(Wait::StaffSet)) => self.ask_staff(),
+            (Reply::Done, Some(Wait::SettingsSaved(file))) => self.open_settings(file),
             (Reply::RustSettings { settings }, Some(Wait::RustSettings)) => {
                 self.take_rust(settings);
             }
@@ -911,6 +927,7 @@ impl Shell {
             live.things.clear();
             live.mods = Default::default();
             live.rust = None;
+            live.staff.clear();
             live.patience = PATIENCE;
             live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
@@ -997,6 +1014,7 @@ impl Shell {
             self.dim = 0;
             self.ask_mods();
             self.ask_rust();
+            self.ask_staff();
             if !for_rust(self.page) {
                 self.page = Page::Map;
             }

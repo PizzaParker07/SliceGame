@@ -125,6 +125,7 @@ fn heading(size: f32, text: impl Into<SharedString>) -> Div {
     div()
         .relative()
         .text_size(px(size))
+        .line_height(px(size * 1.3))
         .font_weight(FontWeight::BOLD)
         .child(text.into())
 }
@@ -205,12 +206,11 @@ impl Shell {
         .detach();
     }
 
-    fn open_settings(&mut self, file: String) {
+    pub fn open_settings(&mut self, file: String) {
         let Some(live) = &mut self.live else { return };
         let Some(server) = live.current.clone() else {
             return;
         };
-        live.mods.settings = None;
         live.ask(
             Ask::PluginSettings {
                 server,
@@ -244,19 +244,12 @@ impl Shell {
         let (file, stamp) = (open.file.clone(), open.stamp.clone());
         live.ask(
             Ask::SavePluginSettings {
-                server: server.clone(),
+                server,
                 file: file.clone(),
                 text,
                 stamp,
             },
-            Wait::Other,
-        );
-        live.ask(
-            Ask::PluginSettings {
-                server,
-                file: file.clone(),
-            },
-            Wait::PluginSettings(file),
+            Wait::SettingsSaved(file),
         );
     }
 

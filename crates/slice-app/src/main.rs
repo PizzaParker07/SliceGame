@@ -24,6 +24,7 @@ mod setup;
 mod shell;
 mod solid;
 mod sound;
+mod staff;
 mod tiles;
 mod typing;
 mod ui;
