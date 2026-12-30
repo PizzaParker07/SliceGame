@@ -98,7 +98,8 @@ async fn bench(change: impl FnOnce(&mut Config)) -> Bench {
     let home = Home::new();
     let mut config = Config {
         sources: sources().await,
-        stop_after: Duration::from_secs(5),
+        stop_after: Duration::from_secs(4),
+        local_only: true,
         ..Config::new(home.0.clone())
     };
     change(&mut config);
@@ -170,6 +171,68 @@ impl Bench {
         let ended = timeout(Duration::from_secs(30), wait).await;
         assert!(ended.is_ok(), "gelmedi, son durumlar: {seen:?}");
         seen
+    }
+
+    /// Kurulmuş, kapalı sunucu. `order`: sahte sunucuya ne yapacağı.
+    async fn installed(&mut self, name: &str, order: &str) -> ServerId {
+        let id = self.create(new_server(name)).await.unwrap();
+        let states = self.until(&id, settled).await;
+        assert_eq!(states.last(), Some(&State::Stopped), "{states:?}");
+        fs::write(self.folder(&id).join("sahte.txt"), order).unwrap();
+        id
+    }
+
+    async fn start(&mut self, id: &ServerId) -> State {
+        let start = Ask::Start { server: id.clone() };
+        self.service.answer(start).await.unwrap();
+        let states = self.until(id, |s| !matches!(s, State::Starting)).await;
+        states.last().unwrap().clone()
+    }
+
+    async fn stop(&mut self, id: &ServerId) -> State {
+        let stop = Ask::Stop { server: id.clone() };
+        self.service.answer(stop).await.unwrap();
+        let states = self.until(id, |s| !matches!(s, State::Stopping)).await;
+        states.last().unwrap().clone()
+    }
+
+    fn folder(&self, id: &ServerId) -> PathBuf {
+        self.home.0.join("servers").join(&id.0)
+    }
+
+    fn read(&self, id: &ServerId, file: &str) -> String {
+        fs::read_to_string(self.folder(id).join(file)).unwrap_or_default()
+    }
+
+    async fn type_in(&self, id: &ServerId, line: &str) {
+        let ask = Ask::Console {
+            server: id.clone(),
+            line: line.into(),
+        };
+        self.service.answer(ask).await.unwrap();
+    }
+
+    async fn lines(&self, id: &ServerId) -> Vec<Line> {
+        let ask = Ask::History {
+            server: id.clone(),
+            limit: 5000,
+        };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::History { lines } => lines,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Konsolda böyle bir satır çıkana kadar bekler.
+    async fn line(&self, id: &ServerId, text: &str) -> Line {
+        for _ in 0..200 {
+            let lines = self.lines(id).await;
+            if let Some(line) = lines.into_iter().find(|line| line.text.contains(text)) {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("\"{text}\" gelmedi: {:#?}", self.lines(id).await);
     }
 
     fn installs(&self) -> usize {
@@ -341,4 +404,171 @@ async fn wrong_requests_are_refused() {
     ] {
         assert!(b.service.answer(ask.clone()).await.is_err(), "{ask:?}");
     }
+}
+
+#[tokio::test]
+async fn it_opens_obeys_and_saves_before_closing() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy \"Ağa\"", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+
+    let args = b.read(&id, "args.txt");
+    let args: Vec<&str> = args.lines().collect();
+    let value = |name: &str| {
+        let at = args.iter().position(|arg| *arg == name);
+        args[at.unwrap_or_else(|| panic!("{name} yok: {args:?}")) + 1]
+    };
+    assert_eq!(value("+server.hostname"), "Köy 'Ağa'");
+    assert_eq!(value("+server.seed"), "12345");
+    assert_eq!(value("+server.worldsize"), "1500");
+    assert_eq!(value("+server.maxplayers"), "20");
+    assert_eq!(value("+server.identity"), "dunya");
+    assert_eq!(value("+rcon.ip"), "127.0.0.1");
+    assert_eq!(value("+app.listenip"), "127.0.0.1");
+    assert_eq!(value("+server.autouploadmap"), "false");
+    assert_eq!(value("+server.autouploadmapimages"), "false");
+    assert_eq!(value("+server.port"), b.view(&id).port.to_string());
+    let password = value("+rcon.password").to_owned();
+    assert_eq!(password.len(), 48);
+
+    // Aşamalar ve düzeyler konsolda; motorun ayrıntısı değil.
+    b.line(&id, "Loading Monument Prefabs").await;
+    assert_eq!(b.line(&id, "Missing EnvSync").await.kind, LineKind::Warn);
+    b.type_in(&id, "version").await;
+    b.line(&id, "Protocol: 2638").await;
+    b.type_in(&id, "yok.boyle").await;
+    let line = b.line(&id, "yanıtsız kaldı").await;
+    assert!(line.text.contains("yok.boyle"), "{line:?}");
+    b.type_in(&id, "uzun").await;
+    b.line(&id, "ilk 500 satırı").await;
+    let lines = b.lines(&id).await;
+    assert_eq!(
+        lines.iter().filter(|line| line.text == "satır").count(),
+        500
+    );
+    assert!(!lines.iter().any(|line| line.text.contains("UnityMemory")));
+    assert!(!lines.iter().any(|line| line.text.contains(&password)));
+    let started = lines
+        .iter()
+        .filter(|line| line.text.contains("startup complete"));
+    assert_eq!(started.count(), 1, "satır iki yoldan da kondu");
+
+    // Bağlantı kopsa da konsol geri gelir.
+    b.type_in(&id, "kopar").await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert_eq!(b.read(&id, "kayit.txt"), "server.save\nquit\n");
+
+    // Oyun klasörü başkasınındır diye ikinci açılış da çalışır, parola aynı kalır.
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(b.read(&id, "args.txt").contains(&password));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+#[tokio::test]
+async fn it_can_be_stopped_while_opening_or_stuck() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "yavas").await;
+    let start = Ask::Start { server: id.clone() };
+    b.service.answer(start).await.unwrap();
+    b.until(&id, |s| matches!(s, State::Starting)).await;
+    b.line(&id, "Loading Monument").await;
+    b.type_in(&id, "version").await;
+    b.line(&id, "Açılınca yeniden yazın").await;
+    let asked = std::time::Instant::now();
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert!(asked.elapsed() < Duration::from_secs(3));
+
+    fs::write(b.folder(&id).join("sahte.txt"), "kaydetmez").unwrap();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    b.line(&id, "zorla kapatılıyor").await;
+}
+
+#[tokio::test]
+async fn failures_while_opening_are_explained() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "port-dolu").await;
+    let crashed = |state: State| match state {
+        State::Crashed { reason } => reason,
+        other => panic!("{other:?}"),
+    };
+    let reason = crashed(b.start(&id).await);
+    assert!(reason.contains("28215 portu"), "{reason}");
+
+    fs::write(b.folder(&id).join("sahte.txt"), "coker").unwrap();
+    let reason = crashed(b.start(&id).await);
+    assert!(
+        reason.contains("kod 3") && reason.contains("sahte hata"),
+        "{reason}"
+    );
+
+    let held = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, b.view(&id).port)).unwrap();
+    let reason = crashed(b.start(&id).await);
+    assert!(reason.contains("başka bir program"), "{reason}");
+    drop(held);
+
+    // Bozuk dosyalar bir sonraki başlatmada onarılır.
+    fs::write(b.folder(&id).join("sahte.txt"), "bozuk").unwrap();
+    let reason = crashed(b.start(&id).await);
+    assert!(reason.contains("onarılır"), "{reason}");
+    assert_eq!(b.installs(), 1);
+    fs::write(b.folder(&id).join("sahte.txt"), "").unwrap();
+    let start = Ask::Start { server: id.clone() };
+    b.service.answer(start).await.unwrap();
+    b.until(&id, settled).await;
+    assert_eq!(b.installs(), 2);
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+/// Servis çökerse sunucu yaşar; yenisi onu tanır ve kaydettirip kapatır.
+#[tokio::test]
+async fn a_server_left_behind_is_saved_and_closed() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    // Çöken servisin yaptığını taklit: süreç servisten bağımsız açılır.
+    let args = ["+rcon.port", "28999", "+rcon.password", "0123"];
+    let folder = b.folder(&id);
+    let game = b.home.0.join("rust").join(if cfg!(windows) {
+        "RustDedicated.exe"
+    } else {
+        "RustDedicated"
+    });
+    let mut child = std::process::Command::new(game)
+        .args(args)
+        .current_dir(&folder)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    fs::write(
+        folder.join("slice-rcon.json"),
+        r#"{"port":28999,"query":1,"password":"0123"}"#,
+    )
+    .unwrap();
+    let pid = sysinfo::Pid::from_u32(child.id());
+    let mut system = sysinfo::System::new().unwrap();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    let started = system.process(pid).unwrap().start_time();
+    let record = format!(r#"{{"pid":{},"started":{started}}}"#, child.id());
+    fs::write(folder.join("slice-calisan.json"), record).unwrap();
+
+    let service = Service::open(Config {
+        stop_after: Duration::from_secs(4),
+        local_only: true,
+        ..Config::new(b.home.0.clone())
+    })
+    .unwrap();
+    b.events = service.events();
+    b.service = service;
+    let State::Crashed { reason } = b.view(&id).state else {
+        panic!("{:?}", b.view(&id).state);
+    };
+    assert!(reason.contains("arkada hâlâ açık"), "{reason}");
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert_eq!(b.read(&id, "kayit.txt"), "quit\n");
+    child.wait().unwrap();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    b.service.shutdown().await;
+    assert_eq!(b.view(&id).state, State::Stopped);
 }

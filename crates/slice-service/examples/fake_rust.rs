@@ -3,8 +3,18 @@
 //!
 //! SteamCMD iken davranışını kurulum klasörünün yanındaki `sahte-steam.txt` belirler, sonra o
 //! klasöre kendisini `RustDedicated` adıyla kopyalar.
+//!
+//! Sunucu iken davranışını çalışma dizinindeki `sahte.txt` belirler; argümanlarını `args.txt`,
+//! kaydettiğini `kayit.txt` dosyasına yazar.
 
-use std::{fs, path::Path, process::exit, time::Duration};
+use std::{fs, io::Write, path::Path, process::exit, sync::Arc, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::{broadcast, watch};
+use tokio_tungstenite::tungstenite::{
+    Message,
+    handshake::server::{ErrorResponse, Request, Response},
+};
 
 const GAME: &str = if cfg!(windows) {
     "RustDedicated.exe"
@@ -18,6 +28,144 @@ fn main() {
         std::thread::sleep(Duration::from_secs(60));
     } else if args.iter().any(|arg| arg == "+app_update") {
         steam(&args);
+    } else {
+        tokio::runtime::Runtime::new().unwrap().block_on(game(args));
+    }
+}
+
+struct Game {
+    /// Bağlı konsollara giden iletiler.
+    console: broadcast::Sender<String>,
+    ready: watch::Sender<bool>,
+    order: String,
+}
+
+fn message(id: i64, kind: &str, text: &str) -> String {
+    serde_json::json!({"Message": text, "Identifier": id, "Type": kind, "Stacktrace": ""})
+        .to_string()
+}
+
+impl Game {
+    fn log(&self, kind: &str, text: &str) {
+        println!("{text}");
+        let _ = self.console.send(message(0, kind, text));
+    }
+
+    /// Komutun yanıtları; bilinmeyene hiç yoktur.
+    fn answer(&self, id: i64, command: &str) -> Vec<String> {
+        let one = |text: &str| vec![message(id, "Generic", text)];
+        match command {
+            "server.save" | "quit" => {
+                let mut file = fs::File::options()
+                    .create(true)
+                    .append(true)
+                    .open("kayit.txt")
+                    .unwrap();
+                writeln!(file, "{command}").unwrap();
+                ["Saved 987 ents", "Saving complete", ""]
+                    .map(|text| message(id, "Generic", text))
+                    .into()
+            }
+            "uzun" => one(&"satır\n".repeat(2000)),
+            "version" => one("Protocol: 2638.291.1\nBranch: release"),
+            _ => Vec::new(),
+        }
+    }
+}
+
+async fn game(args: Vec<String>) {
+    fs::write("args.txt", args.join("\n")).unwrap();
+    assert!(Path::new("Bundles/Bundles").is_file());
+    let order = fs::read_to_string("sahte.txt").unwrap_or_default();
+    let order = order.trim().to_owned();
+    println!("[UnityMemory] motorun ayrıntısı");
+    println!("Bootstrap Startup");
+    let forever = || std::future::pending::<()>();
+    if order == "bozuk" {
+        println!("Couldn't load root AssetBundle - /x/Bundles/Bundles");
+        return forever().await;
+    }
+    let port = after(&args, "+rcon.port").unwrap();
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    println!("WebSocket RCON Started on 127.0.0.1:{port}");
+    let game = Arc::new(Game {
+        console: broadcast::channel(1024).0,
+        ready: watch::channel(false).0,
+        order,
+    });
+    let password = after(&args, "+rcon.password").unwrap().to_owned();
+    let shared = game.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(client(shared.clone(), socket, password.clone()));
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    game.log("Generic", "[2.5s] Loading Monument Prefabs");
+    match game.order.as_str() {
+        "port-dolu" => {
+            println!("Couldn't create server on port 28215 (Startup Error)");
+            return forever().await;
+        }
+        "yavas" => return forever().await,
+        "coker" => {
+            println!("NullReferenceException: sahte hata");
+            exit(3);
+        }
+        _ => {}
+    }
+    game.log("Warning", "Missing EnvSync - creating");
+    game.log("Generic", "Server startup complete");
+    game.ready.send_replace(true);
+    forever().await;
+}
+
+async fn client(game: Arc<Game>, socket: tokio::net::TcpStream, password: String) {
+    #[allow(clippy::result_large_err)] // Kütüphanenin istediği imza.
+    let check = |request: &Request, response: Response| {
+        if request.uri().path() == format!("/{password}") {
+            Ok(response)
+        } else {
+            Err(ErrorResponse::new(None))
+        }
+    };
+    let Ok(socket) = tokio_tungstenite::accept_hdr_async(socket, check).await else {
+        return;
+    };
+    let (mut send, mut receive) = socket.split();
+    let mut console = game.console.subscribe();
+    let mut ready = game.ready.subscribe();
+    loop {
+        tokio::select! {
+            Ok(text) = console.recv() => {
+                if send.send(Message::text(text)).await.is_err() {
+                    return;
+                }
+            }
+            Some(Ok(Message::Text(text))) = receive.next(), if *ready.borrow() => {
+                let asked: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let id = asked["Identifier"].as_i64().unwrap();
+                let command = asked["Message"].as_str().unwrap();
+                if command == "kopar" {
+                    return;
+                }
+                if game.order == "kaydetmez" && matches!(command, "server.save" | "quit") {
+                    continue;
+                }
+                for text in game.answer(id, command) {
+                    if send.send(Message::text(text)).await.is_err() {
+                        return;
+                    }
+                }
+                if command == "quit" {
+                    exit(0);
+                }
+            }
+            _ = ready.changed() => {}
+            else => return,
+        }
     }
 }
 
