@@ -250,14 +250,23 @@ Kod: `carbon.rs` (sunucunun `carbon/` klasörü: kurmak, eklenti dosyası, ayar,
 - **Hatalar:** Carbon'un satırlarından okunur. Açılıştakiler RCON'dan önce sürecin çıktısına, sonrakiler RCON konsoluna, `c.reload` sonrasındakiler komutun yanıtına gelir; üçüne de bakılır. Satırın başı aranır, sohbete aynı sözü yazmak hata göstermez.
 - **Windows:** `winhttp.dll` ve `doorstop_config.ini` ortak oyun klasöründe durur, `enabled = false`. Yalnız Carbon'lu sunucu `--doorstop-enabled true` ile açar.
 - **Ağ yokken:** `Framework` en çok 3 saniye bekler, kurulu sürümü yine söyler; yeni sürüm bilinmiyorsa boştur.
-- **Örnekler:** `crates/slice-service/tests/carbon-ornek/`: çalışan `SliceDeneme.cs` ve bilerek bozuk `SliceBozuk.cs`.
+- **Örnekler:** `crates/slice-service/tests/carbon-ornek/`: çalışan `SliceDeneme.cs`, bilerek bozuk `SliceBozuk.cs`, çarpanları ölçen `SliceOlcu.cs`.
 - **uMod/OxideMod bağlı değil** (koşullar aşağıda).
 
 Denenen: gerçek sunucu 2638 ve gerçek paketle Linux'ta `tests/gercek_carbon.rs` (kurma, ekleme, canlı ayar, derleme hatası ve düzelmesi, kapatma, kaldırma). Denenmeyen: GitHub'ın gerçek yayım bilgisi (bu ortamda kapalı, belgesindeki biçimle yazıldı), gerçek Windows, gerçek oyuncu.
 
-### Modüller (kod yok)
+### Çarpanlar
 
-Gerçek sunucuda komutla denendi: `StackManager` (`GlobalMultiplier` 2 iken odun yığını 1000'den 2000'e), `GatherManager` (1,5 iken 100 odun 150). Açıkken değişir: `carbon/modules/<Ad>/config.json` yazılır, `c.loadmodule <Ad>`; `StackManager` ayrıca `c.setmodule <Ad> 0` ve `1` ister. `Whitelist`: `c.usergroup add <steamid> whitelisted`; listede olmayanın geri çevrildiği oyuncu olmadan denenemedi.
+Carbon'un iki modülü, `Ask::Modules` ve `Ask::SetModules`: toplama (`GatherManager`) ve yığın (`StackManager`), 1..=100. Dosyaları `carbon/modules/<Ad>/config.json`.
+
+- Toplama, dosyadaki dört bölümün `*` değerini birlikte yazar: `Gather`, `Pickup`, `Quarry`, `Excavator`. Okurken `Gather`'ınki gösterilir. Tohumlar ve kafatasları Carbon'un varsayılanında 1'dir, `StackManager` de suyu atlar; öyle kalır.
+- 1 yazılınca modül kapanır. Kullanıcı eşya ya da tür başına başka değer yazdıysa açık kalır, o değerlere dokunulmaz. Bozuk dosya değiştirilmez.
+- Açık sunucuda sıra: `c.setmodule <Ad> 0`, dosya, `c.loadmodule <Ad>`, `c.setmodule <Ad> 1`. Carbon her açıp kapatmada bellektekini dosyaya yazdığı için dosya kapatmadan sonra değişir. Sunucu açılırken komut dinlemez, istek hata döner.
+- Gerçek sunucuda `SliceOlcu.cs` ile ölçüldü: açılışta 3 ve 2 iken 100 odun 300, odun yığını 2000; canlı değişince 150 ve 5000; ikisi de 1 olunca 100 ve 1000. Yerden alma, taş ocağı ve kazıcı ayrıca ölçülmedi. Gerçek oyuncuyla denenmedi.
+
+### İzin listesi: denenmedi, kapalı
+
+Carbon'un `Whitelist` modülüyle yapılabilir (`c.usergroup add <steamid> whitelisted`), ama listede olmayanın geri çevrildiği gerçek oyuncu olmadan denenemedi. Denenene kadar açılmayacak; Rust sunucusunda izin listesi yok.
 
 ## Eklentiler: araştırma
 
@@ -310,4 +319,4 @@ Oyun, botların davranışını da **çalışma dizininden** okuyor: `cfg/ai/` (
 2. **Harita** (`claude/rust-map`, yeni crate `slice-rustmap`): `.map` okuyucu, 2B karo, sonra 3B arazi.
 3. **Arayüz**: ana sohbet.
 
-Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, Carbon modülleri, Rust+ portunu isteyene açmak. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.
+Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, izin listesi, Rust+ portunu isteyene açmak. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.

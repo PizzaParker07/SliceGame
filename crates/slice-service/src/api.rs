@@ -274,7 +274,9 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Framework { .. }
                             | Ask::ReadPlugin { .. }
                             | Ask::PluginSettings { .. }
-                            | Ask::SavePluginSettings { .. },
+                            | Ask::SavePluginSettings { .. }
+                            | Ask::Modules { .. }
+                            | Ask::SetModules { .. },
                         ..
                     }) => {
                         let (service, answers) = (api.service.clone(), answers.clone());

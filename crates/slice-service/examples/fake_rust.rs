@@ -7,7 +7,15 @@
 //! Sunucu iken davranışını çalışma dizinindeki `sahte.txt` belirler; argümanlarını `args.txt`,
 //! kaydettiğini `kayit.txt` dosyasına yazar.
 
-use std::{fs, io::Write, path::Path, process::exit, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::Path,
+    process::exit,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{broadcast, watch};
@@ -232,6 +240,9 @@ impl Game {
                 BROKEN.iter().for_each(|line| self.log("Error", line));
                 Vec::new()
             }
+            _ if command.starts_with("c.setmodule ") || command.starts_with("c.loadmodule ") => {
+                one(&module(command))
+            }
             // Gerçeği de yeniden yüklemenin satırlarını yanıt olarak verir.
             _ if command.starts_with("c.reload ") => {
                 fs::write("yeniden.txt", command).unwrap();
@@ -242,6 +253,33 @@ impl Game {
             _ => Vec::new(),
         }
     }
+}
+
+/// Carbon gibi: açıp kapatınca bellektekini dosyaya yazar, dosyayı yalnız istenince okur.
+fn module(command: &str) -> String {
+    static KEPT: Mutex<BTreeMap<String, serde_json::Value>> = Mutex::new(BTreeMap::new());
+    let words: Vec<&str> = command.split(' ').collect();
+    let args: Vec<String> = std::env::args().collect();
+    let root = after(&args, "-carbon.rootdir").unwrap();
+    let path = Path::new(root).join(format!("modules/{}/config.json", words[1]));
+    let read = || {
+        let text = fs::read_to_string(&path).unwrap_or("{}".into());
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    let mut kept = KEPT.lock().unwrap();
+    let json = kept.entry(words[1].into()).or_insert_with(read);
+    if words[0] == "c.loadmodule" {
+        *json = read();
+        return format!("Reloaded '{}' module config & data.", words[1]);
+    }
+    let on = words[2] == "1";
+    if json["Enabled"] == on {
+        return format!("{} is already set.", words[1]);
+    }
+    json["Enabled"] = on.into();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, json.to_string()).unwrap();
+    format!("{} marked.", words[1])
 }
 
 /// Carbon'un gerçek satırları.

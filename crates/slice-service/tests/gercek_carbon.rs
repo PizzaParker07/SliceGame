@@ -16,6 +16,7 @@ use slice_service::{Config, Service, install::Sources};
 use tokio::{sync::broadcast::Receiver, time::timeout};
 
 const PLUGIN: &str = include_str!("carbon-ornek/SliceDeneme.cs");
+const MEASURE: &str = include_str!("carbon-ornek/SliceOlcu.cs");
 const BROKEN: &str = include_str!("carbon-ornek/SliceBozuk.cs");
 
 struct Bench {
@@ -86,6 +87,25 @@ impl Bench {
             Reply::Plugins { plugins, .. } => plugins.into_iter().next().unwrap(),
             other => panic!("{other:?}"),
         }
+    }
+
+    async fn multiply(&mut self, gather: f32, stack: f32, said: &'static str) {
+        let server = self.id.clone();
+        let change = ModuleChange {
+            gather: Some(gather),
+            stack: Some(stack),
+        };
+        self.ask(Ask::SetModules { server, change }).await;
+        self.measure(said).await;
+    }
+
+    async fn measure(&mut self, said: &'static str) {
+        self.ask(Ask::Console {
+            server: self.id.clone(),
+            line: "slice.olcu".into(),
+        })
+        .await;
+        self.line(said).await;
     }
 
     async fn add(&mut self, path: &Path) {
@@ -165,6 +185,19 @@ async fn carbon_runs_in_the_real_game() {
     fs::write(&file, PLUGIN).unwrap();
     b.add(&file).await;
 
+    // Ayarlanmış açılır: Carbon eksik ayarları kendisi tamamlamalı.
+    let measure = home.join("olcu.cs");
+    fs::write(&measure, MEASURE).unwrap();
+    b.add(&measure).await;
+    b.ask(Ask::SetModules {
+        server: server(),
+        change: ModuleChange {
+            gather: Some(3.0),
+            stack: Some(2.0),
+        },
+    })
+    .await;
+
     b.ask(Ask::Start { server: server() }).await;
     b.state(|s| matches!(s, State::Running { .. })).await;
     // Açılışın ilk satırları konsolda gösterilmez, Carbon'un kendi kaydındadır.
@@ -181,6 +214,34 @@ async fn carbon_runs_in_the_real_game() {
         plugin.on && plugin.settings && plugin.trouble.is_none(),
         "{plugin:?}"
     );
+
+    // Çarpanlar: açılışta, canlı değişince, yalnız biri ve ikisi de kapanınca.
+    b.measure("yigin 2000 su 2147483647 toplama 300 kafatasi 100.")
+        .await;
+    b.multiply(
+        1.5,
+        5.0,
+        "yigin 5000 su 2147483647 toplama 150 kafatasi 100.",
+    )
+    .await;
+    b.multiply(
+        1.0,
+        5.0,
+        "yigin 5000 su 2147483647 toplama 100 kafatasi 100.",
+    )
+    .await;
+    b.multiply(
+        1.0,
+        1.0,
+        "yigin 1000 su 2147483647 toplama 100 kafatasi 100.",
+    )
+    .await;
+    b.multiply(
+        2.0,
+        1.0,
+        "yigin 1000 su 2147483647 toplama 200 kafatasi 100.",
+    )
+    .await;
 
     // Ayar canlı değişir.
     let name = "SliceDeneme.cs".to_owned();

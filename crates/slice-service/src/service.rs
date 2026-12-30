@@ -189,6 +189,8 @@ pub struct Instance {
     offers: Mutex<Vec<modrinth::Plan>>,
     /// Carbon eklentilerinin son hataları. Yalnızca Rust.
     pub troubles: Mutex<crate::carbon::Troubles>,
+    /// Rust: modül ayarları sırayla değişsin.
+    pub modules: tokio::sync::Mutex<()>,
     pub harms: Harms,
     pub rules: Rules,
 }
@@ -771,7 +773,9 @@ impl Service {
             | Ask::ReadPlugin { server, .. }
             | Ask::AddPlugin { server, .. }
             | Ask::PluginSettings { server, .. }
-            | Ask::SavePluginSettings { server, .. } => self.instance(server).ok(),
+            | Ask::SavePluginSettings { server, .. }
+            | Ask::Modules { server }
+            | Ask::SetModules { server, .. } => self.instance(server).ok(),
             _ => None,
         };
         let result = self.carry_out(ask).await;
@@ -844,6 +848,8 @@ impl Service {
             | Ask::ReadPlugin { .. }
             | Ask::AddPlugin { .. }
             | Ask::PluginSettings { .. }
+            | Ask::Modules { .. }
+            | Ask::SetModules { .. }
             // `carbon_answer` karşıladı.
             | Ask::SavePluginSettings { .. } => Err("Bu istek karşılanamadı.".into()),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
@@ -992,6 +998,7 @@ impl Service {
             shown_plugins: Mutex::default(),
             offers: Mutex::default(),
             troubles: Mutex::default(),
+            modules: Default::default(),
             harms: Harms::default(),
             rules: Rules::default(),
             folder,
@@ -1684,6 +1691,7 @@ fn load(
         shown_plugins: Mutex::default(),
         offers: Mutex::default(),
         troubles: Mutex::default(),
+        modules: Default::default(),
         harms: Harms::default(),
         rules: Rules::default(),
         folder,

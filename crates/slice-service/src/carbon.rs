@@ -14,6 +14,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{Result, files};
@@ -91,6 +92,22 @@ impl Candidate {
 }
 
 /// Düz ve küçük dosya. Bağ, klasör ya da aygıt okunmaz; boy okurken de sınırlıdır.
+/// Carbon'la gelen, ekranda gösterdiğimiz modüller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Module {
+    Gather,
+    Stack,
+}
+
+impl Module {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gather => "GatherManager",
+            Self::Stack => "StackManager",
+        }
+    }
+}
+
 fn small_file(path: &Path, most: u64) -> Result<Vec<u8>> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let fail = |e: std::io::Error| format!("\"{name}\" okunamadı: {e}");
@@ -376,6 +393,88 @@ impl Carbon {
         if old.as_ref() == Some(&*json) {
             return Ok(());
         }
+        let folder = path.parent().unwrap_or(&self.root);
+        fs::create_dir_all(folder).map_err(|e| format!("Klasör açılamadı: {e}"))?;
+        let text = serde_json::to_vec_pretty(json).map_err(|e| e.to_string())?;
+        files::write_atomic(&path, &text)
+    }
+
+    /// Dosyadaki çarpan. Modül kapalıysa 1'dir.
+    pub fn module(&self, module: Module) -> Result<f32> {
+        let json = self.module_file(module)?;
+        let value = match module {
+            Module::Gather => &json["Config"]["Gather"]["*"],
+            Module::Stack => &json["Config"]["GlobalMultiplier"],
+        };
+        let on = json["Enabled"] == true;
+        Ok(value.as_f64().filter(|_| on).unwrap_or(1.0) as f32)
+    }
+
+    /// Çarpan değişince dosyanın alacağı hâl. `None`: zaten öyle.
+    pub fn module_with(&self, module: Module, value: f32) -> Result<Option<Value>> {
+        if !(1.0..=100.0).contains(&value) {
+            return Err("Çarpan 1 ile 100 arasında olmalı.".into());
+        }
+        let old = self.module_file(module)?;
+        let mut new = old.clone();
+        // Dosyada 1.1 yazsın, 1.10000002384 değil.
+        let number: f64 = value.to_string().parse().map_err(|_| "Çarpan okunamadı.")?;
+        let config = object(&mut object(&mut new)["Config"]);
+        let own = match module {
+            Module::Gather => {
+                let mut own = false;
+                for kind in ["Gather", "Pickup", "Quarry", "Excavator"] {
+                    let kind = object(&mut config[kind]);
+                    own |= kind.as_object().is_some_and(|items| {
+                        items.iter().any(|(name, v)| name != "*" && !is_one(v))
+                    });
+                    kind["*"] = number.into();
+                }
+                own
+            }
+            Module::Stack => {
+                config["GlobalMultiplier"] = number.into();
+                // Carbon bunları yalnızca dosyayı kendisi kurarken yazar.
+                if !config["Blacklist"].is_array() {
+                    config["Blacklist"] =
+                        serde_json::json!(["water", "water.salt", "water.radioactive"]);
+                }
+                let filled = |v: &Value| v.as_object().is_some_and(|items| !items.is_empty());
+                let categories = config["Categories"].as_object();
+                filled(&config["Items"]) || categories.is_some_and(|c| !c.values().all(is_one))
+            }
+        };
+        // Kullanıcının eşya başına yazdıkları varsa modül 1'de de çalışmayı sürdürür.
+        new["Enabled"] = (value != 1.0 || (own && old["Enabled"] == true)).into();
+        Ok((new != old).then_some(new))
+    }
+
+    fn module_path(&self, module: Module) -> PathBuf {
+        self.root
+            .join("modules")
+            .join(module.name())
+            .join("config.json")
+    }
+
+    /// Dosya yoksa boş nesne: Carbon eksikleri kendi varsayılanıyla doldurur.
+    fn module_file(&self, module: Module) -> Result<Value> {
+        let path = self.module_path(module);
+        if !path.exists() {
+            return Ok(serde_json::json!({}));
+        }
+        let bytes = small_file(&path, MOST_SETTINGS)?;
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let json = serde_json::from_slice(text).ok().filter(Value::is_object);
+        json.ok_or_else(|| {
+            format!(
+                "carbon/modules/{}/config.json bozuk, değiştirilmedi.",
+                module.name()
+            )
+        })
+    }
+
+    pub fn save_module(&self, module: Module, json: &Value) -> Result<()> {
+        let path = self.module_path(module);
         let folder = path.parent().unwrap_or(&self.root);
         fs::create_dir_all(folder).map_err(|e| format!("Klasör açılamadı: {e}"))?;
         let text = serde_json::to_vec_pretty(json).map_err(|e| e.to_string())?;
@@ -749,6 +848,18 @@ impl Troubles {
     }
 }
 
+/// Nesne değilse boş nesneyle değiştirir.
+fn object(value: &mut Value) -> &mut Value {
+    if !value.is_object() {
+        *value = serde_json::json!({});
+    }
+    value
+}
+
+fn is_one(value: &Value) -> bool {
+    value.as_f64() == Some(1.0)
+}
+
 fn stem(file: &str) -> &str {
     file.strip_suffix(".cs").unwrap_or(file)
 }
@@ -909,6 +1020,42 @@ namespace Oxide.Plugins
         );
         fs::remove_file(place.0.join("carbon/managed/Carbon.Preloader.dll")).unwrap();
         assert_eq!(carbon.launch(Path::new("/oyun")), Launch::default());
+    }
+
+    #[test]
+    fn multipliers_leave_the_users_own_numbers() {
+        let place = Place::new();
+        let carbon = Carbon::new(&place.0);
+        let set = |module, value| {
+            let json = carbon.module_with(module, value).unwrap();
+            json.inspect(|json| carbon.save_module(module, json).unwrap())
+        };
+        assert_eq!(carbon.module(Module::Stack), Ok(1.0));
+        assert!(carbon.module_with(Module::Stack, 0.5).is_err());
+        assert!(carbon.module_with(Module::Stack, f32::NAN).is_err());
+
+        let stack = set(Module::Stack, 1.1).unwrap();
+        assert_eq!(stack["Config"]["GlobalMultiplier"].to_string(), "1.1");
+        assert_eq!(stack["Config"]["Blacklist"][0], "water");
+        assert_eq!(carbon.module(Module::Stack), Ok(1.1));
+        assert_eq!(set(Module::Stack, 1.1), None);
+        assert_eq!(set(Module::Stack, 1.0).unwrap()["Enabled"], false);
+
+        let own = r#"{"Enabled": true, "Config": {"Gather": {"*": 2, "wood": 5}}, "Version": "7"}"#;
+        fs::create_dir_all(place.0.join("carbon/modules/GatherManager")).unwrap();
+        let file = place.0.join("carbon/modules/GatherManager/config.json");
+        fs::write(&file, own).unwrap();
+        let gather = set(Module::Gather, 1.0).unwrap();
+        assert_eq!(gather["Config"]["Gather"]["wood"], 5);
+        assert_eq!(gather["Config"]["Quarry"]["*"], 1.0);
+        assert_eq!(
+            (&gather["Enabled"], &gather["Version"]),
+            (&true.into(), &"7".into())
+        );
+
+        fs::write(&file, "{ bozuk").unwrap();
+        assert!(carbon.module_with(Module::Gather, 2.0).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{ bozuk");
     }
 
     fn package(entries: &[(&str, &str)]) -> Vec<u8> {

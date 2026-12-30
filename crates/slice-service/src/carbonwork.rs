@@ -10,11 +10,13 @@ use std::{
 };
 
 use serde::Deserialize;
-use slice_proto::{Ask, BackupReason, Event, Framework, Game, Plugin, Reply, ServerId};
+use slice_proto::{
+    Ask, BackupReason, Event, Framework, Game, ModuleChange, Modules, Plugin, Reply, ServerId,
+};
 
 use crate::{
     Result,
-    carbon::{Candidate, Carbon, Installed, Version},
+    carbon::{Candidate, Carbon, Installed, Module, Version},
     files,
     install::{Download, Hash, Web},
     plugwork::changeable,
@@ -207,7 +209,9 @@ impl Service {
             | Ask::ReadPlugin { server, .. }
             | Ask::AddPlugin { server, .. }
             | Ask::PluginSettings { server, .. }
-            | Ask::SavePluginSettings { server, .. } => (server, true),
+            | Ask::SavePluginSettings { server, .. }
+            | Ask::Modules { server }
+            | Ask::SetModules { server, .. } => (server, true),
             _ => return None,
         };
         let instance = match self.instance(server) {
@@ -366,12 +370,92 @@ impl Service {
                 }
                 Ok(Reply::Done)
             }
+            Ask::Modules { .. } => {
+                needs_carbon(&instance)?;
+                let modules = off_thread(move || modules(&instance.carbon())).await?;
+                Ok(Reply::Modules { modules })
+            }
+            Ask::SetModules { change, .. } => self.set_modules(server, instance, change).await,
             _ => Err(
                 "Rust eklentileri henüz bir mağazadan aranamıyor. Eklentiyi bilgisayarınızdaki \
                       `.cs` dosyasından ekleyin."
                     .into(),
             ),
         }
+    }
+
+    async fn set_modules(
+        &self,
+        server: &ServerId,
+        instance: Arc<Instance>,
+        change: ModuleChange,
+    ) -> Result<Reply> {
+        self.not_closing()?;
+        let _turn = instance.modules.lock().await;
+        ready_to_change(&instance)?;
+        needs_carbon(&instance)?;
+        let carbon = instance.carbon();
+        // Biri geçersizse hiçbiri değişmesin.
+        let mut wanted = Vec::new();
+        for (module, value) in [
+            (Module::Gather, change.gather),
+            (Module::Stack, change.stack),
+        ] {
+            if let Some(value) = value
+                && let Some(json) = carbon.module_with(module, value)?
+            {
+                wanted.push((module, json));
+            }
+        }
+        for (module, json) in wanted {
+            if instance.is_open() {
+                self.change_live(server, &carbon, module, &json).await?;
+            } else {
+                carbon.save_module(module, &json)?;
+            }
+        }
+        let modules = modules(&carbon)?;
+        instance.tell(Some(Event::Modules {
+            server: server.clone(),
+            modules,
+        }));
+        Ok(Reply::Done)
+    }
+
+    /// Carbon her açıp kapatmada bellektekini dosyaya yazar. Bu yüzden önce kapatılır, sonra dosya
+    /// değişir ve okutulur, en son açılır.
+    async fn change_live(
+        &self,
+        server: &ServerId,
+        carbon: &Carbon,
+        module: Module,
+        json: &serde_json::Value,
+    ) -> Result<()> {
+        let name = module.name();
+        let ask = async |command: String| {
+            let answer = self.ask_rust(server, command).await?;
+            if answer.starts_with("Couldn't find that module") {
+                return Err(format!("Carbon'un bu yapımında {name} modülü yok."));
+            }
+            Ok(())
+        };
+        ask(format!("c.setmodule {name} 0")).await?;
+        let mut closed = json.clone();
+        closed["Enabled"] = false.into();
+        let result = async {
+            carbon.save_module(module, &closed)?;
+            ask(format!("c.loadmodule {name}")).await?;
+            if json["Enabled"] == true {
+                ask(format!("c.setmodule {name} 1")).await?;
+            }
+            Ok(())
+        };
+        let result = result.await;
+        if result.is_err() {
+            // Yarıda kaldı; istenen hâl sonraki açılışta geçerli olsun.
+            carbon.save_module(module, json)?;
+        }
+        result
     }
 
     /// Ekranda gösterilecek sürüm. Yanıt gecikirse son bilinen; soru arkada sürer, sonraki
@@ -448,6 +532,20 @@ fn ready_to_change(instance: &Instance) -> Result<()> {
     let data = instance.lock();
     changeable(&data)?;
     not_busy(&data)
+}
+
+fn needs_carbon(instance: &Instance) -> Result<()> {
+    if installed(instance).is_none() {
+        return Err("Bu ayar için önce Carbon kurulmalı.".into());
+    }
+    Ok(())
+}
+
+fn modules(carbon: &Carbon) -> Result<Modules> {
+    Ok(Modules {
+        gather: carbon.module(Module::Gather)?,
+        stack: carbon.module(Module::Stack)?,
+    })
 }
 
 fn must_be_closed(instance: &Instance) -> Result<()> {
