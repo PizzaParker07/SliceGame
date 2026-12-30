@@ -4,7 +4,8 @@
 Listeyi `cargo tree` verir: yalnız bu hedefte iki programa derlenen crate'ler. İzin verilen
 lisanslardan biriyle kullanılamayan (GPL, AGPL, bilinmeyen) crate varsa hata verir.
 
-Kullanım: python3 lisanslar.py <hedef, ör. aarch64-apple-darwin> <çıktı.txt>
+Kullanım: python3 lisanslar.py <hedef, ör. aarch64-apple-darwin> <çıktı.txt> [<başlık>=<lisans dosyası>...]
+Sondakiler, derleyicinin programa giren kitaplıkları içindir.
 """
 
 import json
@@ -160,7 +161,8 @@ def main() -> None:
     ]
     if sources:
         parts.append("MPL-2.0 ile lisanslı, değiştirilmeden kullanılan parçaların kaynağı:\n" + "\n".join(sources))
-    for title, path in OURS:
+    extra = [tuple(one.split("=", 1)) for one in sys.argv[3:]]
+    for title, path in [*OURS, *extra]:
         text = (ROOT / path).read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
         parts.append(f"{line}\n{title}\n{line}\n\n{text}")
     for text, names in sorted(groups.items(), key=lambda item: (-len(item[1]), item[1])):

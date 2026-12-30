@@ -92,6 +92,7 @@ kernel32.dll
   CreateDirectoryW
   CreateEventA
   CreateEventW
+  CreateFileMappingA  Windows XP, learn.microsoft.com/windows/win32/api/winbase
   CreateFileMappingW
   CreateFileW
   CreateHardLinkW
@@ -214,6 +215,8 @@ kernel32.dll
   LocaleNameToLCID
   LockFileEx
   MapViewOfFile
+  Module32FirstW  Windows XP, learn.microsoft.com/windows/win32/api/tlhelp32
+  Module32NextW  Windows XP, learn.microsoft.com/windows/win32/api/tlhelp32
   MoveFileExW
   MultiByteToWideChar
   OpenProcess
@@ -240,6 +243,7 @@ kernel32.dll
   RtlCaptureContext
   RtlLookupFunctionEntry
   RtlPcToFileHeader
+  RtlRestoreContext  yeri belgede, sürümü yazmıyor; derleyicinin libunwind'i ister, learn.microsoft.com/windows/win32/api/winnt
   RtlUnwindEx
   RtlVirtualUnwind
   SetConsoleCtrlHandler
@@ -273,6 +277,7 @@ kernel32.dll
   UnmapViewOfFile
   UnregisterWaitEx
   VirtualProtect
+  VirtualQuery  Windows XP, learn.microsoft.com/windows/win32/api/memoryapi
   VirtualQueryEx
   WaitForMultipleObjects
   WaitForMultipleObjectsEx
@@ -480,6 +485,7 @@ ws2_32.dll
   ioctlsocket
   listen
   recv
+  select  Windows Vista, learn.microsoft.com/windows/win32/api/winsock2
   send
   setsockopt
   shutdown

@@ -43,7 +43,11 @@ cargo build --release --locked --target "$rust" -p slice-app -p slice-service
 # --- Denetim ve paket ---
 built=$work/derleme/$rust/release
 python3 "$here/denetle.py" programlar "$built" "$version"
-python3 tools/paket/lisanslar.py "$rust" "$work/LISANSLAR.txt"
+runtime=$work/arac/llvm-mingw-20261215
+python3 tools/paket/lisanslar.py "$rust" "$work/LISANSLAR.txt" \
+    "MinGW-w64 kitaplığı=$runtime/x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt" \
+    "winpthreads (MinGW-w64)=$runtime/x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt" \
+    "LLVM libunwind ve compiler-rt=$runtime/LICENSE.TXT"
 folder=$root/target/paket/SliceGame
 zip=$root/target/paket/SliceGame-$version-deneme-windows-x64.zip
 rm -rf "$folder" "$zip"
