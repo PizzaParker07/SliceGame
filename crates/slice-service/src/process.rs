@@ -31,7 +31,7 @@ use crate::{
     track::Tracker,
 };
 
-const FLOOD_NEWS: Duration = Duration::from_secs(10);
+pub const FLOOD_NEWS: Duration = Duration::from_secs(10);
 
 pub enum Input {
     Console(String),
@@ -106,6 +106,13 @@ impl Running {
             })
     }
 
+    /// Kapanmasını ister; Windows'ta böyle bir istek yoktur, `false` döner.
+    pub fn ask_to_end(self) -> bool {
+        let system = system_with(self.pid);
+        let process = (system.as_ref()).and_then(|s| s.process(Pid::from_u32(self.pid)));
+        (process.and_then(|p| p.kill_with(sysinfo::Signal::Term))).unwrap_or(false)
+    }
+
     /// Önce kibarca (Unix'te SIGTERM; Java dünyayı kaydedip çıkar), olmazsa zorla.
     pub async fn close(self, patience: Duration) {
         let kill = |signal| {
@@ -148,7 +155,15 @@ pub fn hide_window(command: &mut Command) {
     let _ = command;
 }
 
-/// Süreci başlatır. Servise gelen Ctrl+C oyuna ulaşmasın diye ayrı gruptadır.
+/// Servise gelen Ctrl+C oyuna ulaşmasın diye ayrı gruba koyar, pencere açtırmaz.
+pub fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000 | 0x0000_0200); // + CREATE_NEW_PROCESS_GROUP
+}
+
+/// Süreci başlatır.
 ///
 /// `start`: türün kendi argümanları. Kullanıcının Java ayarları bizim bellek sınırımızdan
 /// önce gelir; ikisi de `-Xmx` verirse Java sonuncuyu kullanır.
@@ -180,10 +195,7 @@ pub fn spawn(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000 | 0x0000_0200); // + CREATE_NEW_PROCESS_GROUP
+    detach(&mut command);
     command
         .spawn()
         .map_err(|e| format!("Sunucu başlatılamadı: {e}"))
@@ -418,7 +430,7 @@ fn end_state(watch: &Watch<'_>, status: Option<ExitStatus>, asked: bool) -> Stat
     State::Crashed { reason }
 }
 
-fn describe(status: Option<ExitStatus>) -> String {
+pub fn describe(status: Option<ExitStatus>) -> String {
     #[cfg(unix)]
     if let Some(signal) = status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)) {
         return format!("Süreç dışarıdan kapatıldı (sinyal {signal}).");
@@ -583,7 +595,7 @@ impl Watch<'_> {
     }
 }
 
-async fn read_lines(
+pub async fn read_lines(
     pipe: impl AsyncRead + Unpin,
     stderr: bool,
     send: mpsc::Sender<(String, bool)>,
@@ -614,7 +626,7 @@ async fn read_lines(
     }
 }
 
-struct Meter {
+pub struct Meter {
     system: System,
     pid: u32,
     cores: f64,
@@ -623,7 +635,7 @@ struct Meter {
 }
 
 impl Meter {
-    fn new(pid: u32) -> Option<Self> {
+    pub fn new(pid: u32) -> Option<Self> {
         Some(Self {
             system: System::new().ok()?,
             pid,
@@ -633,7 +645,7 @@ impl Meter {
     }
 
     /// İki saniyede bir. İlk okuma yalnızca başlangıç noktasıdır, yüzde vermez.
-    fn read(&mut self, tps: Option<f32>) -> Option<Stats> {
+    pub fn read(&mut self, tps: Option<f32>) -> Option<Stats> {
         if (self.last).is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(2)) {
             return None;
         }

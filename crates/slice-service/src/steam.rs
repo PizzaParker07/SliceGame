@@ -40,6 +40,9 @@ pub const GAME: &str = if cfg!(windows) {
     "RustDedicated"
 };
 
+/// Oyun dosyalarının bozuk olduğu anlaşıldı; sonraki kurulum onarır.
+const SPOILED: &str = "slice-onar";
+
 /// Bütün Rust sunucularının paylaştığı oyun klasörü.
 pub fn game_folder(home: &Path) -> PathBuf {
     home.join("rust")
@@ -61,10 +64,17 @@ pub fn supported(system: &str, processor: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn mark_spoiled(home: &Path) {
+    let _ = fs::write(game_folder(home).join(SPOILED), "");
+}
+
 /// Kurulum tamamsa Steam'in yapı numarası.
 pub fn installed(home: &Path) -> Option<u32> {
     let folder = game_folder(home);
-    if !folder.join(GAME).is_file() || !folder.join("Bundles").is_dir() {
+    if folder.join(SPOILED).exists()
+        || !folder.join(GAME).is_file()
+        || !folder.join("Bundles").is_dir()
+    {
         return None;
     }
     let manifest = folder.join(format!("steamapps/appmanifest_{APP}.acf"));
@@ -233,6 +243,7 @@ pub async fn install(
         fetch(web, &steam, &mut report).await?;
         match run(&steam, &game, &marker, free, &mut report).await {
             Ok(()) => {
+                let _ = fs::remove_file(game.join(SPOILED));
                 return installed(home).ok_or_else(|| {
                     "Steam kurulumun bittiğini söyledi ama dosyalar eksik. Yeniden deneyin.".into()
                 });

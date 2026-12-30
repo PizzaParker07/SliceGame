@@ -34,57 +34,115 @@ async fn until(
         .expect("beklenen durum gelmedi")
 }
 
-#[tokio::test]
-#[ignore = "Steam'den gerçek sunucuyu indirir"]
-async fn the_real_server_installs() {
-    let home = PathBuf::from(std::env::var_os("SLICE_RUST_EV").expect("SLICE_RUST_EV boş"));
-    let service = Service::open(Config::new(home.clone())).unwrap();
-    let mut events = service.events();
-    let known = service.servers().into_iter().next().map(|s| s.id);
-    let id = match known {
-        Some(id) => id,
-        None => {
-            let server = NewServer {
-                name: "Deneme".into(),
-                game: Game::Rust,
-                software: Software::Facepunch,
-                version: None,
-                port: 28415,
-                slots: 5,
-                memory_mb: 4096,
-                invite_only: false,
-                seed: Some("12345".into()),
-                world_size: Some(1000),
-            };
-            let reply = service.answer(Ask::Create { server }).await.unwrap();
-            let Reply::Created { server } = reply else {
-                panic!("{reply:?}");
-            };
-            // Yarıda bırakıp sürdür.
-            let part = |s: &State| matches!(s, State::Installing { done, .. } if *done > 0.2);
-            until(&mut events, &server.id, part).await;
-            let cancel = Ask::CancelInstall {
-                server: server.id.clone(),
-            };
-            service.answer(cancel).await.unwrap();
-            let start = Ask::Start {
-                server: server.id.clone(),
-            };
-            until(&mut events, &server.id, |s| {
-                matches!(s, State::Failed { .. })
-            })
-            .await;
-            service.answer(start).await.unwrap();
-            let settled = |s: &State| !matches!(s, State::Installing { .. });
-            let state = until(&mut events, &server.id, settled).await;
-            assert_eq!(state, State::Stopped);
-            server.id
-        }
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("SLICE_RUST_EV").expect("SLICE_RUST_EV boş"))
+}
+
+fn open() -> (Service, Receiver<Event>) {
+    let service = Service::open(Config {
+        local_only: true,
+        ..Config::new(home())
+    })
+    .unwrap();
+    let events = service.events();
+    (service, events)
+}
+
+/// Klasördeki sunucu; yoksa kurar.
+async fn installed(service: &Service, events: &mut Receiver<Event>) -> ServerId {
+    let settled = |s: &State| !matches!(s, State::Installing { .. });
+    if let Some(server) = service.servers().into_iter().next() {
+        return server.id;
+    }
+    let server = NewServer {
+        name: "Köy \"Deneme\" +server.maxplayers 77".into(),
+        game: Game::Rust,
+        software: Software::Facepunch,
+        version: None,
+        port: 28415,
+        slots: 5,
+        memory_mb: 4096,
+        invite_only: false,
+        seed: Some("12345".into()),
+        world_size: Some(1000),
     };
-    assert!(
-        home.join("servers")
-            .join(&id.0)
-            .join("Bundles/Bundles")
-            .is_file()
-    );
+    let reply = service.answer(Ask::Create { server }).await.unwrap();
+    let Reply::Created { server } = reply else {
+        panic!("{reply:?}");
+    };
+    // Yarıda bırakıp sürdür.
+    let part = |s: &State| {
+        settled(s) || matches!(s, State::Installing { done, .. } if (0.2..0.9).contains(done))
+    };
+    let state = until(events, &server.id, part).await;
+    if settled(&state) {
+        // Dosyalar zaten vardı.
+        assert_eq!(state, State::Stopped);
+        return server.id;
+    }
+    let cancel = Ask::CancelInstall {
+        server: server.id.clone(),
+    };
+    service.answer(cancel).await.unwrap();
+    until(events, &server.id, |s| matches!(s, State::Failed { .. })).await;
+    let start = Ask::Start {
+        server: server.id.clone(),
+    };
+    service.answer(start).await.unwrap();
+    assert_eq!(until(events, &server.id, settled).await, State::Stopped);
+    server.id
+}
+
+async fn start(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
+    let start = Ask::Start { server: id.clone() };
+    service.answer(start).await.unwrap();
+    let state = until(events, id, |s| !matches!(s, State::Starting)).await;
+    assert!(matches!(state, State::Running { .. }), "{state:?}");
+}
+
+async fn stop(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
+    let asked = std::time::Instant::now();
+    let stop = Ask::Stop { server: id.clone() };
+    service.answer(stop).await.unwrap();
+    let state = until(events, id, |s| !matches!(s, State::Stopping)).await;
+    assert_eq!(state, State::Stopped);
+    println!("{:?} içinde kapandı", asked.elapsed());
+}
+
+/// Kayıt dosyasının son yazıldığı an.
+fn saved(id: &ServerId) -> Option<std::time::SystemTime> {
+    let folder = home().join("servers").join(&id.0).join("server/dunya");
+    let files = std::fs::read_dir(folder).ok()?.flatten();
+    files
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "sav"))
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .max()
+}
+
+#[test]
+#[ignore = "Steam'den gerçek sunucuyu indirir ve açar"]
+fn the_real_server_installs_opens_and_survives_a_crash_of_the_service() {
+    let runtime = || tokio::runtime::Runtime::new().unwrap();
+    // İlk servis: açar, kapatır, yeniden açar ve çöker.
+    let first = runtime();
+    let id = first.block_on(async {
+        let (service, mut events) = open();
+        let id = installed(&service, &mut events).await;
+        start(&service, &mut events, &id).await;
+        stop(&service, &mut events, &id).await;
+        assert!(saved(&id).is_some(), "dünya kaydedilmedi");
+        start(&service, &mut events, &id).await;
+        id
+    });
+    first.shutdown_background();
+    let before = saved(&id);
+    // İkinci servis: arkada kalanı tanır, kaydettirip kapatır.
+    runtime().block_on(async {
+        let (service, mut events) = open();
+        let server = service.servers().remove(0);
+        println!("{:?}", server.state);
+        assert!(matches!(server.state, State::Crashed { .. }));
+        stop(&service, &mut events, &id).await;
+        assert!(saved(&id) > before, "arkada kalan dünya kaydedilmedi");
+    });
 }

@@ -36,11 +36,32 @@ Denenen yollar:
 
 ## Açılış
 
-- `-batchmode -nographics` ile harita resmi de çıkar.
+- `-batchmode -nographics -logfile -` ile harita resmi de çıkar.
 - `+server.autouploadmap false +server.autouploadmapimages false`: açık bırakılırsa sunucu haritayı Facepunch'a yüklemeye çalışır, yükleyemezse açılış dakikalarca durur (9 deneme görüldü). Veri dışarı gitmesin diye de kapalı tutulur.
 - Hazır olduğunu `Server startup complete` satırı söyler. Aşamalar günlükte `[3.3s] Terrain Erosion` biçimindedir.
-- `+rcon.ip 127.0.0.1` işe yarar: RCON yalnızca bu bilgisayara açılır. Parola 8 karakterden kısaysa sunucu uyarır; her sunucuya rastgele uzun parola verilir.
+- `+rcon.ip 127.0.0.1` işe yarar: RCON yalnızca bu bilgisayara açılır. Her sunucuya 48 karakterlik rastgele parola verilir (`slice-rcon.json`, yalnız sahibi okur). Parola komut satırında durur, aynı bilgisayardaki başka kullanıcılar süreç listesinde görebilir.
 - `server.secure 0` verilse de `status` "secure" dedi; anlamı araştırılmadı.
+- `-logfile -` ile satırlar Linux'ta da Windows'ta da (Wine) boruya gelir. RCON'a da aynı satırlar düzeyiyle (`Generic`, `Warning`, `Error`) gelir; bağlantı varken konsol oradan beslenir. RCON, dünya kurulmaya başlamadan (~11. saniye) bağlanır.
+- `[2.5s] Terrain Erosion` satırı **biten** aşamayı ve süresini söyler.
+
+Portlar:
+
+| Port | Açık olduğu yer | Not |
+|---|---|---|
+| Oyun, UDP | dışarı | `server.port` |
+| Sorgu, UDP | dışarı | `server.queryport`, oyun portundan sonraki ilk boş port. Oyun portuyla aynı ya da 0 verilirse sunucu kendisi RCON portunun bir fazlasını seçiyor |
+| RCON, TCP | bu bilgisayar | her açılışta boş bir port |
+| Rust+, TCP | bu bilgisayar | `+app.listenip 127.0.0.1`. `app.port -1` kapatmıyor, 1 numaralı portu herkese açıyor |
+
+- Sunucu adındaki `"` işareti başka ayarları değiştirebiliyor: oyun komut satırını kendisi bölüyor. Adda `'` yapılır.
+- Oyun portu doluysa `Couldn't create server on port ...`, dosyalar eksikse `Couldn't load root AssetBundle` yazıp **asılı kalır**; satır görülünce biz kapatırız.
+
+## Kapanış
+
+- `quit` dünyayı kendisi kaydeder ve çıkar (1000 metrede bir saniyeden kısa). Biz önce `server.save`, sonra `quit` deriz.
+- **SIGTERM dünyayı kaydetmeden kapatır.** Servis çökünce arkada kalan sunucu bu yüzden önce RCON'dan `quit` ile kapatılır.
+- Servis çöküp borunun öbür ucu kapansa da sunucu çalışmayı sürdürür.
+- Açılırken komut dinlemez; o sırada durdurulursa doğrudan kapatılır.
 
 ## WebRCON
 
