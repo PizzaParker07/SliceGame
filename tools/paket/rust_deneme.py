@@ -80,13 +80,15 @@ def running() -> list[str]:
 
 def listening(port: int) -> set[str]:
     """Bu UDP portunun açık olduğu adresler."""
-    if WINDOWS:
-        lines = say_command("netstat", "-an", "-p", "UDP").splitlines()
-    elif MAC:
-        lines = say_command("netstat", "-an", "-p", "udp").splitlines()
-    else:
-        lines = say_command("ss", "-Hlnu").splitlines()
     found = set()
+    if not WINDOWS and not MAC:
+        # "sıra: 0100007F:6DD3 ...": adres ters sıralı onaltılık.
+        for line in Path("/proc/net/udp").read_text().splitlines()[1:]:
+            address, number = line.split()[1].split(":")
+            if int(number, 16) == port:
+                found.add(".".join(str(b) for b in reversed(bytes.fromhex(address))))
+        return found
+    lines = say_command("netstat", "-an", "-p", "UDP" if WINDOWS else "udp").splitlines()
     for word in (word for line in lines for word in line.split()):
         # Mac adresle portu noktayla ayırır.
         address, mark, last = word.rpartition("." if MAC else ":")
@@ -187,6 +189,7 @@ def main() -> None:
         clock = time.time()
 
     talk, server, now = None, None, "servisin açılması"
+    steam: dict[str, bool] = {}
     memory = None if WINDOWS else Memory(logs / "bellek.csv")
     out = (logs / "servis.txt").open("wb")
     process = subprocess.Popen(
@@ -263,14 +266,18 @@ def main() -> None:
         print("  karo:", len(tile), "bayt")
         passed(now)
 
-        # Oyuncu girebilmesi için sunucu Steam'e bağlanmalı; bağlanamaması denemeyi düşürmez.
-        end = time.time() + 60
-        while time.time() < end:
-            lines = talk.get("history", server=server, limit=5000)["lines"]
-            if any(STEAM in line["text"] for line in lines):
-                break
-            time.sleep(2)
-        clock = time.time()
+        def meets_steam(label: str) -> None:
+            """Oyuncu girebilmesi için sunucu Steam'e bağlanmalı; bağlanamaması denemeyi düşürmez."""
+            nonlocal clock
+            end, steam[label] = time.time() + 60, False
+            while time.time() < end and not steam[label]:
+                lines = talk.get("history", server=server, limit=5000)["lines"]
+                steam[label] = any(STEAM in line["text"] for line in lines)
+                time.sleep(1)
+            print(f"  Steam ({label}): {'bağlandı' if steam[label] else 'BAĞLANAMADI'}")
+            clock = time.time()
+
+        meets_steam("ilk sunucu")
 
         now = "sohbet"
         talk.events.clear()
@@ -358,6 +365,7 @@ def main() -> None:
             for server in (first, second):
                 talk.get("start", server=server)
                 until("running", 8 * 60)
+            meets_steam("yalnız bu bilgisayar")
             for one, port, seed, foreign in ((first, 28015, "12345", "54321"), (second, 28115, "54321", "12345")):
                 place = home / "servers" / one / "server/dunya"
                 worlds = [path.name for path in place.glob("proceduralmap.*.map")]
@@ -392,10 +400,10 @@ def main() -> None:
         sys.exit(1)
     finally:
         try:
-            if talk and server:
-                lines = talk.get("history", server=server, limit=5000)["lines"]
+            for number, one in enumerate(talk.get("servers")["servers"] if talk else [], 1):
+                lines = talk.get("history", server=one["id"], limit=5000)["lines"]
                 text = "\n".join(f"{line['kind']:8} {line['text']}" for line in lines)
-                (logs / "konsol.txt").write_text(text, encoding="utf-8")
+                (logs / f"konsol-{number}.txt").write_text(text, encoding="utf-8")
         except Exception as error:
             print("konsol alınamadı:", error)
         for path in (home / "steam").rglob("*.txt") if (home / "steam").is_dir() else []:
@@ -424,7 +432,8 @@ def main() -> None:
         summary = [f"{step}: {seconds:.1f} sn" for step, seconds in results]
         if not any(step == "kaydederek kapanış" for step, _ in results) or sys.exc_info()[0]:
             summary.append(f"DÜŞTÜ: {now}")
-        summary.append(f"`{STEAM}`: {'geldi' if STEAM in said else 'GELMEDİ'}")
+        for label, met in steam.items():
+            summary.append(f"`{STEAM}` ({label}): {'geldi' if met else 'GELMEDİ'}")
         if MAC:
             summary.append(f"`{ROSETTA}` hatası: {'VAR' if ROSETTA in said else 'yok'}")
         if memory:
