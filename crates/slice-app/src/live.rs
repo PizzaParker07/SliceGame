@@ -25,6 +25,8 @@ use crate::{
 };
 
 const WIDE: i32 = 2_000_000;
+/// Beş saniyede bir, üç boyut için yaklaşık üç dakika.
+const PATIENCE: u32 = 110;
 pub const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 /// Oyunun komutlarındaki kip adları, `data::MODES` sırasıyla.
 pub const MODE_WORDS: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
@@ -70,6 +72,8 @@ pub struct Live {
     pub tiles: Tiles,
     /// Gezilmemiş yerler: tohumdan hesaplanan, altta duran katman.
     pub seed: Tiles,
+    /// Tohum haritası için kalan sorma hakkı (üç boyut birlikte).
+    patience: u32,
     /// Yapıların en son sorulduğu alan.
     asked_places: [[i32; 4]; 3],
     pub backups: Backups,
@@ -161,6 +165,7 @@ impl Live {
             maps: [None; 3],
             tiles: Tiles::default(),
             seed: Tiles::distant(),
+            patience: PATIENCE,
             asked_places: [[0; 4]; 3],
             backups: Backups::default(),
             plugins: Plugins::default(),
@@ -355,7 +360,10 @@ impl Shell {
         let Some(live) = &mut self.live else { return };
         if live.status == Status::Online && live.current.is_some() {
             for dim in 0..3 {
-                if live.area(dim).is_none() && frame.is_multiple_of(150) {
+                // Tohum haritası arka planda hazırlanır, haberi gelmez; bir süre arada bir sorulur.
+                let seeding = live.maps[dim].is_some_and(|m| !m.seeded) && live.patience > 0;
+                if (live.area(dim).is_none() || seeding) && frame.is_multiple_of(150) {
+                    live.patience = live.patience.saturating_sub(1);
                     live.ask_map(dim);
                 }
                 if let Some(tile) = live.cover(dim)
@@ -659,6 +667,8 @@ impl Shell {
                 let ready = textures == Textures::Ready;
                 live.textures = Some(textures);
                 if ready {
+                    // Tohum katmanı da yeni dokularla çizilir.
+                    live.seed.clear();
                     if let Some(deep) = &mut live.deep {
                         deep.new_textures();
                         live.link.atlas(server);
@@ -775,6 +785,7 @@ impl Shell {
         if let Some(live) = &mut self.live {
             live.tiles.clear();
             live.seed.clear();
+            live.patience = PATIENCE;
             live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
             live.tiles.discard(shots.into_values().flatten());

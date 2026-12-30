@@ -24,6 +24,7 @@ use crate::{
     files,
     harmwork::Wait,
     hold::{self, Hold},
+    oldest,
     rules::{self, Dialog},
     service::Instance,
     track::Tracker,
@@ -149,6 +150,7 @@ pub fn spawn(
     folder: &Path,
     memory_mb: u32,
     start: &[String],
+    no_gui: &str,
 ) -> Result<tokio::process::Child> {
     let mut command = Command::new(java);
     let own = start.iter().filter(|arg| arg.starts_with("@user_")).count();
@@ -166,7 +168,7 @@ pub fn spawn(
             "-Dterminal.ansi=false",
         ])
         .args(start)
-        .arg("--nogui")
+        .arg(no_gui)
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -213,10 +215,16 @@ pub async fn supervise(
         });
     }
 
+    let (software, version) = {
+        let data = instance.lock();
+        let installed = data.record.installed.as_ref();
+        (data.record.software, installed.map(|i| i.version.clone()))
+    };
+    let old = oldest::is_old(version.as_deref());
     let mut watch = Watch {
         instance,
         reader: console::Reader::default(),
-        tracker: Tracker::new(instance.lock().record.software),
+        tracker: Tracker::new(software, old),
         ready: false,
         eula: false,
         errors: VecDeque::new(),
@@ -226,6 +234,8 @@ pub async fn supervise(
         dialog: Dialog::default(),
         knocks: HashMap::new(),
         commands: stdin.clone(),
+        old,
+        no_flush: oldest::no_flush(version.as_deref()),
     };
     let mut meter = pid.and_then(Meter::new);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -253,14 +263,6 @@ pub async fn supervise(
                 Input::Stop => if deadline.is_none() {
                     if let Some(command) = watch.hold.take().and_then(Hold::stop) {
                         watch.send(command);
-                    }
-                    // Zorla yüklenen chunk'lar dünyayla birlikte kaydedilmesin.
-                    for command in instance.explorer.farewell(instance.folder()) {
-                        watch.send(&command);
-                        // Yanıtı kimse beklemiyor, yalnızca konsolda görünmesin.
-                        let until = Instant::now() + stop_after;
-                        let (nobody, _) = oneshot::channel();
-                        watch.dialog.ask(rules::Expect::Forced, false, nobody, until);
                     }
                     // Yer yoksa süre dolunca zorla kapatılır.
                     let _ = stdin.try_send("stop".into());
@@ -353,9 +355,6 @@ pub async fn supervise(
     })
     .await;
     instance.mark_saving_off(false);
-    if deadline.is_some() && !killed {
-        instance.explorer.after_stop(instance.folder());
-    }
     instance.set_players(Vec::new());
     end_state(&watch, status.ok(), deadline.is_some())
 }
@@ -425,11 +424,18 @@ struct Watch<'a> {
     /// Kapıdan dönenler ve en son ne zaman duyuruldukları.
     knocks: HashMap<String, Instant>,
     commands: mpsc::Sender<String>,
+    /// Yanıtları bugünküne çevrilecek kadar eski (1.12 ve öncesi).
+    old: bool,
+    no_flush: bool,
 }
 
 impl Watch<'_> {
     fn send(&self, command: &str) {
         // Sığmazsa: `save-on` yanıt gelene kadar yinelenir, ötekiler süre dolunca bırakılır.
+        let command = match command {
+            "save-all flush" if self.no_flush => "save-all",
+            command => command,
+        };
         let _ = self.commands.try_send(command.into());
     }
 
@@ -451,25 +457,28 @@ impl Watch<'_> {
         let Some(line) = self.reader.read(raw, stderr) else {
             return;
         };
-        self.tracker.saving(&line.text, line.kind);
+        // Kullanıcı satırı oyunun yazdığı gibi görür, biz bugünkü biçimiyle okuruz.
+        let text = if self.old {
+            oldest::modern(&line.text)
+        } else {
+            line.text.as_str().into()
+        };
+        let text = text.as_ref();
+        self.tracker.saving(text, line.kind);
         if line.kind == LineKind::Info {
-            match allow::news(&line.text) {
+            match allow::news(text) {
                 Some(allow::News::InviteOnly(on)) => self.instance.set_invite_only(on),
                 Some(allow::News::List) => self.instance.publish_allowed(),
                 None => {}
             }
-            self.undo = (self.undo.take()).and_then(|wait| wait.line(&line.text, Instant::now()));
-            if self
-                .instance
-                .rules
-                .heard(self.instance.folder(), &line.text)
-            {
+            self.undo = (self.undo.take()).and_then(|wait| wait.line(text, Instant::now()));
+            if self.instance.rules.heard(self.instance.folder(), text) {
                 self.instance.publish_rules();
             }
-            if self.dialog.line(&line.text) {
+            if self.dialog.line(text) {
                 return;
             }
-            let (ours, next) = self.door.line(&line.text, Instant::now());
+            let (ours, next) = self.door.line(text, Instant::now());
             self.send_some(next.as_deref());
             if ours {
                 return;
@@ -478,13 +487,13 @@ impl Watch<'_> {
         if line.kind == LineKind::Info
             && let Some(hold) = &mut self.hold
         {
-            let next = hold.line(&line.text, Instant::now());
+            let next = hold.line(text, Instant::now());
             self.after_hold(next.command);
             if next.ours {
                 return;
             }
         }
-        if line.kind == LineKind::Info && self.tracker.swallow(&line.text, Instant::now()) {
+        if line.kind == LineKind::Info && self.tracker.swallow(text, Instant::now()) {
             return;
         }
         self.notice(&line);

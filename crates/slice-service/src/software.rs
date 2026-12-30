@@ -24,12 +24,32 @@ pub const JAR: &str = "server.jar";
 const FABRIC: &str = "fabric-server-launch.jar";
 /// Installer burada çalışır; bitince dosyalar sunucu klasörüne geçer.
 pub const BENCH: &str = "slice-kurulum";
-const OLDEST: [u32; 3] = [1, 16, 5];
 /// Sürüm listeleri bu kadar süre yeniden sorulmaz.
 const FRESH: Duration = Duration::from_secs(30 * 60);
 /// Installer bu kadar süre hiç yazmazsa takılmıştır.
 const SILENCE: Duration = Duration::from_secs(5 * 60);
 const LONGEST: Duration = Duration::from_secs(40 * 60);
+
+/// Bu tür bu sürümde kurulup açılabiliyor mu? Kaynağın listelediği ama çalışmayacağı
+/// bilinenler gösterilmez.
+fn works(software: Software, version: &str) -> bool {
+    let Some(version) = numbers(version) else {
+        return false;
+    };
+    let oldest = match software {
+        // Mojang'ın sunucu dosyası verdiği ilk sürüm.
+        Software::Vanilla => [1, 2, 5],
+        Software::Paper => [1, 7, 10],
+        Software::Fabric => [1, 14, 0],
+        // Kurucu 1.5.2'de başlar, ama onun ilk açılışta indirdiği kütüphaneler artık yok.
+        Software::Forge => [1, 6, 1],
+        Software::NeoForge => [1, 20, 1],
+    };
+    // Forge 1.7.2 hiçbir Java 8'de açılmaz (sıralarken çöker), 1.16.4 ise 8u321 ve sonrasında;
+    // ikisinin de düzeltilmiş yapısı yayımlanmadı.
+    let broken = software == Software::Forge && [[1, 7, 2], [1, 16, 4]].contains(&version);
+    version >= oldest && !broken
+}
 
 pub fn label(software: Software) -> &'static str {
     match software {
@@ -125,8 +145,14 @@ struct Promotions {
     promos: BTreeMap<String, String>,
 }
 
+/// NeoForge'un ilk yapıları Forge adıyla çıktı: `net.neoforged:forge:1.20.1-47.1.106`.
+const FIRST_NEOFORGE: &str = "1.20.1-";
+
 /// NeoForge sürümü Minecraft'ınkini taşır: 21.1.77 → 1.21.1, 21.0.5 → 1.21, 26.3.0.9 → 26.3.
 fn neoforge_game(version: &str) -> Option<String> {
+    if version.starts_with(FIRST_NEOFORGE) {
+        return Some("1.20.1".into());
+    }
     let version = version.split('-').next()?;
     let parts: Vec<u32> = version
         .split('.')
@@ -147,8 +173,14 @@ fn neoforge_game(version: &str) -> Option<String> {
 
 /// Sayı sayı karşılaştırılır: 26.3.0.119 > 26.3.0.20.
 fn rank(version: &str) -> Vec<u32> {
+    let version = version.strip_prefix(FIRST_NEOFORGE).unwrap_or(version);
     let version = version.split(['-', '+']).next().unwrap_or("");
     version.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+fn finished(version: &str) -> bool {
+    let version = version.strip_prefix(FIRST_NEOFORGE).unwrap_or(version);
+    !version.contains('-')
 }
 
 /// `maven-metadata.xml` içindeki `<version>` değerleri.
@@ -193,7 +225,7 @@ impl Web {
             Err(e) => return known.map(|(_, versions)| versions).ok_or(e),
         };
         let mut found: Vec<GameVersion> = (found.into_iter())
-            .filter(|(id, _)| numbers(id).is_some_and(|n| n >= OLDEST))
+            .filter(|(id, _)| works(software, id))
             .map(|(id, stable)| GameVersion { id, stable })
             .collect();
         found.sort_by_key(|v| Reverse(numbers(&v.id)));
@@ -238,7 +270,7 @@ impl Web {
                 let mut found: BTreeMap<String, bool> = BTreeMap::new();
                 for version in self.neoforge_versions().await? {
                     if let Some(game) = neoforge_game(&version) {
-                        *found.entry(game).or_default() |= !version.contains('-');
+                        *found.entry(game).or_default() |= finished(&version);
                     }
                 }
                 Ok(found.into_iter().collect())
@@ -260,12 +292,34 @@ impl Web {
         Ok(found.promos)
     }
 
+    /// 1.7 – 1.10 arası yapıların adının sonunda sürüm bir daha yazar:
+    /// `1.7.10-10.13.4.1614-1.7.10`. Promosyon listesi bunu söylemez.
+    async fn forge_name(&self, game: &str, build: &str) -> Result<String> {
+        let name = format!("{game}-{build}");
+        if numbers(game).is_none_or(|n| n >= [1, 13, 0]) {
+            return Ok(name);
+        }
+        let root = &self.sources().forge;
+        let url = format!("{root}/net/minecraftforge/forge/maven-metadata.xml");
+        let all = maven_versions(&self.text(&url).await?);
+        let longer = format!("{name}-");
+        (all.into_iter())
+            .find(|v| *v == name || v.starts_with(&longer))
+            .ok_or_else(|| format!("Forge {game} bulunamadı."))
+    }
+
     async fn neoforge_versions(&self) -> Result<Vec<String>> {
-        let url = format!(
-            "{}/net/neoforged/neoforge/maven-metadata.xml",
-            self.sources().neoforge
-        );
-        Ok(maven_versions(&self.text(&url).await?))
+        let list = async |name: &str| {
+            let root = &self.sources().neoforge;
+            let url = format!("{root}/net/neoforged/{name}/maven-metadata.xml");
+            Ok::<_, String>(maven_versions(&self.text(&url).await?))
+        };
+        let mut all = list("neoforge").await?;
+        // Tek eski sürüm için ötekiler de listesiz kalmasın.
+        all.extend(list("forge").await.unwrap_or_default());
+        // `1.20.1-47.1.7-beta` gibi adlar ilk listede de vardır.
+        all.dedup();
+        Ok(all)
     }
 
     /// `wanted` yoksa bu türün en yeni kararlı sürümü.
@@ -303,7 +357,7 @@ impl Web {
                 let stable = best.is_some();
                 let loader = best.or_else(|| promos.get(&format!("{game}-latest")));
                 let loader = loader.ok_or_else(|| format!("Forge {game} bulunamadı."))?;
-                let loader = format!("{game}-{loader}");
+                let loader = self.forge_name(game, loader).await?;
                 let found = self.exact(software, game, 0, Some(&loader)).await?;
                 Ok(Release { stable, ..found })
             }
@@ -312,7 +366,7 @@ impl Web {
                 let ours = all
                     .iter()
                     .filter(|v| neoforge_game(v).as_deref() == Some(game));
-                let best = ours.max_by_key(|v| (!v.contains('-'), rank(v)));
+                let best = ours.max_by_key(|v| (finished(v), rank(v)));
                 let loader = best.ok_or_else(|| format!("NeoForge {game} bulunamadı."))?;
                 self.exact(software, game, 0, Some(loader)).await
             }
@@ -346,8 +400,8 @@ impl Web {
                 Source::Installer(self.maven_file(url).await?)
             }
             Software::Forge | Software::NeoForge => {
-                let (root, group, name) = maven_place(software, sources);
                 let version = needed()?;
+                let (root, group, name) = maven_place(software, version, sources);
                 let url = format!("{root}/{group}/{version}/{name}-{version}-installer.jar");
                 Source::Installer(self.maven_file(url).await?)
             }
@@ -422,8 +476,27 @@ impl Web {
                 } else {
                     args.push("--installServer".into());
                 }
-                let show = |line: &str, part: f32| report(line, 0.2 + part * 0.8);
-                run_installer(java, &args, &bench.0, name, show).await?;
+                let mut show = |line: &str, part: f32| report(line, 0.2 + part * 0.8);
+                // Forge'un dosya sunucusu az istenen kütüphaneyi 10-20 sn geç verir, eski kurucu ise
+                // 5 sn bekler. İnenler durur, yeniden deneyince kaldığı yerden sürer.
+                let old = numbers(&release.minecraft).is_some_and(|n| n < [1, 17, 0]);
+                let patient = release.software == Software::Forge && old;
+                let (mut had, mut stuck) = (0, 0);
+                loop {
+                    let ran = run_installer(java, &args, &bench.0, name, &mut show).await;
+                    let Err(e) = ran.and_then(|()| libraries(&bench.0, release)) else {
+                        break;
+                    };
+                    let have = files_in(&bench.0.join("libraries"));
+                    stuck = if have > had { 0 } else { stuck + 1 };
+                    had = have;
+                    if !patient || stuck == 4 {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                // 1.11 ve 1.12 kurucusunun boş mod listesi; kullanıcınınkinin yerine geçmesin.
+                let _ = fs::remove_dir_all(bench.0.join("mods"));
                 let _ = fs::remove_file(&installer);
                 let _ = fs::remove_file(bench.0.join("kurucu.jar.log"));
                 let _ = fs::remove_file(bench.0.join("installer.log"));
@@ -439,24 +512,81 @@ impl Web {
     }
 }
 
-fn numbers_ok(version: &str) -> bool {
-    numbers(version).is_some_and(|n| n >= OLDEST)
+fn files_in(folder: &Path) -> usize {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let count = |e: fs::DirEntry| match e.file_type() {
+        Ok(kind) if kind.is_dir() => files_in(&e.path()),
+        _ => 1,
+    };
+    entries.map(count).sum()
 }
 
-fn maven_place(
-    software: Software,
-    sources: &crate::install::Sources,
-) -> (&str, &'static str, &'static str) {
-    if software == Software::Forge {
-        (&sources.forge, "net/minecraftforge/forge", "forge")
-    } else {
-        (&sources.neoforge, "net/neoforged/neoforge", "neoforge")
+/// Eski Forge kurucusu bir kütüphaneyi indiremese de bazen "tamam" der. Jar'ın istedikleri
+/// gerçekten yerinde mi?
+fn libraries(folder: &Path, release: &Release) -> Result<()> {
+    let start = launch(folder, release.software, release.loader.as_deref())
+        .map_err(|_| "Forge kurucusu bitti ama sunucu dosyaları eksik.")?;
+    let [flag, jar] = start.as_slice() else {
+        return Ok(());
+    };
+    if release.software != Software::Forge || flag != "-jar" {
+        return Ok(());
     }
+    let missing = class_path(&folder.join(jar))
+        .into_iter()
+        .find(|path| path.starts_with("libraries/") && !folder.join(path).is_file());
+    match missing {
+        Some(path) => Err(format!("Forge kütüphanesi indirilemedi: {path}")),
+        None => Ok(()),
+    }
+}
+
+fn class_path(jar: &Path) -> Vec<String> {
+    let read = || {
+        let mut zip = zip::ZipArchive::new(fs::File::open(jar).ok()?).ok()?;
+        let entry = zip.by_name("META-INF/MANIFEST.MF").ok()?;
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::Read::take(entry, 1 << 20), &mut text).ok()?;
+        // 72. sütunda bölünen satır bir boşlukla sürer.
+        let text = text.replace("\r\n", "\n").replace("\n ", "");
+        let line = text.lines().find_map(|l| l.strip_prefix("Class-Path: "))?;
+        Some(line.split(' ').map(str::to_owned).collect())
+    };
+    read().unwrap_or_default()
+}
+
+fn numbers_ok(version: &str) -> bool {
+    works(Software::Paper, version)
+}
+
+fn group(software: Software, version: &str) -> &'static str {
+    match software {
+        Software::Forge => "net/minecraftforge/forge",
+        _ if version.starts_with(FIRST_NEOFORGE) => "net/neoforged/forge",
+        _ => "net/neoforged/neoforge",
+    }
+}
+
+fn maven_place<'a>(
+    software: Software,
+    version: &str,
+    sources: &'a crate::install::Sources,
+) -> (&'a str, &'static str, &'static str) {
+    let (root, group) = (
+        if software == Software::Forge {
+            &sources.forge
+        } else {
+            &sources.neoforge
+        },
+        group(software, version),
+    );
+    (root, group, group.rsplit('/').next().unwrap_or(group))
 }
 
 /// Sunucu klasörünün kökünde, türün kendisine ait ve yeniden kurulabilen dosya mı?
 pub fn is_runtime(name: &str) -> bool {
-    let forge = name.starts_with("forge-") || name.starts_with("neoforge-");
+    let forge = ["forge-", "neoforge-", "minecraftforge-universal-"];
+    let forge = forge.iter().any(|start| name.starts_with(start));
     matches!(name, JAR | FABRIC | "run.sh" | "run.bat" | BENCH)
         || forge && name.ends_with(".jar")
         || name.starts_with("minecraft_server.") && name.ends_with(".jar")
@@ -497,11 +627,7 @@ pub fn launch(folder: &Path, software: Software, loader: Option<&str>) -> Result
         Software::Fabric => jar(FABRIC).filter(|_| folder.join(JAR).is_file()),
         Software::Forge | Software::NeoForge => {
             let version = plain(loader.unwrap_or(""))?;
-            let group = if software == Software::Forge {
-                "net/minecraftforge/forge"
-            } else {
-                "net/neoforged/neoforge"
-            };
+            let group = group(software, version);
             let os = if cfg!(windows) {
                 "win_args.txt"
             } else {
@@ -518,7 +644,10 @@ pub fn launch(folder: &Path, software: Software, loader: Option<&str>) -> Result
                 Some(args)
             } else {
                 // 1.16.5 ve öncesi düz jar ile açılır.
+                // 1.12.1 ve öncesinde adında `universal` geçer, 1.6'da sırası da başkadır.
                 jar(&format!("forge-{version}.jar"))
+                    .or_else(|| jar(&format!("forge-{version}-universal.jar")))
+                    .or_else(|| jar(&format!("minecraftforge-universal-{version}.jar")))
             }
         }
     };
@@ -530,7 +659,7 @@ async fn run_installer(
     args: &[String],
     folder: &Path,
     name: &str,
-    mut report: impl FnMut(&str, f32),
+    report: &mut impl FnMut(&str, f32),
 ) -> Result<()> {
     let mut command = Command::new(java);
     command
@@ -639,6 +768,22 @@ mod tests {
             assert_eq!(neoforge_game(version).as_deref(), game, "{version}");
         }
         assert!(rank("26.3.0.119") > rank("26.3.0.20-beta"));
+        assert_eq!(neoforge_game("1.20.1-47.1.106").as_deref(), Some("1.20.1"));
+        assert!(rank("1.20.1-47.1.106") > rank("1.20.1-47.1.79"));
+        assert!(finished("1.20.1-47.1.106") && !finished("26.4.1.7-beta"));
+        for (software, version, can) in [
+            (Software::Vanilla, "1.2.5", true),
+            (Software::Vanilla, "1.2.4", false),
+            (Software::Paper, "1.7.10", true),
+            (Software::Paper, "26.4-rc-1", false),
+            (Software::Forge, "1.5.2", false),
+            (Software::Forge, "1.6.4", true),
+            (Software::Forge, "1.7.2", false),
+            (Software::Forge, "1.16.4", false),
+            (Software::NeoForge, "1.20.1", true),
+        ] {
+            assert_eq!(works(software, version), can, "{software:?} {version}");
+        }
         let xml = "<latest>9</latest><versions><version>1.2</version>\n<version> 1.10 </version></versions>";
         assert_eq!(maven_versions(xml), ["1.2", "1.10"]);
         assert_eq!(numbers("1.21"), Some([1, 21, 0]));
@@ -688,6 +833,21 @@ mod tests {
         put("forge-1.16.5-36.2.34.jar");
         let old = launch(&dir.0, Software::Forge, Some("1.16.5-36.2.34")).unwrap();
         assert_eq!(old, ["-jar", "forge-1.16.5-36.2.34.jar"]);
+        for (loader, jar) in [
+            (
+                "1.7.10-10.13.4.1614-1.7.10",
+                "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar",
+            ),
+            (
+                "1.6.4-9.11.1.1345",
+                "minecraftforge-universal-1.6.4-9.11.1.1345.jar",
+            ),
+        ] {
+            put(jar);
+            let start = launch(&dir.0, Software::Forge, Some(loader)).unwrap();
+            assert_eq!(start, ["-jar", jar]);
+            assert!(is_runtime(jar));
+        }
         let os = if cfg!(windows) { "win" } else { "unix" };
         put(&format!(
             "libraries/net/neoforged/neoforge/26.3.0.119/{os}_args.txt"

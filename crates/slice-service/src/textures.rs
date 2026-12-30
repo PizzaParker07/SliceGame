@@ -12,15 +12,21 @@ use std::{
 
 use slice_proto::{Event, ServerId, Textures};
 
-use crate::{Result, Service, backup, files, service::Instance};
+use crate::{Result, Service, backup, files, service::Instance, software::numbers};
 
-const ROOT: &str = "assets/minecraft/";
-/// Klasör ve içinden alınan uzantılar.
-const WANTED: [(&str, &[&str]); 4] = [
-    ("textures/block/", &[".png", ".png.mcmeta"]),
-    ("textures/colormap/", &[".png"]),
-    ("models/block/", &[".json"]),
-    ("blockstates/", &[".json"]),
+/// Alınan klasörler ve uzantılar. 1.13'e kadar adı `blocks`'tur; blok modelleri 1.8'de geldi.
+/// 1.5'te `assets` yoktur, dosyalar jar'ın kökündedir. Klasör düzeni aynen korunur.
+const WANTED: [(&str, &[&str]); 7] = [
+    ("assets/minecraft/textures/block/", &[".png", ".png.mcmeta"]),
+    (
+        "assets/minecraft/textures/blocks/",
+        &[".png", ".png.mcmeta"],
+    ),
+    ("assets/minecraft/textures/colormap/", &[".png"]),
+    ("assets/minecraft/models/block/", &[".json"]),
+    ("assets/minecraft/blockstates/", &[".json"]),
+    ("textures/blocks/", &[".png", ".txt"]),
+    ("misc/", &["grasscolor.png", "foliagecolor.png"]),
 ];
 /// 26.3'te en büyük dosya 15 KB, hepsi 5600 dosya ve 3 MB.
 const LARGEST: u64 = 1 << 20;
@@ -63,6 +69,11 @@ impl Shelf {
     }
 
     pub fn state(&self, version: &str) -> Textures {
+        if !separate(version) {
+            return Textures::Failed {
+                reason: ONE_PICTURE.into(),
+            };
+        }
         if let Some(state) = self.busy().get(version) {
             return state.clone();
         }
@@ -71,6 +82,14 @@ impl Shelf {
             None => Textures::Missing,
         }
     }
+}
+
+const ONE_PICTURE: &str = "Minecraft 1.5'ten önceki sürümlerin özgün dokuları kullanılamıyor. \
+                           Harita kendi renklerimizle çizilir.";
+
+/// 1.5'ten önce bütün dokular tek resimdedir (`terrain.png`), harita onu okumaz.
+fn separate(version: &str) -> bool {
+    numbers(version).is_none_or(|v| v >= [1, 5, 0])
 }
 
 /// Sürüm klasör adı olur.
@@ -102,6 +121,9 @@ impl Service {
         let version = self.game_of(id)?.ok_or("Önce sunucu kurulmalı.")?;
         if !valid(&version) {
             return Err("Sürüm adı geçersiz.".into());
+        }
+        if !separate(&version) {
+            return Err(ONE_PICTURE.into());
         }
         let shelf = self.texture_shelf();
         {
@@ -207,11 +229,14 @@ fn disk(error: &std::io::Error) -> String {
 /// Jar'daki yol gerekenlerden biriyse kendisi. Alt klasör ve garip ad kabul edilmez; bu
 /// yüzden hedef klasörün dışına çıkılamaz.
 fn wanted(name: &str) -> Option<&str> {
-    let inside = name.strip_prefix(ROOT)?;
     let (file, endings) = (WANTED.iter())
-        .find_map(|(folder, endings)| Some((inside.strip_prefix(folder)?, endings)))?;
+        .find_map(|(folder, endings)| Some((name.strip_prefix(folder)?, endings)))?;
     let stem = endings.iter().find_map(|end| file.strip_suffix(end))?;
-    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-';
+    if name.starts_with("misc/") {
+        return stem.is_empty().then_some(name);
+    }
+    // 1.5'in dosya adlarında büyük harf vardır.
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     ((1..=100).contains(&stem.len()) && stem.bytes().all(plain)).then_some(name)
 }
 
@@ -219,16 +244,13 @@ fn unpack(jar: &Path, out: &Path) -> Result<()> {
     let broken = |_| "İnen oyun dosyası açılamadı.".to_owned();
     let file = fs::File::open(jar).map_err(|e| disk(&e))?;
     let mut jar = zip::ZipArchive::new(BufReader::new(file)).map_err(broken)?;
-    for (folder, _) in WANTED {
-        fs::create_dir_all(out.join(ROOT).join(folder)).map_err(|e| disk(&e))?;
-    }
     let names: Vec<String> = jar
         .file_names()
         .filter_map(wanted)
         .map(Into::into)
         .collect();
-    let has = |folder: &str| names.iter().any(|n| n[ROOT.len()..].starts_with(folder));
-    if !WANTED.iter().all(|(folder, _)| has(folder)) {
+    let has = |part: &str| names.iter().any(|name| name.contains(part));
+    if !has("textures/block") || !(has("textures/colormap/") || has("misc/")) {
         return Err("Bu sürümün dokuları beklenen yerde değil.".into());
     }
     if names.len() > MOST_FILES {
@@ -245,7 +267,11 @@ fn unpack(jar: &Path, out: &Path) -> Result<()> {
         if bytes.len() as u64 > LARGEST || total > MOST_BYTES {
             return Err("Oyun dosyasındaki dokular beklenenden büyük.".into());
         }
-        fs::write(out.join(&name), bytes).map_err(|e| disk(&e))?;
+        let path = out.join(&name);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(|e| disk(&e))?;
+        }
+        fs::write(path, bytes).map_err(|e| disk(&e))?;
     }
     Ok(())
 }
@@ -264,6 +290,10 @@ mod tests {
             "assets/minecraft/textures/colormap/grass.png",
             "assets/minecraft/models/block/stone.json",
             "assets/minecraft/blockstates/stone.json",
+            "assets/minecraft/textures/blocks/stone.png",
+            "textures/blocks/activatorRail_powered.png",
+            "textures/blocks/water.txt",
+            "misc/grasscolor.png",
         ] {
             assert_eq!(wanted(good), Some(good));
         }
@@ -278,6 +308,10 @@ mod tests {
             "assets/minecraft/blockstates/a.png",
             "/assets/minecraft/blockstates/a.json",
             "net/minecraft/Main.class",
+            "misc/pumpkinblur.png",
+            "misc/a/grasscolor.png",
+            "misc/xgrasscolor.png",
+            "terrain.png",
         ] {
             assert_eq!(wanted(bad), None, "{bad}");
         }
@@ -290,6 +324,14 @@ mod tests {
     }
 
     #[test]
+    fn versions_with_a_single_picture_say_so() {
+        let shelf = Shelf::new(Path::new("/yok"));
+        assert!(matches!(shelf.state("1.4.7"), Textures::Failed { .. }));
+        assert_eq!(shelf.state("1.5"), Textures::Missing);
+        assert_eq!(shelf.state("26.3"), Textures::Missing);
+    }
+
+    #[test]
     fn huge_files_are_refused() {
         let home = std::env::temp_dir().join(format!("slice-doku-{}", std::process::id()));
         let home = files::Temporary(home);
@@ -298,8 +340,8 @@ mod tests {
         let pack = |size: usize| {
             let mut zip = zip::ZipWriter::new(fs::File::create(&jar).unwrap());
             let options = zip::write::SimpleFileOptions::default();
-            for (folder, endings) in WANTED {
-                let name = format!("{ROOT}{folder}a{}", endings[0]);
+            for folder in ["block", "colormap"] {
+                let name = format!("assets/minecraft/textures/{folder}/a.png");
                 zip.start_file(name, options).unwrap();
                 zip.write_all(&vec![0; size]).unwrap();
             }

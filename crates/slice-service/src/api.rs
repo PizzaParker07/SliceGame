@@ -99,6 +99,10 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
             "/v1/servers/{server}/worlds/{world}/close/{x}/{file}",
             get(close),
         )
+        .route(
+            "/v1/servers/{server}/worlds/{world}/seed/{zoom}/{x}/{file}",
+            get(seed_tile),
+        )
         .route("/v1/servers/{server}/atlas.png", get(atlas))
         .route("/v1/servers/{server}/backups/{file}", get(backup_picture))
         .route(
@@ -207,8 +211,6 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Allow { .. }
                             | Ask::Harms { .. }
                             | Ask::GameSettings { .. }
-                            | Ask::Explore { .. }
-                            | Ask::StopExplore { .. }
                             | Ask::Places { .. }
                             | Ask::SetGame { .. }
                             | Ask::Versions { .. }
@@ -451,6 +453,25 @@ async fn close(State(api): State<Arc<Api>>, headers: HeaderMap, spot: Spot) -> R
     };
     let tiles = api.tiles.clone();
     in_turn(&api.near, "image/png", move || tiles.close(&request)).await
+}
+
+async fn seed_tile(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path((server, world, zoom, x, file)): Path<(String, String, u8, i32, String)>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let request = || {
+        let world: World = serde_json::from_value(world.into()).ok()?;
+        let z = file.strip_suffix(".png")?.parse().ok()?;
+        Some((ServerId::parse(&server)?, world, (zoom, x, z)))
+    };
+    let Some((server, world, at)) = request() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    picture(api.service.seed_tile(&server, world, at).await)
 }
 
 async fn atlas(

@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, Place, World};
+use slice_mcmap::{
+    Atlas, BlockChange, Error, Guess, GuessColumn, MAX_ZOOM, Map, Piece, Place, VOID, World,
+    guess_tile,
+};
 use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
 
@@ -381,7 +384,12 @@ fn half_written_files_do_not_break_the_map() {
 /// Rastgele bozulan dosya hiçbir zaman panik ettirmez.
 #[test]
 fn random_damage_never_panics() {
-    for format in [Format::New, Format::Level, Format::Spanning] {
+    for format in [
+        Format::New,
+        Format::Level,
+        Format::Spanning,
+        Format::Numbers,
+    ] {
         damage(format);
     }
 }
@@ -453,7 +461,7 @@ fn oversized_chunks_live_in_their_own_file() {
 
 #[test]
 fn unfinished_chunks_stay_clear() {
-    for format in [Format::New, Format::Level] {
+    for format in [Format::New, Format::Level, Format::Numbers] {
         let folder = Folder::new();
         let mut w = flat(0..2, 0..1);
         w.proto.push((1, 0));
@@ -1470,6 +1478,7 @@ fn structures_are_found_once() {
         kind: kind.into(),
         x,
         z,
+        guess: false,
     };
     for format in [Format::New, Format::Old, Format::Level] {
         let folder = Folder::new();
@@ -1803,4 +1812,332 @@ fn low_and_hanging_blocks_merge() {
     let hanging: Vec<_> = quads(&piece.solid).filter(|q| q[0].face & 7 == 6).collect();
     assert_eq!(hanging.len(), 3);
     assert_eq!(hanging.iter().map(|q| area(q)).sum::<f32>(), 10.0);
+}
+
+// ---- 1.12.2 ve öncesi ----
+
+/// Sayısal kimlikli dünya, aynı dünyanın bugünkü biçimiyle aynı görünür: 2B, sahne ve 3B.
+#[test]
+fn numbered_blocks_look_like_named_ones() {
+    let mut w = flat(-3..5, -3..5);
+    let row = [
+        "granite",
+        "light_gray_wool",
+        "red_wool",
+        "poppy",
+        "short_grass",
+        "wheat[age=7]",
+        "oak_log[axis=x]",
+        "oak_stairs[facing=east,half=bottom]",
+        "glowstone",
+        "snow[layers=2]",
+    ];
+    for (i, name) in row.iter().enumerate() {
+        w.set(i as i32 * 3 - 12, 64, 5, name);
+    }
+    // Kapı bölüm sınırının iki yanında değil: iki yarısı birbirini görür.
+    w.set(
+        3,
+        64,
+        20,
+        "oak_door[facing=south,half=lower,hinge=right,open=true]",
+    );
+    w.set(
+        3,
+        65,
+        20,
+        "oak_door[facing=south,half=upper,hinge=right,open=true]",
+    );
+    for z in 16..32 {
+        w.biome(20, z, "swamp");
+        w.set(25, 63, z, "water[level=0]");
+    }
+    let results = [Format::Old, Format::Numbers].map(|format| {
+        let folder = Folder::new();
+        w.write(&folder.world().join("region"), format);
+        let map = folder.open();
+        let tiles = [(0, 0), (-1, 0)].map(|(x, z)| map.tile(World::Overworld, 0, x, z).unwrap());
+        let area = [-16, 0, 32, 32];
+        (
+            tiles,
+            map.scene(World::Overworld, area, 4, &[]),
+            map.solid(World::Overworld, 0, 0),
+        )
+    });
+    assert!(results[0].0 == results[1].0, "2B");
+    assert!(results[0].1 == results[1].1, "sahne");
+    assert!(results[0].2 == results[1].2, "3B");
+}
+
+#[test]
+fn forge_names_mod_blocks() {
+    let mut w = flat(0..1, 0..1);
+    w.set(4, 63, 4, "ruby_block");
+    w.set(8, 63, 8, "zorp");
+    let colour = |register: &dyn Fn(&Path)| {
+        let folder = Folder::new();
+        w.write(&folder.world().join("region"), Format::Numbers);
+        register(&folder.world());
+        let image = tile(&folder.open(), 0, 0, 0);
+        [image.block(4, 4), image.block(8, 8)]
+    };
+    let blocks = [("gems:ruby_block", 300), ("gems:red_marble", 4095)];
+    let named = colour(&|world| synth::level_dat(world, &blocks, true));
+    assert!(is_red(named[0]), "{named:?}");
+    assert!(named[1][0] > named[1][1] + 30, "{named:?}");
+    // 1.7: blok adının başında işaret vardır, eşyalar karışmaz.
+    assert_eq!(
+        colour(&|world| synth::level_dat(world, &blocks, false)),
+        named
+    );
+    // Kayıt yoksa ya da bozuksa blok yine çizilir, griye yakın.
+    for broken in [&b""[..], b"\x1f\x8b bozuk"] {
+        let plain = colour(&|world| std::fs::write(world.join("level.dat"), broken).unwrap());
+        assert!(plain[0][3] == 255 && !is_red(plain[0]), "{plain:?}");
+    }
+
+    // Mod sonradan eklenince kayıt yeniden okunur.
+    let folder = Folder::new();
+    let region = folder.world().join("region");
+    w.write(&region, Format::Numbers);
+    let map = folder.open();
+    synth::level_dat(&folder.world(), &blocks, true);
+    w.save(0, 0);
+    w.write(&region, Format::Numbers);
+    map.refresh();
+    assert!(is_red(tile(&map, 0, 0, 0).block(4, 4)));
+}
+
+#[test]
+fn old_fences_join_their_neighbours() {
+    let mut w = flat(-3..5, -3..5);
+    // Chunk sınırını aşan üçlü çit; ortadakinin iki kolu vardır.
+    (15..18).for_each(|x| w.set(x, 64, 8, "oak_fence"));
+    let count = |format| {
+        let folder = Folder::new();
+        w.write(&folder.world().join("region"), format);
+        let piece = folder.open().solid(World::Overworld, 0, 0).unwrap();
+        let tall = quads(&piece.solid).filter(|q| q.iter().any(|v| v.at[1] > 64 * 16));
+        let xs: Vec<i16> = tall.flat_map(|q| q.iter().map(|v| v.at[0])).collect();
+        (*xs.iter().min().unwrap(), *xs.iter().max().unwrap())
+    };
+    // Direk 6..10; kollar 15. bloğun ortasından 17.'nin ortasına kesintisiz uzanır.
+    assert_eq!(count(Format::Numbers), (15 * 16 + 6, 17 * 16 + 10));
+    let folder = Folder::new();
+    w.write(&folder.world().join("region"), Format::Numbers);
+    let piece = folder.open().solid(World::Overworld, 0, 0).unwrap();
+    let rail = quads(&piece.solid)
+        .filter(|q| q[0].face & 7 == 3 && q.iter().all(|v| v.at[1] == 64 * 16 + 15));
+    let long: f32 = rail.map(area).sum();
+    // Dört kol, her biri 6/16 × 2/16 blok.
+    assert!((long - 4.0 * 6.0 * 2.0 / 256.0).abs() < 1e-3, "{long}");
+}
+
+/// 1.8 – 1.12, 1.6 – 1.7 ve 1.5 doku düzenleri; hepsi uydurma resimlerle.
+#[test]
+fn old_texture_folders() {
+    let mut w = flat(-3..5, -3..5);
+    w.set(4, 64, 4, "stone");
+    w.set(8, 64, 8, "oak_log[axis=y]");
+    let (stone, bark, ring) = ([10, 20, 30], [90, 60, 30], [180, 150, 90]);
+    let check = |folder: &Folder, dir: PathBuf| {
+        w.write(&folder.world().join("region"), Format::Numbers);
+        let map = folder.open();
+        let atlas = Arc::new(Atlas::from_folder(dir));
+        assert!(atlas.is_original());
+        map.set_atlas(atlas.clone());
+        let piece = map.solid(World::Overworld, 0, 0).unwrap();
+        let at = |x: i16| {
+            move |q: &[Vertex; 4]| {
+                // Zeminin yüzü tam 64'tedir; blok onun üstünde.
+                q.iter().any(|v| v.at[1] > 64 * 16)
+                    && q.iter().all(|v| (x * 16..=x * 16 + 16).contains(&v.at[0]))
+            }
+        };
+        let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
+        assert_eq!(rgb(colour(&piece, &atlas, 3, at(4))), stone);
+        assert_eq!(rgb(colour(&piece, &atlas, 3, at(8))), ring);
+        assert_eq!(rgb(colour(&piece, &atlas, 1, at(8))), bark);
+        // 2B karo da aynı dokuyu kullanır.
+        let top = tile(&map, 0, 0, 0).block(8, 8);
+        assert!(top[0] > 120 && top[2] < top[0], "{top:?}");
+    };
+
+    // 1.12: model JSON'u var, model adında `block/` yok, klasör `blocks`.
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    look.cube_models();
+    for (name, rgb) in [("stone", stone), ("log_oak", bark), ("log_oak_top", ring)] {
+        look.texture(&format!("blocks/{name}"), (16, 16), |_, _| {
+            [rgb[0], rgb[1], rgb[2], 255]
+        });
+    }
+    look.file(
+        "blockstates/stone.json",
+        br#"{"variants": {"normal": {"model": "stone"}}}"#,
+    );
+    look.file(
+        "models/block/stone.json",
+        br#"{"parent": "block/cube_all", "textures": {"all": "blocks/stone"}}"#,
+    );
+    look.file(
+        "blockstates/oak_log.json",
+        br#"{"variants": {"axis=y": {"model": "oak_log"}, "axis=none": {"model": "x"}}}"#,
+    );
+    look.file(
+        "models/block/oak_log.json",
+        br##"{"parent": "block/cube", "textures": {"side": "blocks/log_oak", "up":
+             "blocks/log_oak_top", "down": "#up", "north": "#side", "south": "#side",
+             "west": "#side", "east": "#side"}}"##,
+    );
+    check(&folder, folder.0.join("dokular"));
+
+    // 1.7: yalnızca dokular.
+    let folder = Folder::new();
+    let look = Look::new(&folder);
+    for (name, rgb) in [("stone", stone), ("log_oak", bark), ("log_oak_top", ring)] {
+        look.texture(&format!("blocks/{name}"), (16, 16), |_, _| {
+            [rgb[0], rgb[1], rgb[2], 255]
+        });
+    }
+    check(&folder, folder.0.join("dokular"));
+
+    // 1.5: `assets` yok, adlar başka.
+    let folder = Folder::new();
+    let look = Look(folder.0.join("eski"));
+    for (name, rgb) in [("stone", stone), ("tree_side", bark), ("tree_top", ring)] {
+        look.texture(&format!("blocks/{name}"), (16, 16), |_, _| {
+            [rgb[0], rgb[1], rgb[2], 255]
+        });
+    }
+    check(&folder, folder.0.join("eski"));
+}
+
+// ---- Tohum karosu ----
+
+/// Her yerde aynı sütun.
+struct Same(&'static str, i16, Option<i16>);
+
+impl Guess for Same {
+    fn surface(&self, x0: i32, z0: i32, step: u32, n: u32) -> Vec<GuessColumn<'_>> {
+        // Sözleşme: 4'ün katı aralık ve ona hizalı köşe.
+        assert!(step.is_multiple_of(4));
+        assert_eq!((x0 % step as i32, z0 % step as i32), (0, 0));
+        let column = GuessColumn {
+            biome: self.0,
+            ground: self.1,
+            water: self.2,
+        };
+        vec![column; (n * n) as usize]
+    }
+}
+
+fn guessed(guess: &dyn Guess, world: World, zoom: u8, x: i32, z: i32) -> Image {
+    Image::open(&guess_tile(guess, &Atlas::plain(), world, zoom, x, z).unwrap())
+}
+
+/// Resmin 8×8 bölmelerinin ortalama renkleri.
+fn blurred(image: &Image) -> Vec<[f32; 3]> {
+    let mut cells = vec![[0.0; 3]; 64];
+    for (i, pixel) in image.0.as_chunks::<4>().0.iter().enumerate() {
+        let cell = (i / 512 / 64) * 8 + i % 512 / 64;
+        (0..3).for_each(|c| cells[cell][c] += pixel[c] as f32 / 4096.0);
+    }
+    cells
+}
+
+#[test]
+fn guesses_look_like_the_real_world() {
+    let folder = Folder::new();
+    synth::overworld().write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    // Köyün olmadığı karolar: dere, orman, dağ.
+    for (x, z) in [(-2, -1), (-2, 0), (1, -1), (1, 0)] {
+        let real = blurred(&tile(&map, 0, x, z));
+        let guess = blurred(&guessed(&synth::Seed, World::Overworld, 0, x, z));
+        // Dünya x ±192'de biter: karonun gerçek yarısına bak.
+        let inside = |cell: usize| if x < 0 { cell % 8 >= 4 } else { cell % 8 < 4 };
+        let far = |cell: usize| {
+            let change = |c: usize| (real[cell][c] - guess[cell][c]).abs();
+            (change(0) + change(1) + change(2)) / 3.0
+        };
+        let all: Vec<f32> = (0..64).filter(|cell| inside(*cell)).map(far).collect();
+        let mean = all.iter().sum::<f32>() / all.len() as f32;
+        assert!(mean < 16.0, "{x} {z}: {mean}");
+    }
+}
+
+#[test]
+fn guess_tiles_meet_without_seams() {
+    // Zoom 1 tek parça çizilir; dört zoom 0 karosunun küçülmüşüyle aynıysa arada dikiş yoktur.
+    let up = guessed(&synth::Seed, World::Overworld, 1, -1, 0);
+    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let part = guessed(&synth::Seed, World::Overworld, 0, -2 + i, j);
+        for (x, z) in (0..256).flat_map(|z| (0..256).map(move |x| (x, z))) {
+            let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| part.at(x * 2 + a, z * 2 + b));
+            let mean = |c: usize| (four.iter().map(|p| p[c] as u32).sum::<u32>() / 4) as u8;
+            let at = up.at(x + i as usize * 256, z + j as usize * 256);
+            assert_eq!(at, [mean(0), mean(1), mean(2), 255]);
+        }
+    }
+    // Uzak karolar da komşusuyla sürer: sınırın iki yanındaki sütunlar birbirine yakındır.
+    let [west, east] = [4, 5].map(|x| guessed(&synth::Seed, World::Overworld, 3, x, 1));
+    let far = |a: [u8; 4], b: [u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c]) as u32).sum::<u32>();
+    let across: u32 = (0..512).map(|z| far(west.at(511, z), east.at(0, z))).sum();
+    let inside: u32 = (0..512)
+        .map(|z| far(west.at(300, z), west.at(301, z)))
+        .sum();
+    assert!(across < inside * 2 + 2000, "{across} {inside}");
+}
+
+#[test]
+fn guess_tiles_cover_every_world_and_zoom() {
+    let sea = Same("minecraft:ocean", 40, Some(62));
+    let nether = Same("minecraft:nether_wastes", 30, Some(31));
+    let void = Same("minecraft:the_end", VOID, None);
+    let island = Same("the_end", 60, None);
+    for zoom in 0..=MAX_ZOOM {
+        let water = guessed(&sea, World::Overworld, zoom, -3, 2).at(200, 200);
+        assert!(
+            water[2] > 100 && water[2] > water[0] + 50,
+            "{zoom} {water:?}"
+        );
+        let lava = guessed(&nether, World::Nether, zoom, 0, 0).at(200, 200);
+        assert!(lava[0] > 150 && lava[2] < 90, "{zoom} {lava:?}");
+        assert_eq!(guessed(&void, World::End, zoom, 0, 0).at(9, 9), [0; 4]);
+        assert_eq!(guessed(&island, World::End, zoom, 0, 0).at(9, 9)[3], 255);
+        // Aynı istek hep aynı resmi verir.
+        let again = |x| guess_tile(&synth::Seed, &Atlas::plain(), World::Overworld, zoom, x, 0);
+        assert!(again(1) == again(1) && again(1) != again(2));
+    }
+    // Bilinmeyen biyom da çizilir.
+    let odd = guessed(
+        &Same("mod:zorp_valley", 70, None),
+        World::Overworld,
+        0,
+        0,
+        0,
+    );
+    assert_eq!(odd.at(5, 5)[3], 255);
+}
+
+#[test]
+fn bad_guesses_are_refused() {
+    struct Short;
+    impl Guess for Short {
+        fn surface(&self, _: i32, _: i32, _: u32, _: u32) -> Vec<GuessColumn<'_>> {
+            Vec::new()
+        }
+    }
+    let atlas = Atlas::plain();
+    let ask = |guess: &dyn Guess, zoom, x| guess_tile(guess, &atlas, World::Overworld, zoom, x, 0);
+    assert!(ask(&Short, 0, 0).is_none() && ask(&Short, 4, 0).is_none());
+    let land = Same("plains", 70, None);
+    assert!(ask(&land, MAX_ZOOM + 1, 0).is_none());
+    assert!(ask(&land, 0, i32::MAX).is_none() && ask(&land, 8, i32::MIN).is_none());
+    // Uçlardaki yükseklikler taşmaz.
+    for height in [VOID + 1, -2048, 2048, i16::MAX] {
+        assert!(ask(&Same("forest", height, Some(i16::MAX)), 0, 0).is_some());
+        assert!(ask(&Same("badlands", height, Some(VOID)), 3, 0).is_some());
+    }
 }

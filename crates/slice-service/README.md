@@ -27,6 +27,8 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
   dokular/<sürüm>/               kullanıcı isterse inen blok dokuları, silinebilir
+  kurallar/<sürüm>/              tohum haritası için dünya kuralları, silinebilir
+  tohum/                         tohumdan çizilmiş karolar, silinebilir
   yuzler/                        oyuncu yüzleri, silinebilir
   esyalar/                       eşya simgeleri, silinebilir
   modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
@@ -72,34 +74,18 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - `/v1/servers/{server}/worlds/{world}/close/{x}/{z}.png`: 32×32 blokluk yakın karo, 512×512 PNG. Özgün dokular inmemişse 404. Zoom 0 karosu değişince içindeki 4×4 yakın karo da eskir.
 - `Ask::Places` ilk soruda bütün dünyayı okur, bağlantıdaki öteki istekleri bekletmez.
 
-### Arazi üretimi
+### Tohum haritası
 
-`src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
+`src/seedmap.rs`, `/v1/servers/{server}/worlds/{world}/seed/{zoom}/{x}/{z}.png` (`Bearer`). Gezilmemiş yerler sürüm ve tohumdan hesaplanır, sunucu kapalıyken de. Gerekçe: [`docs/tohum.md`](../../docs/tohum.md).
 
-**Oyunu bekletme kuralı.** Bir adımı 60 saniye sürerse Vanilla kendini kapatır. Bu gerçekten yaşandı, şunlar bu yüzden böyledir (26.3'ün kodundan doğrulandı):
+- `MapInfo.seeded` hazır olunca `true` olur. Şimdilik yalnızca 1.18 ve sonrası, ana dünya; `level-type` normal, geniş biyom ya da amplified. Hiç açılmamış sunucuda `level-seed` yazılıysa o kullanılır.
+- **Kurallar:** ilk `Ask::Map`'te, oyunun veri üreticisi (`net.minecraft.data.Main`) en düşük öncelikle bir kez çalıştırılır; sunucu açılmaz, EULA gerekmez. Mojang'ın jar'ı bir sunucuda varsa ondan alınır, yoksa iner ve sonra silinir. Kalan `kurallar/<sürüm>/` 4–9 MB'tır. Burada yaklaşık 20 sn sürdü. Olmazsa on dakika yeniden denenmez.
+- **Karolar** yalnızca istenince, en düşük öncelikli en çok iki iş parçacığında çizilir (burada 0,06–0,15 sn). İstek kesilirse çizim de durur. `tohum/` altında saklanır, 256 MB aşılınca en eskiler silinir. Sürümümüz, tohum ya da dokular değişince yeniden çizilir.
+- Mod ve veri paketinin değiştirdiği arazi hesaba katılmaz.
 
-- `forceload add`, hazır olmayan chunk'ı ana iş parçacığında bekler; iki chunk çevresi (5×5) arka planda üretilir. Bu yüzden her seferinde tek chunk, o da önceki adımda bitmiş ve hâlâ yüklü olanlardan zorlanır. Bekleten yalnızca en baştaki chunk'tır.
-- Konsolda biriken komutlar tek adımda çalışır. Yanıtı gelmeden ikinci `forceload add` yazılmaz.
-- `execute if block` da üretilmekte olan chunk'ı bekler, kullanılmaz. Bittiği `save-all` sonrası bölge dosyasından anlaşılır (`src/region.rs`).
-- `forceload` ve `save-all` yanıtı ölçülür: 1 sn'yi geçince genişlik yarıya iner ve iki katı kadar beklenir, 5 sn'yi geçince tek chunk'a inilir, 20 sn'yi geçince üretim durur ve nedeni konsola yazılır.
-- Üretim sürerken sunucu çöktüyse sonraki açılışta kendiliğinden sürmez.
-- Yavaşlık yüzünden durdurulduktan sonraki bir dakika içinde gelen `Explore`, nedeni söylenerek reddedilir.
+### Neden `save-all`?
 
-Hız:
-
-- Kimse yokken aynı anda en çok 16 chunk'ın çevresi üretilir, saniyede bir kaydedilir.
-- Oyuncu varken en çok 4, kayıt 5 saniyede bir. Oyunun adım süresi art arda on `seed` sorusuyla ölçülür (sağlıklısı 50 ms): 58 ms'yi geçince 1 chunk ve 10 sn, 100 ms'yi geçince 15 sn. Oyunun söylediği TPS dakikalık ortalama olduğu için kullanılmaz.
-- Zaten üretilmiş yerler atlanır.
-
-- Kullanıcının kendi `forceload`'ları baştan sorulur ve kaldırılmaz. Üretim sürerken eklenenler bilinmez; aynı yere denk gelirse kaldırılabilir.
-- Bizimkiler `slice-uretim.json`'da durur. Sunucu kapanırken `stop`'tan önce bırakılır, çökmüşse sonraki açılışta temizlenir.
-- Yeni dünyada doğuş çevresinin 128 bloku kendiliğinden üretilir; doğuş noktası `level.dat`'tan okunur. Yedek yüzünden yarıda kalırsa sonraki açılışta sürer.
-- Bu özellikten önce kurulmuş sunucuda ilk açılışta bir kez bakılır: doğuş çevresindeki chunk'ların yarısından azı bitmişse çevre yine üretilir.
-- Yedek üretimi durdurur ve üretim kendiliğinden devam etmez.
-- Chunk başına 16 KB boş yer aranır, yarıçap en çok 2048 bloktur.
-- Komutlar bizim konsolda görünmez, ama oyundaki yetkililerin sohbetine düşer (`sendCommandFeedback` açıksa) ve `logs/latest.log`'a yazılır.
-
-**Neden `save-all`?** Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir diske yazar, harita da o kadar geride kalırdı. Bu yüzden iki dakikada bir `save-all` yollanır. Kayıt ana iş parçacığını kısa süre meşgul ettiği için şu koşulların hepsi aranır:
+Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir diske yazar, harita da o kadar geride kalırdı. Bu yüzden iki dakikada bir `save-all` yollanır. Kayıt ana iş parçacığını kısa süre meşgul ettiği için şu koşulların hepsi aranır:
 
 - son beş dakikada haritaya bakılmış ve arayüz hâlâ bağlı,
 - en az bir oyuncu var (yoksa dünya pek değişmez),
@@ -112,6 +98,7 @@ Hız:
 
 - `NewServer.seed` sunucu kurulurken `server.properties` içindeki `level-seed` satırına yazılır. Oyun bunu yalnızca dünyayı kurarken okur; metin de olabilir (en çok 100 karakter).
 - `Server.seed` dünyanın gerçek tohumudur. Sunucu açılınca konsola `seed` yazılarak öğrenilir, `slice.json` içinde saklanır. Sunucu kapalıyken dünya dosyasından okunur: 26.x'te `data/minecraft/world_gen_settings.dat`, daha eskilerde `level.dat`.
+- SliceGame 0.1'in arazi üretiminden kalan `slice-uretim.json` varsa, içindeki chunk'lar sunucu açılınca `forceload remove` ile bırakılır ve dosya silinir (`src/leftover.rs`). Araziyi artık oyuna ürettirmeyiz, gerekçesi [`docs/tohum.md`](../../docs/tohum.md).
 - Dünya yokken `None`'dır; dünya silinip yeniden kurulursa yeniden öğrenilir.
 
 ## Sunucu türleri
@@ -121,9 +108,21 @@ Hız:
 - **Kurulum** `slice-kurulum/` içinde hazırlanır, dosyalar tamamsa yerine geçer. Forge, NeoForge ve Fabric kendi kurucularıyla kurulur; kurucunun özeti maven'daki `.sha256`'dan, yoksa `.sha1`'den doğrulanır. Kurucu 5 dakika susarsa ya da 40 dakikayı aşarsa durdurulur.
 - **Güncellemede** Forge, NeoForge ve Fabric'in `libraries` klasörü tümüyle değişir. `user_jvm_args.txt` korunur.
 - **Başlatma:** Forge ve NeoForge kurucunun yazdığı `unix_args.txt` ya da `win_args.txt` ile açılır, 1.16.5 düz jar ile. `memory_mb`, `user_jvm_args.txt` içindeki `-Xmx`'ten üstündür.
-- **Sürümler** 1.16.5'ten başlar ve yarım saat saklanır. NeoForge 1.20.2'den başlar; 1.20.1 yapıları başka bir adla yayımlandığı için listede yoktur.
+- **Sürümler** kaynaktan gelir ve yarım saat saklanır. Başlangıç: Vanilla 1.2.5 (öncesinde Mojang sunucu dosyası vermiyor), Paper 1.7.10, Forge 1.6.1, Fabric 1.14, NeoForge 1.20.1. Çalışmayacağı bilinenler gizlidir: Forge 1.5.2 (ilk açılışta indirdiği kütüphaneler artık yok), 1.7.2 (Java 8'de çöker) ve 1.16.4 (Java 8u321'den beri açılmaz; 1.16.5 açılır).
+- **Eski Forge kurucusu** dosya sunucusunun geç yanıtını beklemez. 1.16.5 ve öncesinde kütüphane sayısı arttıkça yeniden denenir, sonunda jar'ın istediği bütün kütüphaneler yerinde mi diye bakılır.
 - **TPS:** Paper `tps`, Forge `forge tps`, NeoForge `neoforge tps`; Vanilla ve Fabric'te `tick query` ile ortalama tick süresinden hesaplanır, 1.20.3 öncesinde bilinmez.
 - **Modlar** `mods/` klasöründedir ve Modrinth'te yükleyiciye göre aranır. Yalnız oyuncunun bilgisayarında çalışanlar gösterilmez. Sürüm değişince uymayan modlar silinmez, konsola adlarıyla yazılır.
+
+### Eski sürümler
+
+`src/oldest.rs`. Metinler sunucu dosyalarının kendisinden okundu.
+
+- **Log4Shell:** 1.7 – 1.18 arası sunucu, Mojang'ın önlemi olmadan açılmaz. 1.7 – 1.16.5 için Mojang'ın log4j ayar dosyası sunucu klasörüne iner (SHA-1'i her açılışta denetlenir), 1.17 – 1.18 için `-Dlog4j2.formatMsgNoLookups=true` verilir. Paper 1.8.8'den beri düzeltilmiş log4j ile geldiği için kendi ayarını kullanır.
+- **EULA:** 1.7.9 ve öncesi ile Paper 1.7.10 kendisi sormaz. Servis yine sorar, onaysız başlatmaz.
+- **Konsol:** 1.6 ve öncesi `2013-07-01 12:00:00 [INFO] ...` biçiminde, hata çıkışına yazar. 1.12 ve öncesinin yanıtları içeride bugünkü biçime çevrilir; kullanıcı satırı özgün hâliyle görür.
+- **Yok:** 1.12 ve öncesinde oyuncunun yeri, canı ve eşyaları sorulamaz (`None`). 1.4.2'den önce gamerule yoktur.
+- **Dosyalar:** izin listesi 1.7.5'e kadar `white-list.txt`; oyun kipi ve zorluk 1.13'e kadar sayıyla yazılır; tohum 1.15'e kadar `RandomSeed`.
+- **Java:** kaynak söylemiyorsa (1.6) 8.
 
 ## İzin listesi
 
@@ -197,7 +196,7 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 `src/textures.rs`. Yalnızca `Ask::GetTextures` gelince iner; dokular Mojang'ındır, hiçbir yere yüklenmez.
 
 - Sunucunun sürümüne ait `client.jar` Mojang'dan iner (26.3'te 41 MB), boyutu ve SHA-1'i doğrulanır, gerekenler çıkarılınca silinir.
-- Çıkarılanlar: `assets/minecraft/` altında `textures/block`, `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
+- Çıkarılanlar: `assets/minecraft/` altında `textures/block` (1.12 ve öncesinde `blocks`), `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). 1.5'te jar'ın kökünden `textures/blocks` ve `misc/grasscolor.png`, `misc/foliagecolor.png`. 1.5'ten önce dokular tek resimdedir, kullanılamaz: `Textures` her zaman nedenini söyleyen `Failed` döner. Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
 - Yeri: `<veri klasörü>/dokular/<sürüm>/`. Aynı sürümdeki sunucular paylaşır, haber hepsine gider. Yarıda kesilen indirme servis açılırken silinir.
 - Dokular inince 2B karolar, 3B parçalar ve `atlas.png` onlarla çizilir. Önce bütün karolar `Event::Tiles` ile duyurulur, sonra `Textures::Ready` gelir. Eldeki 3B parçalar eski atlasa göredir; atlas ve parçalar birlikte yeniden istenmelidir. Sürüm değişince yeni sürümün dokuları yoksa düz renklere dönülür.
 

@@ -27,7 +27,7 @@ const GLOW: i32 = 6;
 
 type Rgb = [f32; 3];
 
-fn hash(x: i32, y: i32, salt: u32) -> f32 {
+pub fn hash(x: i32, y: i32, salt: u32) -> f32 {
     let mut n = (x as u32).wrapping_mul(0x9e37_79b1)
         ^ (y as u32).wrapping_mul(0x85eb_ca77).rotate_left(13)
         ^ salt.wrapping_mul(0xc2b2_ae3d);
@@ -37,7 +37,7 @@ fn hash(x: i32, y: i32, salt: u32) -> f32 {
 }
 
 /// Yumuşak gürültü, 0..=1.
-fn noise(x: f32, y: f32, salt: u32) -> f32 {
+pub fn noise(x: f32, y: f32, salt: u32) -> f32 {
     let (i, j) = (x.floor(), y.floor());
     let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
     let (u, v) = (smooth(x - i), smooth(y - j));
@@ -50,7 +50,8 @@ fn noise(x: f32, y: f32, salt: u32) -> f32 {
     )
 }
 
-fn patches(x: i32, z: i32) -> f32 {
+/// Çimdeki geniş renk lekeleri, 0..=1.
+pub fn patches(x: i32, z: i32) -> f32 {
     let (x, z) = (x as f32, z as f32);
     noise(x * 0.021, z * 0.021, 13) * 0.6
         + noise(x * 0.055, z * 0.055, 14) * 0.27
@@ -505,6 +506,10 @@ impl<'a> Colours<'a> {
         }
     }
 
+    pub fn is_original(&self) -> bool {
+        self.atlas.is_original()
+    }
+
     pub fn water(&self, column: &Column) -> Rgb {
         let biome = self.atlas.biome(column.biome).map(float);
         match &self.water {
@@ -513,10 +518,33 @@ impl<'a> Colours<'a> {
         }
     }
 
+    /// Derinliğine göre koyulaşmış su.
+    pub fn deep(&self, column: &Column) -> Rgb {
+        let water = self.water(column);
+        let floor = float(column.ground.rgb);
+        if self.water.is_some() {
+            below_original(column, floor, water)
+        } else {
+            let flat = Pixel {
+                u: 3,
+                v: 3,
+                wx: 0,
+                wz: 0,
+                n: 0.5,
+            };
+            under_water(column, floor, water, &flat)
+        }
+    }
+
     pub fn ground(&mut self, surface: &Surface, column: &Column) -> Rgb {
+        self.named(&surface.looks, column)
+    }
+
+    /// `looks`: sütunun `ground_look` ve `over_look` yerlerinin listesi.
+    pub fn named(&mut self, looks: &[String], column: &Column) -> Rgb {
         let biome = self.atlas.biome(column.biome).map(float);
         let mut look = |at: u32| -> Option<Arc<Top>> {
-            let look = surface.looks.get(at as usize)?;
+            let look = looks.get(at as usize)?;
             if !self.tops.contains_key(look) {
                 self.tops.insert(look.clone(), self.atlas.top(look));
             }
@@ -524,8 +552,13 @@ impl<'a> Colours<'a> {
         };
         let style = &column.ground;
         let own = match style.tint {
+            Tint::None if style.texture == Texture::Leaves => scale(float(style.rgb), 0.87),
             Tint::None => float(style.rgb),
-            Tint::Grass => scale(biome[0], 0.95),
+            Tint::Grass => {
+                // `block`'taki soldurma; lekelerin ortalaması sıfırdır.
+                let gray = biome[0].iter().sum::<f32>() / 3.0;
+                scale(mix(biome[0], [gray; 3], 0.1), 0.97)
+            }
             Tint::Foliage => scale(biome[1], 0.8),
         };
         let mut c = match look(column.ground_look) {

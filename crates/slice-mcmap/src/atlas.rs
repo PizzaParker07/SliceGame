@@ -328,7 +328,11 @@ impl Atlas {
             return own;
         }
         let Some(mut model) = assets.model(state, &self.sheet) else {
-            return own;
+            // Blok modeli olmayan sürümler (1.5 – 1.7): kaba biçim, oyunun dokusu.
+            return match assets.skin(state, &self.sheet) {
+                Some(skin) => self.skinned(state, name, skin),
+                None => own,
+            };
         };
         (model.fluid, model.level) = (own.fluid, own.level);
         model.group = if !model.blocks_view() && (own.group == 2 || model.cube.is_some()) {
@@ -360,7 +364,10 @@ impl Atlas {
             name,
             props: props.filter_map(|p| p.split_once('=')).collect(),
         };
-        let model = assets.model(&state, &self.sheet);
+        let mut model = assets.model(&state, &self.sheet);
+        if model.is_none() && assets.skin(&state, &self.sheet).is_some() {
+            model = Some(self.shape(&state));
+        }
         let crop = blocks::parse(look).texture == Texture::Crop;
         let top = model.map(|model| Arc::new(self.above(&model, crop)));
         let mut tops = self.tops.write().unwrap_or_else(PoisonError::into_inner);
@@ -498,13 +505,13 @@ impl Atlas {
 
     /// Sıvının yüzü; `Fluid::None` için anlamsızdır.
     pub(crate) fn fluid(&self, fluid: Fluid) -> Side {
-        let own = |name: &str| self.assets.as_ref()?.texture(name);
+        let own = |name: &str| self.assets.as_ref()?.fluid(name);
         let (name, pattern, paint, rgb) = match fluid {
             Fluid::Lava => {
                 let rgb = Paint::Fixed([0xd9, 0x60, 0x1a]);
-                ("block/lava_still", Lava, Paint::Fixed([255; 3]), rgb)
+                ("lava_still", Lava, Paint::Fixed([255; 3]), rgb)
             }
-            _ => ("block/water_still", Water, Paint::Water, Paint::Water),
+            _ => ("water_still", Water, Paint::Water, Paint::Water),
         };
         match own(name) {
             Some(picture) => Side {
@@ -552,6 +559,45 @@ impl Atlas {
         let level: i16 = state.get("level").parse().unwrap_or(0);
         if (1..8).contains(&level) && !wet {
             model.level = (14 - level * 2).max(1);
+        }
+        model
+    }
+
+    fn skinned(&self, state: &State, name: &str, [top, side, low]: [Side; 3]) -> Model {
+        let mut props = Props::default();
+        for (name, value) in &state.props {
+            props.set(name, value);
+        }
+        let style = blocks::style(state.name, props);
+        let mut model = self.shaped(state, name, &style);
+        // Kendi desenlerimizle kurulan biçimin dokularını değiştir.
+        let end = match state.get("axis") {
+            "x" => 0,
+            "z" => 2,
+            _ => 1,
+        };
+        let dressed = |dir: usize| match (dir / 2 == end, dir % 2) {
+            (true, 1) => top,
+            (true, _) => low,
+            _ => side,
+        };
+        if model.cube.is_some() {
+            model.cube = Some(std::array::from_fn(dressed));
+        }
+        for quad in &mut model.quads {
+            let new = if quad.dir == model::CROSS {
+                side
+            } else {
+                dressed(quad.dir as usize)
+            };
+            let old = quad.uv.map(|uv| uv.map(|v| v as usize / SLOT * SLOT));
+            for (uv, old) in quad.uv.iter_mut().zip(old) {
+                *uv = [0, 1].map(|i| uv[i] - old[i] as u16 + new.spot[i]);
+            }
+            quad.paint = new.paint;
+        }
+        if style.texture == Texture::Glass || style.texture == Texture::Ice {
+            model.clear = name.contains("stained") || name == "ice" || name == "nether_portal";
         }
         model
     }

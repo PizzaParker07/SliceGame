@@ -49,7 +49,10 @@ impl Reader {
         if line.is_empty() {
             return None;
         }
-        let Some((kind, text)) = header(line) else {
+        if log_noise(line) {
+            return None;
+        }
+        let Some((kind, text)) = header(line).or_else(|| old_header(line)) else {
             let kind = match self.last {
                 Some(kind) => kind,
                 None if stderr => LineKind::Warn,
@@ -141,6 +144,34 @@ fn header(line: &str) -> Option<(LineKind, &str)> {
     Some((kind, said.strip_prefix(' ').unwrap_or(said)))
 }
 
+/// 1.6 ve öncesi: `2013-07-01 12:00:00 [INFO] metin`. Forge araya `[Minecraft-Server]` koyar.
+fn old_header(line: &str) -> Option<(LineKind, &str)> {
+    let (time, rest) = line.split_at_checked(19)?;
+    let shape = time.bytes().enumerate().all(|(i, b)| match i {
+        4 | 7 => b == b'-',
+        10 => b == b' ',
+        13 | 16 => b == b':',
+        _ => b.is_ascii_digit(),
+    });
+    let (level, text) = rest.strip_prefix(" [")?.split_once(']')?;
+    let kind = match level {
+        "INFO" | "FINE" | "FINER" | "FINEST" | "CONFIG" => LineKind::Info,
+        "WARNING" => LineKind::Warn,
+        "SEVERE" => LineKind::Error,
+        _ => return None,
+    };
+    let text = text.strip_prefix(' ').unwrap_or(text);
+    let text = text.strip_prefix("[Minecraft-Server] ").unwrap_or(text);
+    shape.then_some((kind, text))
+}
+
+/// Mojang'ın Log4Shell ayarı, penceresiz sunucuda olmayan pencere günlüğünü de ister; log4j
+/// her açılışta bundan yakınır.
+fn log_noise(line: &str) -> bool {
+    line.contains(" main ERROR ")
+        && (line.contains("element Queue ") || line.contains("\"ServerGuiConsole\""))
+}
+
 /// Boş iletinin sondaki boşluğu kırpılmış olabilir.
 fn after_colon(rest: &str) -> Option<&str> {
     let text = rest.strip_prefix(':')?;
@@ -212,9 +243,11 @@ pub fn news(text: &str) -> Option<News<'_>> {
     }
     let end = text.find([' ', '['])?;
     let (name, rest) = text.split_at(end);
+    // 1.2.5 adla adres arasına boşluk koyar.
+    let address = rest.strip_prefix(' ').unwrap_or(rest);
     if !valid_name(name) {
         None
-    } else if rest.starts_with('[') && rest.contains("] logged in with entity id ") {
+    } else if address.starts_with('[') && rest.contains("] logged in with entity id ") {
         Some(News::Joined(name))
     } else if rest == " left the game" || rest.starts_with(" lost connection: ") {
         Some(News::Left(name))
@@ -257,6 +290,39 @@ pub fn crash_hint(line: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consoles_before_1_7_are_understood() {
+        let read = |raw: &str| {
+            let line = Reader::default().read(raw, true).unwrap();
+            assert!(line.logged, "{raw}");
+            (line.kind, line.who, line.text)
+        };
+        let day = "2013-07-01 12:00:00";
+        let (kind, _, text) = read(&format!(
+            "{day} [INFO] Done (5.1s)! For help, type \"help\" or \"?\""
+        ));
+        assert_eq!(kind, LineKind::Info);
+        assert_eq!(news(&text), Some(News::Ready));
+        let (.., text) = read(&format!(
+            "{day} [INFO] [Minecraft-Server] Done (5.1s)! For help, type \"help\""
+        ));
+        assert_eq!(news(&text), Some(News::Ready));
+        let (.., text) = read(&format!(
+            "{day} [INFO] Ali [/127.0.0.1:5000] logged in with entity id 7 at (1.0, 2.0, 3.0)"
+        ));
+        assert_eq!(news(&text), Some(News::Joined("Ali")));
+        assert_eq!(
+            news("Ali lost connection: disconnect.quitting"),
+            Some(News::Left("Ali"))
+        );
+        assert_eq!(read(&format!("{day} [SEVERE] bozuldu")).0, LineKind::Error);
+        assert_eq!(read(&format!("{day} [WARNING] uyarı")).0, LineKind::Warn);
+        let (kind, who, _) = read(&format!("{day} [INFO] <Ali> selam"));
+        assert_eq!((kind, who.as_deref()), (LineKind::Chat, Some("Ali")));
+        let noise = "2026-12-30 05:43:29,509 main ERROR Unable to locate appender \"ServerGuiConsole\" for logger config \"root\"";
+        assert_eq!(Reader::default().read(noise, false), None);
+    }
 
     fn read(raw: &str) -> Parsed {
         Reader::default().read(raw, false).unwrap()

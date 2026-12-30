@@ -23,18 +23,19 @@ use crate::{
     Result, allow,
     backup::Shelf,
     console,
-    explore::Explorer,
     faces::Faces,
     files::{self, now_ms},
     harmwork::Harms,
     install::{Sources, Web},
     items::Items,
-    java, level,
+    java, leftover, level,
     map::{self, Maps},
     modrinth::{self, Modrinth},
+    oldest,
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
+    seedmap::SeedMaps,
     software::{self, Release},
     textures,
     work::{self, Busy, not_busy},
@@ -93,10 +94,7 @@ pub struct Record {
     pub played_ms: Option<u64>,
     /// Dünyanın tohumu; dünya kurulunca öğrenilir.
     #[serde(default)]
-    seed: Option<String>,
-    /// Doğuş çevresinin üretilmiş olup olmadığına bakıldı.
-    #[serde(default)]
-    surroundings: bool,
+    pub seed: Option<String>,
 }
 
 fn paper() -> Software {
@@ -151,7 +149,6 @@ pub struct Instance {
     offers: Mutex<Vec<modrinth::Plan>>,
     pub harms: Harms,
     pub rules: Rules,
-    pub explorer: Explorer,
 }
 
 impl Instance {
@@ -161,14 +158,10 @@ impl Instance {
         data.invite_only = allow::invite_only(&self.folder, version);
     }
 
-    /// Daha önce bakılmış mıydı? Artık bakılmış sayılır.
-    pub fn see_surroundings(&self) -> bool {
-        let mut data = self.lock();
-        let before = std::mem::replace(&mut data.record.surroundings, true);
-        if !before && let Err(e) = self.save(&data.record) {
-            eprintln!("{e}");
-        }
-        before
+    /// Kurulu Minecraft sürümü.
+    pub fn version(&self) -> Option<String> {
+        let data = self.lock();
+        data.record.installed.as_ref().map(|i| i.version.clone())
     }
 
     pub fn set_seed(&self, seed: Option<String>) {
@@ -202,7 +195,7 @@ impl Instance {
     }
 
     pub fn publish_allowed(&self) {
-        match allow::names(&self.folder) {
+        match allow::names(&self.folder, self.version().as_deref()) {
             Ok(names) => self.send(Event::Allowed {
                 server: self.id.clone(),
                 names,
@@ -397,6 +390,7 @@ struct Inner {
     items: Items,
     faces: Faces,
     textures: textures::Shelf,
+    seed_maps: SeedMaps,
 }
 
 #[derive(Clone)]
@@ -445,6 +439,7 @@ impl Service {
                 &config.home,
             )?,
             textures: textures::Shelf::new(&config.home),
+            seed_maps: SeedMaps::new(&config.home),
             modrinth: Modrinth::new(
                 &config.sources.modrinth,
                 &config.sources.modrinth_files,
@@ -516,10 +511,6 @@ impl Service {
                 .into_iter()
                 .chain(work)
                 .chain(plugins)
-                .chain(instance.explorer.work().map(|work| Event::Explore {
-                    server: instance.id.clone(),
-                    work: Some(work),
-                }))
                 .collect::<Vec<_>>()
             })
             .collect()
@@ -535,6 +526,10 @@ impl Service {
 
     pub(crate) fn config(&self) -> &Config {
         &self.0.config
+    }
+
+    pub(crate) fn seed_maps(&self) -> &SeedMaps {
+        &self.0.seed_maps
     }
 
     pub(crate) fn texture_shelf(&self) -> &textures::Shelf {
@@ -582,6 +577,7 @@ impl Service {
         let folder = self.map_folder(&id).ok_or("Böyle bir sunucu yok.")?;
         let maps = self.maps();
         let (drawer, server, place) = (maps.clone(), id.clone(), folder.clone());
+        let seeded = self.seeded(&self.instance(&id)?, world);
         let info = tokio::task::spawn_blocking(move || maps.info(&id, &folder, world))
             .await
             .map_err(|_| "Harita okunamadı.")?;
@@ -592,7 +588,7 @@ impl Service {
                 drawer.prepare(&server, &place, world);
             });
         }
-        Ok(info)
+        Ok(MapInfo { seeded, ..info })
     }
 
     /// Arayüz bağlıyken açık sunucuların haritasını tazeler. Kapanan sunucuya bir kez
@@ -605,6 +601,7 @@ impl Service {
             tick.tick().await;
             if self.0.events.receiver_count() == 0 {
                 self.0.maps.rest();
+                self.0.seed_maps.rest();
                 continue;
             }
             for instance in self.all() {
@@ -710,17 +707,14 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
-            Ask::Explore {
+            Ask::Places {
                 server,
                 world,
-                center,
-                radius,
-            } => self.explore(&server, world, center, radius).await,
-            Ask::StopExplore { server } => self.stop_explore(&server).await,
-            Ask::Places { server, world } => {
+                area,
+            } => {
                 let folder = self.map_folder(&server).ok_or("Böyle bir sunucu yok.")?;
                 let maps = self.maps();
-                let read = move || maps.places(&server, &folder, world);
+                let read = move || maps.places(&server, &folder, world, area);
                 let places = tokio::task::spawn_blocking(read).await;
                 let places = places.map_err(|_| "Yapılar okunamadı.")?;
                 Ok(Reply::Places { places })
@@ -789,7 +783,6 @@ impl Service {
             installed: None,
             played_ms: None,
             seed: None,
-            surroundings: false,
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -802,7 +795,6 @@ impl Service {
             offers: Mutex::default(),
             harms: Harms::default(),
             rules: Rules::default(),
-            explorer: Explorer::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
@@ -1110,8 +1102,7 @@ impl Service {
             }
             return Err("Önce Minecraft EULA'sını onaylamanız gerekiyor.".into());
         }
-        // Arazi üretimi bir seferde 128 soru sorar; kullanıcıya da yer kalsın.
-        let (send, receive) = mpsc::channel(256);
+        let (send, receive) = mpsc::channel(64);
         data.input = Some(send);
         data.restart = false;
         instance.set(&mut data, State::Starting);
@@ -1199,10 +1190,44 @@ impl Service {
             listed.plugins.loaded()
         });
         instance.lock().loaded = Some(loaded.await.unwrap_or_default());
-        if instance.explorer.before_start(&instance.folder) {
+        if leftover::is_new(&instance.folder) {
             instance.set_seed(None);
         }
-        process::spawn(&java, &instance.folder, record.memory_mb, &start)
+        let mut args = self
+            .log_guard(instance, record.software, &installed.version)
+            .await?;
+        let own = start.iter().filter(|arg| arg.starts_with("@user_")).count();
+        args.splice(0..0, start[..own].iter().cloned());
+        args.extend_from_slice(&start[own..]);
+        let no_gui = oldest::no_gui(Some(&installed.version));
+        process::spawn(&java, &instance.folder, record.memory_mb, &args, no_gui)
+    }
+
+    /// Log4Shell önlemi; bir kez iner. Onsuz sunucu açılmaz: sohbetten ele geçirilebilir.
+    async fn log_guard(
+        &self,
+        instance: &Instance,
+        software: Software,
+        version: &str,
+    ) -> Result<Vec<String>> {
+        let mut args = Vec::new();
+        if oldest::needs_log_flag(version) {
+            args.push("-Dlog4j2.formatMsgNoLookups=true".to_owned());
+        }
+        let files = &self.web().sources().mojang_files;
+        if let Some(file) = oldest::log_config(software, version, files) {
+            let path = instance.folder.join(&file.name);
+            if !file.is_at(&path) {
+                self.web()
+                    .download(&file, &path, |_| {})
+                    .await
+                    .map_err(|e| {
+                        format!("Bu eski sürümün güvenlik ayarı indirilemedi, sunucu açılmadı. {e}")
+                    })?;
+            }
+            args.push(format!("-Dlog4j.configurationFile={}", file.name));
+        }
+        Ok(args)
     }
 
     fn stop(&self, instance: &Arc<Instance>, restart: bool) -> Result<Reply> {
@@ -1401,7 +1426,6 @@ fn load(
         offers: Mutex::default(),
         harms: Harms::default(),
         rules: Rules::default(),
-        explorer: Explorer::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,

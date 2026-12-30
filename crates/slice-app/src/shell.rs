@@ -1378,7 +1378,7 @@ impl Shell {
                 }
                 // Hesaplanan yer soluk durur; oyuncuların gezdiği yer üstünde canlı görünür.
                 if guessed {
-                    window.paint_quad(fill(area, rgba(0x10181C4A)));
+                    window.paint_quad(fill(area, rgba(0x10181C38)));
                 }
                 for (image, at) in layers.into_iter().chain(frost) {
                     let _ = window.paint_image(at, at, Corners::default(), image, 0, false);

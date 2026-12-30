@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{BufRead, Write},
     process::exit,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const UUID: &str = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
@@ -13,7 +13,23 @@ const UUID: &str = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
 /// Satır başlığı türe göre değişir; hangi tür olduğu başlatma argümanlarından anlaşılır.
 static HEADER: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
 
+/// 1.6 ve öncesi: hata çıkışına, tarihle ve kendi sözleriyle yazar.
+fn ancient() -> bool {
+    fs::exists("cok-eski.txt").unwrap_or(false)
+}
+
 fn info(text: &str) {
+    if ancient() {
+        let text = match text {
+            "Saved the game" => "Saved the world",
+            "Saving the game (this may take a moment!)" => "Saving...",
+            "Automatic saving is now disabled" => "Turned off world auto-saving",
+            "Automatic saving is now enabled" => "Turned on world auto-saving",
+            "Whitelist is now turned on" => "Turned on the whitelist",
+            text => text,
+        };
+        return eprintln!("2013-07-01 12:00:00 [INFO] {text}");
+    }
     let header = HEADER.get().unwrap_or(&"[12:00:00 INFO]");
     println!("{header}: {text}");
 }
@@ -57,80 +73,11 @@ fn reply(text: &str) {
     info(&format!("{}{text}", if old { "" } else { "System chat: " }));
 }
 
-type Chunk = (i32, i32);
-
-/// Zorla yüklenen chunk'lar, Vanilla gibi: `forceload add` hazır olmayan chunk'ı ana döngüde
-/// bekler, iki chunk çevresi arkada üretilir. `forceload.txt` dünyaya kaydedilmiş gibidir.
-/// `yavas.txt`: bir chunk'ın süresi ve bekçinin sınırı, ms.
-struct Land {
-    each: Duration,
-    ready: std::collections::HashMap<Chunk, Instant>,
-    /// Arkadaki işçilerin boşalacağı an.
-    busy: Instant,
-    written: std::collections::BTreeSet<Chunk>,
-}
+/// Zorla yüklenen chunk'lar; `forceload.txt` dünyaya kaydedilmiş gibidir.
+struct Land;
 
 impl Land {
-    fn new() -> Self {
-        Self {
-            each: slow().0,
-            ready: Default::default(),
-            busy: Instant::now(),
-            written: Default::default(),
-        }
-    }
-
-    /// Dört işçi birlikte çalışır.
-    fn generate(&mut self, chunk: Chunk) -> Instant {
-        let start = self.busy.max(Instant::now());
-        *self.ready.entry(chunk).or_insert_with(|| {
-            self.busy = start + self.each / 4;
-            start + self.each
-        })
-    }
-
-    fn force(&mut self, (x, z): Chunk) {
-        let ready = self.generate((x, z));
-        std::thread::sleep(ready.saturating_duration_since(Instant::now()));
-        for dx in -2..=2 {
-            for dz in -2..=2 {
-                self.generate((x + dx, z + dz));
-            }
-        }
-    }
-
-    /// Bitenleri bölge dosyalarına yazar; içlerinde yalnızca durumları vardır.
-    fn save(&mut self) {
-        let now = Instant::now();
-        let done = self.ready.iter().filter(|(_, at)| **at <= now);
-        let all: std::collections::BTreeSet<Chunk> = done.map(|(chunk, _)| *chunk).collect();
-        let new = all.difference(&self.written).map(|c| (c.0 >> 5, c.1 >> 5));
-        let changed: std::collections::BTreeSet<Chunk> = new.collect();
-        let dir = std::path::Path::new("world/dimensions/minecraft/overworld/region");
-        fs::create_dir_all(dir).unwrap();
-        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
-        let status = b"\x0a\0\0\x08\0\x06Status\0\x0eminecraft:full\0";
-        packed.write_all(status).unwrap();
-        let packed = packed.finish().unwrap();
-        for region in changed {
-            let mut file = vec![0; 8192];
-            for (x, z) in all.iter().filter(|c| (c.0 >> 5, c.1 >> 5) == region) {
-                let at = ((z & 31) * 32 + (x & 31)) as usize * 4;
-                let place = ((file.len() / 4096) as u32) << 8 | 1;
-                file[at..at + 4].copy_from_slice(&place.to_be_bytes());
-                file.extend((packed.len() as u32 + 1).to_be_bytes());
-                file.push(2);
-                file.extend(&packed);
-                file.resize(file.len().next_multiple_of(4096), 0);
-            }
-            let path = dir.join(format!("r.{}.{}.mca", region.0, region.1));
-            fs::write(path.with_extension("yeni"), file).unwrap();
-            fs::rename(path.with_extension("yeni"), path).unwrap();
-        }
-        self.written = all;
-    }
-
-    fn execute(&mut self, command: &str) {
+    fn execute(command: &str) {
         let words: Vec<_> = command.split(' ').collect();
         let numbers = |from: usize| -> Vec<i32> {
             let words = words[from..].iter();
@@ -144,7 +91,6 @@ impl Land {
             reply("Unknown dimension 'minecraft:the_end'");
             return reply(&format!("...{command}<--[HERE]"));
         }
-        // Vanilla'da bu soru da üretilen chunk'ı bekler; hiç sorulmamalı.
         assert_eq!(words[4], "forceload", "{command}");
         let saved = fs::read_to_string("forceload.txt").unwrap_or_default();
         let mut forced: std::collections::BTreeSet<(i32, i32)> = saved
@@ -173,7 +119,6 @@ impl Land {
                 count += 1;
                 if words[5] == "add" {
                     forced.insert((x, z));
-                    self.force((x, z));
                 } else {
                     forced.remove(&(x, z));
                 }
@@ -190,60 +135,6 @@ impl Land {
         reply(&format!(
             "{word} {count} chunks in {world} from [0, 0] to [1, 1] to be force loaded"
         ));
-    }
-}
-
-fn slow() -> (Duration, Duration) {
-    let text = fs::read_to_string("yavas.txt").unwrap_or_default();
-    let mut numbers = text.split(' ').filter_map(|n| n.trim().parse().ok());
-    let mut next = |usual| Duration::from_millis(numbers.next().unwrap_or(usual));
-    (next(4), next(60_000))
-}
-
-/// Konsol satırları, oyunun adımlarıyla: biriken komutların hepsi tek adımda çalışır. En uzun
-/// adım `en-uzun-adim.txt`'ye yazılır; sınırı aşınca bekçi sunucuyu kapatır.
-struct Ticks {
-    lines: std::sync::mpsc::Receiver<String>,
-    start: Instant,
-    longest: Duration,
-    limit: Duration,
-}
-
-impl Ticks {
-    fn new() -> Self {
-        let (send, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                let _ = send.send(line.unwrap());
-            }
-        });
-        Self {
-            lines,
-            start: Instant::now(),
-            longest: Duration::ZERO,
-            limit: slow().1,
-        }
-    }
-}
-
-impl Iterator for Ticks {
-    type Item = String;
-
-    fn next(&mut self) -> Option<String> {
-        let took = self.start.elapsed();
-        if took > self.longest {
-            self.longest = took;
-            let _ = fs::write("en-uzun-adim.txt", took.as_millis().to_string());
-        }
-        if took > self.limit {
-            info("A single server tick took 60.00 seconds (should be max 0.05)");
-            exit(1);
-        }
-        self.lines.try_recv().ok().or_else(|| {
-            let line = self.lines.recv().ok();
-            self.start = Instant::now();
-            line
-        })
     }
 }
 
@@ -387,8 +278,8 @@ fn main() {
     info("Done (1.234s)! For help, type \"help\"");
     let mut saving = true;
     let mut rules = rules();
-    let mut land = Land::new();
-    for line in Ticks::new() {
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
         let mut log = fs::OpenOptions::new();
         let mut log = log.create(true).append(true).open("komutlar.txt").unwrap();
         writeln!(log, "{line}").unwrap();
@@ -423,7 +314,7 @@ fn main() {
                 fs::write("whitelist.json", "[]").unwrap();
                 reply("Removed Ali from the whitelist");
             }
-            execute if execute.starts_with("execute in ") => land.execute(execute),
+            execute if execute.starts_with("execute in ") => Land::execute(execute),
             rule if rule.starts_with("gamerule ") => game_rule(rule, &mut rules),
             "difficulty" => reply("The difficulty is Easy"),
             "difficulty hard" => reply("The difficulty has been set to Hard"),
@@ -453,9 +344,11 @@ fn main() {
             }
             "save-all" | "save-all flush" => {
                 save_world();
-                land.save();
                 reply("Saving the game (this may take a moment!)");
                 reply("Saved the game");
+            }
+            query if ancient() && (query.starts_with("data ") || query.ends_with(" flush")) => {
+                panic!("bu sürümde yok: {query}")
             }
             "seed" => reply("Seed: [-4172144997902289642]"),
             "forge tps" => {

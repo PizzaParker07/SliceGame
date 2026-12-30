@@ -125,6 +125,30 @@ pub fn set_properties(old: &str, values: &[(&str, String)]) -> String {
     lines.join("\n") + "\n"
 }
 
+/// `server.properties` değerindeki `\\:` ve `\\u00f6` gibi yazımları çözer.
+pub fn unescape_property(value: &str) -> String {
+    let mut units = Vec::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\\' => match chars.next() {
+                Some('u') => {
+                    let code: String = chars.by_ref().take(4).collect();
+                    units.extend(u16::from_str_radix(&code, 16).ok());
+                    continue;
+                }
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some(c) => c,
+                None => break,
+            },
+            c => c,
+        };
+        units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+    }
+    String::from_utf16_lossy(&units)
+}
+
 fn escape_property(value: &str) -> String {
     let mut out = String::new();
     for unit in value.encode_utf16() {
@@ -140,6 +164,17 @@ fn escape_property(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_values_survive_the_trip() {
+        for text in ["köy 🏠 evi", "a\\b", "minecraft:normal"] {
+            assert_eq!(unescape_property(&escape_property(text)), text);
+        }
+        assert_eq!(
+            unescape_property(r"minecraft\:large_biomes"),
+            "minecraft:large_biomes"
+        );
+    }
 
     #[test]
     fn properties_keep_other_lines_and_cannot_be_injected() {

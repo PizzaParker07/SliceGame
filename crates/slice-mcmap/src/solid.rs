@@ -13,7 +13,7 @@ use slice_proto::solid::{Piece, UNIT, Vertex};
 
 use crate::atlas::{Atlas, REPEAT};
 use crate::model::{self, CROSS, DOWN, Fluid, Model, Paint, Spot, State, UP, opposite};
-use crate::surface::{Block, Chunk};
+use crate::surface::{Block, Chunk, Key};
 use crate::world::spread;
 
 /// Açılmış chunk NBT'si bundan büyükse örülmez.
@@ -77,6 +77,8 @@ struct Grid<'a> {
     /// Kapalı yerde: `REACH` − gökten uzaklık; 0 ulaşılmaz.
     near: Vec<u8>,
     light: Vec<Vec<Light<'a>>>,
+    /// Eski dünyalarda bağlantısı yazılmamış çit, duvar ve levhalar.
+    loose: HashMap<u16, &'a str>,
 }
 
 /// Adım başına ızgara farkı, yön sırasıyla.
@@ -179,8 +181,9 @@ impl<'a> Grid<'a> {
             sky: vec![0; LAYER],
             near: vec![0; height * LAYER],
             light: Vec::with_capacity(16),
+            loose: HashMap::new(),
         };
-        let mut known: HashMap<(&str, &[u8]), u16> = HashMap::new();
+        let mut known: HashMap<Key, u16> = HashMap::new();
         for (i, chunk) in chunks.iter().enumerate() {
             let sections = chunk.as_ref().map_or(&[][..], |c| c.sections());
             let corner = i / 4 * 16 * WIDE + i % 4 * 16;
@@ -205,13 +208,14 @@ impl<'a> Grid<'a> {
             }
             grid.light.push(light(sections, low, high));
         }
+        grid.join_fences(atlas);
         Some(grid)
     }
 
-    fn intern<'b>(
+    fn intern(
         &mut self,
-        known: &mut HashMap<(&'b str, &'b [u8]), u16>,
-        block: &Block<'b>,
+        known: &mut HashMap<Key<'a>, u16>,
+        block: &Block<'a>,
         atlas: &Atlas,
     ) -> u16 {
         if let Some(id) = known.get(&block.key()) {
@@ -235,12 +239,75 @@ impl<'a> Grid<'a> {
             if !model.quads.is_empty() || model.fluid != Fluid::None {
                 flags |= OTHER;
             }
-            self.models.push(model);
-            self.flags.push(flags);
-            (self.models.len() - 1) as u16
+            let id = self.add(model, flags);
+            if block.is_numeric() && joins(block.name) {
+                self.loose.insert(id, block.name);
+            }
+            id
         };
         known.insert(block.key(), id);
         id
+    }
+
+    fn add(&mut self, model: Arc<Model>, flags: u8) -> u16 {
+        self.models.push(model);
+        self.flags.push(flags);
+        (self.models.len() - 1) as u16
+    }
+
+    /// Bağlantısı yazılmamış çitleri komşularına bağlar.
+    fn join_fences(&mut self, atlas: &Atlas) {
+        if self.loose.is_empty() {
+            return;
+        }
+        let mut made: HashMap<(u16, u8), u16> = HashMap::new();
+        let mut changes: Vec<(usize, u16)> = Vec::new();
+        for at in 0..self.cells.len() {
+            let id = self.cells[at];
+            let Some(&name) = self.loose.get(&id) else {
+                continue;
+            };
+            let (x, z) = (at % WIDE, at / WIDE % WIDE);
+            let inside = [x > 0, x < WIDE - 1, false, false, z > 0, z < WIDE - 1];
+            let mut mask = 0u8;
+            for dir in (0..6).filter(|dir| inside[*dir]) {
+                let next = at.wrapping_add_signed(STEP[dir]);
+                let same = self.loose.get(&self.cells[next]);
+                if self.opaque(next) || same.is_some_and(|other| join(name, other)) {
+                    mask |= 1 << dir;
+                }
+            }
+            let joined = *made.entry((id, mask)).or_insert_with(|| {
+                let on = |dir: usize| match (mask & 1 << dir != 0, name.ends_with("_wall")) {
+                    (true, true) => "low",
+                    (false, true) => "none",
+                    (true, false) => "true",
+                    (false, false) => "false",
+                };
+                let mut props = vec![
+                    ("west", on(0)),
+                    ("east", on(1)),
+                    ("north", on(4)),
+                    ("south", on(5)),
+                ];
+                if name.ends_with("_wall") {
+                    // Düz uzanan duvarın direği görünmez.
+                    let straight = matches!(mask, 0b11 | 0b11_0000);
+                    props.push(("up", if straight { "false" } else { "true" }));
+                }
+                let model = atlas.model(&State { name, props });
+                if self.models.len() > u16::MAX as usize {
+                    return id;
+                }
+                self.models.push(model);
+                self.flags.push(OTHER);
+                (self.models.len() - 1) as u16
+            });
+            changes.push((at, joined));
+        }
+        for (at, id) in changes {
+            self.cells[at] = id;
+        }
     }
 
     fn flag(&self, at: usize) -> u8 {
@@ -939,6 +1006,20 @@ fn lit(model: &Model, light: [u8; 4]) -> [u8; 4] {
     } else {
         light
     }
+}
+
+fn joins(name: &str) -> bool {
+    ["_fence", "_wall", "_pane", "_bars"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
+/// Tahta çitler birbirine, nether çiti yalnızca kendine; cam ve demir parmaklık birbirine bağlanır.
+fn join(a: &str, b: &str) -> bool {
+    let thin = |name: &str| name.ends_with("_pane") || name.ends_with("_bars");
+    let wooden = |name: &str| name.ends_with("_fence") && !name.contains("nether");
+    let wall = |name: &str| name.ends_with("_wall");
+    a == b || (thin(a) && thin(b)) || (wooden(a) && wooden(b)) || (wall(a) && wall(b))
 }
 
 fn mark(model: &Model, dir: u8) -> Mark {
