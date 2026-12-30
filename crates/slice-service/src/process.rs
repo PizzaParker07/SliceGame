@@ -66,6 +66,10 @@ pub enum Input {
         command: String,
         reply: oneshot::Sender<String>,
     },
+    /// Rust: haritadaki araçlar ve dolaplar.
+    Things {
+        reply: oneshot::Sender<Vec<slice_proto::Thing>>,
+    },
     /// Yedek için dünyayı diske yazdırıp kaydı durdurur.
     Hold(hold::Asker),
     Stop,
@@ -287,7 +291,7 @@ pub async fn supervise(
                     }
                 }
                 // Rust'ın.
-                Input::Ask { .. } => {}
+                Input::Ask { .. } | Input::Things { .. } => {}
                 Input::Stop => if deadline.is_none() {
                     if let Some(command) = watch.hold.take().and_then(Hold::stop) {
                         watch.send(command);

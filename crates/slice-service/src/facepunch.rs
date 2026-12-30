@@ -4,7 +4,7 @@
 //! `server/dunya/` altına yazar. Çalışma dizininden okuduğu tek oyun dosyası `Bundles`'tır; o
 //! yüzden klasöre yalnızca ona giden bir bağ konur. Gerekçesi ve denenenler docs/rust.md'de.
 
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use slice_proto::{Ask, Game, GameSettings, Place, Reply, ServerId, State, Textures, World};
@@ -301,6 +301,23 @@ impl Service {
     async fn keep_bans(&self, server: &ServerId) -> Result<Reply> {
         let _ = self.ask_rust(server, "server.writecfg".into()).await;
         Ok(Reply::Done)
+    }
+
+    /// Sunucu açık değilse boş. İlk istek birkaç saniye sürebilir.
+    pub(crate) async fn things(&self, server: &ServerId) -> Result<Reply> {
+        let instance = self.instance(server)?;
+        let open = matches!(instance.lock().state, State::Running { .. });
+        if instance.game != Game::Rust || !open {
+            return Ok(Reply::Things { things: Vec::new() });
+        }
+        let (reply, things) = oneshot::channel();
+        self.input(server)?
+            .try_send(Input::Things { reply })
+            .map_err(|_| "Sunucu komutları okumuyor.")?;
+        match tokio::time::timeout(Duration::from_secs(20), things).await {
+            Ok(Ok(things)) => Ok(Reply::Things { things }),
+            _ => Err("Sunucu yanıt vermedi.".into()),
+        }
     }
 
     pub(crate) async fn bans(&self, server: &ServerId) -> Result<Reply> {

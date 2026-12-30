@@ -23,6 +23,7 @@ use crate::{
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
     rustmaps::data_folder,
+    rustthings::Things,
     rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
     steam,
@@ -251,6 +252,7 @@ struct Watch<'a> {
     asks: HashMap<i64, (Instant, oneshot::Sender<String>)>,
     /// Dünyanın yazılmasını bekleyenler.
     saves: Vec<oneshot::Sender<()>>,
+    things: Things,
     tracker: Tracker,
     closing: Option<Closing>,
     /// Sunucunun kendi söylediği, kendiliğinden kapanmadığı ölümcül hata.
@@ -268,6 +270,7 @@ struct Typed {
 
 const CHAT_ID: i64 = -1;
 const SAVE_ID: i64 = 1;
+const THINGS_ID: i64 = 3;
 const QUIT_ID: i64 = 2;
 /// Düzenli sorular; her türden aynı anda tek soru olduğu için numaraları sabittir.
 const ROUTINE: [(i64, What); 6] = [
@@ -319,6 +322,7 @@ async fn supervise(
         typed: HashMap::new(),
         asks: HashMap::new(),
         saves: Vec::new(),
+        things: Things::default(),
         tracker: Tracker::default(),
         closing: None,
         fatal: None,
@@ -350,6 +354,10 @@ async fn supervise(
                 Input::Console(line) => watch.typed(line),
                 Input::Ask { command, reply } => watch.pass(&command, reply),
                 Input::Save { reply, .. } => watch.save(reply),
+                Input::Things { reply } => {
+                    watch.things.want(reply, Instant::now());
+                    watch.look_around();
+                }
                 Input::Stop if deadline.is_none() => {
                     deadline = Some(Instant::now() + stop_after);
                     if watch.ready {
@@ -552,6 +560,7 @@ impl Watch<'_> {
                 self.tracker.cut();
                 self.asks.clear();
                 self.saves.clear();
+                self.things.cut();
                 if let Some(Closing::Saving { asked }) = &mut self.closing {
                     *asked = false;
                 }
@@ -587,6 +596,10 @@ impl Watch<'_> {
                     self.instance.push(line);
                 }
             }
+            THINGS_ID => {
+                self.things.answer(&message.text, Instant::now());
+                self.look_around();
+            }
             id if id >= FIRST => match self.asks.remove(&id) {
                 Some((_, reply)) => {
                     let _ = reply.send(message.text);
@@ -605,6 +618,9 @@ impl Watch<'_> {
     fn publish(&mut self) {
         if let Some(players) = self.tracker.take_changed() {
             self.instance.set_players(players);
+        }
+        if let Some(count) = self.tracker.entity_count {
+            self.things.entities = count;
         }
         if let Some(places) = self.tracker.places.take()
             && let Err(e) = facepunch::keep_places(self.instance.folder(), places)
@@ -626,6 +642,19 @@ impl Watch<'_> {
             if let Some((id, _)) = ROUTINE.iter().find(|(_, own)| *own == what) {
                 link.ask(*id, what.command());
             }
+        }
+        self.look_around();
+    }
+
+    /// Biri haritaya bakıyorsa sıradaki araç sorusu.
+    fn look_around(&mut self) {
+        if self.ready
+            && self.linked
+            && self.closing.is_none()
+            && let Some(link) = &self.link
+            && let Some(command) = self.things.question(Instant::now())
+        {
+            link.ask(THINGS_ID, command);
         }
     }
 

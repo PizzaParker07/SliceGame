@@ -65,6 +65,8 @@ pub struct Tracker {
     /// SteamID64 → varlık kimliği.
     entities: HashMap<String, u64>,
     pub fps: Option<f32>,
+    /// Dünyadaki varlık sayısı.
+    pub entity_count: Option<u32>,
     /// Sunucunun sürümü, örneğin "2638".
     pub version: Option<String>,
     changed: bool,
@@ -169,6 +171,7 @@ impl Tracker {
                     return;
                 };
                 self.fps = info["Framerate"].as_f64().map(|fps| fps as f32);
+                self.entity_count = info["EntityCount"].as_u64().and_then(|n| n.try_into().ok());
                 if let Some(version) = info["Version"].as_u64() {
                     self.version = Some(version.to_string());
                 }

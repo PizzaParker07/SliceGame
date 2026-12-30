@@ -841,6 +841,19 @@ async fn players_are_followed_and_can_be_thrown_out() {
     let stats = timeout(Duration::from_secs(20), stats).await.unwrap();
     assert_eq!((stats.fps, stats.tps), (Some(236.0), None));
 
+    let things = Ask::Things { server: id.clone() };
+    let Ok(Reply::Things { things: found }) = b.service.answer(things.clone()).await else {
+        panic!("araçlar gelmedi");
+    };
+    let seen: Vec<_> = found.iter().map(|t| (t.kind.as_str(), t.x, t.z)).collect();
+    assert_eq!(
+        seen,
+        [
+            ("cargoshiptest", 900.0, -900.0),
+            ("cupboard.tool.deployed", 10.0, 300.0)
+        ]
+    );
+
     b.type_in(&id, "say Merhaba dünya").await;
     for _ in 0..100 {
         if b.lines(&id)
@@ -892,6 +905,8 @@ async fn players_are_followed_and_can_be_thrown_out() {
     // Kapalıyken de liste görünür.
     assert_eq!(b.stop(&id).await, State::Stopped);
     assert_eq!(b.bans(&id).await, bans);
+    let closed = b.service.answer(things).await;
+    assert_eq!(closed, Ok(Reply::Things { things: Vec::new() }));
     assert!(
         b.service
             .answer(ban("76561198000000009", ""))

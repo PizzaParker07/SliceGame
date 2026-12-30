@@ -305,6 +305,19 @@ fn the_real_world_survives_a_backup_a_restore_and_an_update() {
         service.answer(back_up).await.unwrap();
         done(&mut events).await;
         let backup = latest(&service, &id).await;
+        let asked = std::time::Instant::now();
+        let ask = Ask::Things { server: id.clone() };
+        let Ok(Reply::Things { things }) = service.answer(ask).await else {
+            panic!("araçlar gelmedi");
+        };
+        let mut kinds: Vec<_> = things.iter().map(|thing| thing.kind.as_str()).collect();
+        kinds.sort();
+        println!("{} şey, {:?}: {kinds:?}", things.len(), asked.elapsed());
+        let cupboard = things
+            .iter()
+            .rfind(|t| t.kind == "cupboard.tool.deployed")
+            .unwrap();
+        assert_eq!((cupboard.x, cupboard.z), (10.0, -10.0));
         // Yedekten sonrası geri dönüşte kaybolmalı.
         service.answer(spawn).await.unwrap();
         assert_eq!(cupboards(&service, &id).await, before + 2);
