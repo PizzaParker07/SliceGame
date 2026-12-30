@@ -1,9 +1,10 @@
 //! Haritadaki yapılar: köyler, tapınaklar, kaleler. Dünya dosyasındaki gerçek kayıtlardır.
 
-use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use slice_proto::Place;
 
 use crate::{
+    coast::MONUMENTS,
     icons::icon,
     map::Spot,
     shell::Shell,
@@ -36,23 +37,51 @@ const KINDS: [(&str, &str, &str, u32); 17] = [
     ("end_city", "End şehri", "crown", 0xB565D9),
 ];
 
-fn kind(place: &Place) -> Option<usize> {
-    let id = place.kind.rsplit(':').next().unwrap_or_default();
-    KINDS.iter().position(|k| id.contains(k.0))
+/// Haritadaki iğne.
+#[derive(Clone, Debug, PartialEq)]
+struct Pin {
+    /// Küçük olan önemlidir.
+    rank: usize,
+    at: Spot,
+    /// Tohumdan hesaplandı.
+    guess: bool,
+    name: SharedString,
+    glyph: &'static str,
+    color: u32,
 }
 
-/// Türü, ekrandaki yeri, tohumdan mı hesaplandı?
-type Pin = (usize, Spot, bool);
+/// Tanınmayan yer haritada gösterilmez.
+fn pin(place: &Place, at: Spot) -> Option<Pin> {
+    let id = place.kind.rsplit(':').next().unwrap_or_default();
+    let (rank, name, glyph, color) = if place.kind.starts_with("rust:") {
+        let rank = MONUMENTS.iter().position(|m| id.contains(m.0))?;
+        let (_, glyph, color) = MONUMENTS[rank];
+        // Oyuncular bu yerleri oyundaki adıyla bilir.
+        (rank, place.name.clone()?.into(), glyph, color)
+    } else {
+        let rank = KINDS.iter().position(|k| id.contains(k.0))?;
+        let (_, name, glyph, color) = KINDS[rank];
+        (rank, name.into(), glyph, color)
+    };
+    Some(Pin {
+        rank,
+        at,
+        guess: place.guess,
+        name,
+        glyph,
+        color,
+    })
+}
 
 /// Ekranda üst üste binenlerden ilki kalır; liste önem sırasındadır.
 fn spread(mut all: Vec<Pin>) -> Vec<Pin> {
     // Aynı yapının hesaplananı, kayıtlı olanının altında kalır.
-    all.sort_by_key(|(kind, _, guess)| (*kind, *guess));
+    all.sort_by_key(|p| (p.rank, p.guess));
     let mut kept: Vec<Pin> = Vec::new();
-    for (kind, at, guess) in all {
-        let far = |o: &Pin| (o.1.0 - at.0).hypot(o.1.1 - at.1) > 34.0;
+    for new in all {
+        let far = |o: &Pin| (o.at.0 - new.at.0).hypot(o.at.1 - new.at.1) > 34.0;
         if kept.len() < 80 && kept.iter().all(far) {
-            kept.push((kind, at, guess));
+            kept.push(new);
         }
     }
     kept
@@ -68,23 +97,36 @@ impl Shell {
         if !deep && area.0 / self.view().scale > 16_000.0 {
             return Vec::new();
         }
+        let grid = self.grid();
         let seen = live.places[self.dim].iter().filter_map(|place| {
             // Yapının yüksekliği kayıtta yok; 3B'de yere yakın bir yer yeterli.
             let at = self.spot_of((place.x as f32, place.z as f32), 74.0)?;
             let inside = (-20.0..area.0 + 20.0).contains(&at.0) && (-20.0..area.1).contains(&at.1);
-            inside.then_some((kind(place)?, at, place.guess))
+            let mut pin = pin(place, at).filter(|_| inside)?;
+            let cell = grid.and_then(|g| g.name((place.x as f32, place.z as f32)));
+            if let Some(cell) = cell {
+                pin.name = format!("{}, {cell}", pin.name).into();
+            }
+            Some(pin)
         });
         let pins = spread(seen.collect());
         let named = pins.len() < 14 && !deep;
         pins.into_iter()
             .enumerate()
-            .map(|(i, (kind, (x, y), guess))| {
-                let (_, name, glyph, color) = KINDS[kind];
+            .map(|(i, pin)| {
+                let Pin {
+                    at: (x, y),
+                    guess,
+                    name,
+                    glyph,
+                    color,
+                    ..
+                } = pin;
                 div()
                     .absolute()
-                    .left(px(x - 60.))
+                    .left(px(x - 80.))
                     .top(px(y - 17.))
-                    .w(px(120.))
+                    .w(px(160.))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -101,7 +143,7 @@ impl Shell {
                             .border_color(gpui::white().opacity(if guess { 0.45 } else { 1.0 }))
                             .bg(c(color))
                             .shadow_md()
-                            .tooltip(tip(name))
+                            .tooltip(tip(name.clone()))
                             .child(icon(glyph, 18., gpui::white())),
                     )
                     .when(named, |d| {
@@ -122,32 +164,47 @@ impl Shell {
 mod tests {
     use super::*;
 
+    fn place(kind: &str, name: Option<&str>) -> Place {
+        Place {
+            kind: kind.into(),
+            x: 0,
+            z: 0,
+            guess: false,
+            name: name.map(Into::into),
+        }
+    }
+
     #[test]
     fn known_places_have_names_and_strangers_are_skipped() {
-        let name = |id: &str| {
-            let place = Place {
-                kind: id.into(),
-                x: 0,
-                z: 0,
-                guess: false,
-                name: None,
-            };
-            kind(&place).map(|k| KINDS[k].1)
-        };
-        assert_eq!(name("minecraft:village_plains"), Some("Köy"));
-        assert_eq!(name("minecraft:bastion_remnant"), Some("Kale kalıntısı"));
-        assert_eq!(name("minecraft:mineshaft"), None);
+        let name = |kind, name| pin(&place(kind, name), (0.0, 0.0)).map(|p| p.name.to_string());
+        let vanilla = |kind| name(kind, None);
+        assert_eq!(vanilla("minecraft:village_plains").as_deref(), Some("Köy"));
+        let bastion = vanilla("minecraft:bastion_remnant");
+        assert_eq!(bastion.as_deref(), Some("Kale kalıntısı"));
+        assert_eq!(vanilla("minecraft:mineshaft"), None);
+        // Minecraft'ın "monument"ı Rust'takilere karışmaz.
+        let harbor = name("rust:harbor_1", Some("Harbor"));
+        assert_eq!(harbor.as_deref(), Some("Harbor"));
+        assert_eq!(name("rust:cave_small_easy", Some("Cave")), None);
     }
 
     #[test]
     fn crowded_pins_are_thinned() {
+        let make = |kind, at, guess| {
+            let place = Place {
+                guess,
+                ..place(kind, None)
+            };
+            pin(&place, at).unwrap()
+        };
+        let far = make("minecraft:monument", (200.0, 0.0), true);
+        let saved = make("minecraft:village", (22.0, 10.0), false);
         let pins = spread(vec![
-            (11, (10.0, 10.0), false),
-            (0, (20.0, 10.0), true),
-            (0, (22.0, 10.0), false),
-            (3, (200.0, 0.0), true),
+            make("minecraft:shipwreck", (10.0, 10.0), false),
+            make("minecraft:village", (20.0, 10.0), true),
+            saved.clone(),
+            far.clone(),
         ]);
-        let kept = vec![(0, (22.0, 10.0), false), (3, (200.0, 0.0), true)];
-        assert_eq!(pins, kept);
+        assert_eq!(pins, [saved, far]);
     }
 }

@@ -2,6 +2,7 @@
 
 mod art;
 mod backups;
+mod coast;
 mod data;
 mod game;
 mod guests;

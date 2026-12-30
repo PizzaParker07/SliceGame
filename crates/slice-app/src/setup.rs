@@ -4,19 +4,25 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window, div, prelude::*, px,
 };
-use slice_proto::{Ask, Game, State};
+use slice_proto::{Ask, Game, Software, State};
 
 use crate::{
     game::SOFTWARE,
     game::{install_step, newer, suggested},
     icons::icon,
-    live::{MEMORY, Status},
+    live::{MEMORY, RUST_SIZE, RUST_SLOTS, Status},
     motion::{TIGHT, filled, rise},
     shell::{Field, Grab, Page, Shell},
     sound::Taps,
     ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, tip, white},
 };
 
+const RUST_ABOUT: &str = "Hayatta kalma. Haritası kurduğun boyda, her sunucuda başka";
+const RUST_NEEDS: &str = if cfg!(target_os = "macos") {
+    "Rust sunucusunun Mac sürümü yok. Windows ya da Linux bilgisayar gerekir."
+} else {
+    "Diskte yaklaşık 6 GB yer ve 12 GB boş bellek ister. Harita büyüdükçe bellek de artar."
+};
 const EULA: &str = "https://www.minecraft.net/eula";
 
 pub fn state_word(state: &State) -> &'static str {
@@ -24,7 +30,7 @@ pub fn state_word(state: &State) -> &'static str {
         State::Installing { .. } => "Kuruluyor",
         State::NeedsEula => "Onayını bekliyor",
         State::Stopped => "Kapalı",
-        State::Starting => "Açılıyor",
+        State::Starting { .. } => "Açılıyor",
         State::Running { .. } => "Açık",
         State::Stopping => "Kapanıyor",
         State::Crashed { .. } => "Beklenmedik şekilde kapandı",
@@ -161,18 +167,33 @@ impl Shell {
         let about = SOFTWARE
             .iter()
             .find(|s| s.0 == software)
-            .map_or(("", ""), |s| (s.1, s.2));
+            .map_or(("Rust", RUST_ABOUT), |s| (s.1, s.2));
+        let rust = software == Software::Facepunch;
         let games = [
-            ("Minecraft", 0x4FAE4A, true),
-            ("Rust, yakında", 0x000000, false),
+            (Game::Minecraft, "Minecraft", 0x4FAE4A),
+            (Game::Rust, "Rust", 0xCE422B),
         ]
-        .map(|(name, color, on)| {
+        .map(|(game, name, color)| {
+            let on = rust == (game == Game::Rust);
             div()
-                .px(px(18.))
-                .py(px(9.))
+                .id(name)
+                .relative()
+                .px(px(20.))
+                .py(px(10.))
                 .rounded(px(15.))
-                .bg(c(color).opacity(if on { 1.0 } else { 0.35 }))
-                .child(bold(15.5, name))
+                .bg(if on {
+                    c(color)
+                } else {
+                    gpui::black().opacity(0.35)
+                })
+                .cursor_pointer()
+                .taps()
+                .hover(|s| s.opacity(0.88))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_game(game);
+                    cx.notify();
+                }))
+                .child(bold(16.5, name))
         });
         let blank = || {
             div()
@@ -248,25 +269,30 @@ impl Shell {
                     },
                 ),
             ))
-            .child(row(1, self.software_picker(software, cx)))
-            .child(row(
-                2,
-                div().child(bold(16., "Sürüm").mb(px(9.))).child(pick),
-            ))
+            .when(!rust, |d| {
+                d.child(row(1, self.software_picker(software, cx)))
+                    .child(row(
+                        2,
+                        div().child(bold(16., "Sürüm").mb(px(9.))).child(pick),
+                    ))
+            })
             .child(row(3, name))
-            .child(row(4, self.drafts(cx)))
-            .child(row(
-                5,
-                self.door(
-                    door,
-                    |this, value| {
-                        if let Some(live) = &mut this.live {
-                            live.draft_door = value
-                        }
-                    },
-                    cx,
-                ),
-            ));
+            .child(row(4, self.drafts(rust, true, cx)))
+            .when(rust, |d| d.child(row(5, note(RUST_NEEDS))))
+            .when(!rust, |d| {
+                d.child(row(
+                    5,
+                    self.door(
+                        door,
+                        |this, value| {
+                            if let Some(live) = &mut this.live {
+                                live.draft_door = value
+                            }
+                        },
+                        cx,
+                    ),
+                ))
+            });
         // Düğme kısa pencerede de hep görünür; yalnızca üstü kayar.
         let card = self
             .glass(34.)
@@ -328,66 +354,71 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Kişi sayısı ve bellek sürgüleri.
-    fn drafts(&self, cx: &mut Context<Self>) -> Div {
-        let (slots, memory) = self.live.as_ref().map_or((20, 4096), |l| l.draft);
-        let part = (memory.saturating_sub(MEMORY[0])) as f32 / (MEMORY[1] - MEMORY[0]) as f32;
+    /// Kişi sayısı, sonra Minecraft'ta bellek, kurulan Rust sunucusunda harita boyu.
+    fn drafts(&self, rust: bool, new: bool, cx: &mut Context<Self>) -> Div {
+        let live = self.live.as_ref();
+        let (slots, memory) = live.map_or((20, 4096), |l| l.draft);
+        let size = live.map_or(3000, |l| l.draft_size);
+        let share = |value: u32, [least, most]: [u32; 2]| {
+            value.saturating_sub(least) as f32 / (most - least) as f32
+        };
         let gigabytes = format!("{:.1} GB", memory as f32 / 1024.0)
             .replace(".0 ", " ")
             .replace('.', ",");
-        let rows = [
-            (
-                "En çok kişi",
-                slots.to_string(),
-                slots as f32 / 100.0,
-                0x7DDB4F,
-            ),
-            ("Bellek", gigabytes, part, 0x8FB4FF),
-        ];
+        let most = if rust { RUST_SLOTS } else { 100.0 };
+        let mut rows = vec![(
+            0,
+            "En çok kişi",
+            slots.to_string(),
+            slots as f32 / most,
+            0x7DDB4F,
+        )];
+        if !rust {
+            rows.push((1, "Bellek", gigabytes, share(memory, MEMORY), 0x8FB4FF));
+        } else if new {
+            let text = format!("{size} metre");
+            rows.push((2, "Harita boyu", text, share(size, RUST_SIZE), 0xF2A65A));
+        }
         div()
             .relative()
             .flex()
             .flex_col()
             .gap(px(16.))
-            .children(
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(i, (label, value, part, color))| {
+            .children(rows.into_iter().map(|(i, label, value, part, color)| {
+                div()
+                    .child(
                         div()
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .mb(px(9.))
-                                    .child(bold(16., label))
-                                    .child(bold(16., value)),
+                            .flex()
+                            .justify_between()
+                            .mb(px(9.))
+                            .child(bold(16., label))
+                            .child(bold(16., value)),
+                    )
+                    .child(
+                        div()
+                            .id(("draft", i))
+                            .relative()
+                            .h(px(34.))
+                            .rounded(px(12.))
+                            .bg(white(0.13))
+                            .cursor_pointer()
+                            .taps()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                    this.grab = Some(Grab::Draft(i));
+                                    this.drag(e.position, cx);
+                                }),
                             )
-                            .child(
-                                div()
-                                    .id(("draft", i))
-                                    .relative()
-                                    .h(px(34.))
-                                    .rounded(px(12.))
-                                    .bg(white(0.13))
-                                    .cursor_pointer()
-                                    .taps()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                            this.grab = Some(Grab::Draft(i));
-                                            this.drag(e.position, cx);
-                                        }),
-                                    )
-                                    .child(self.track(i))
-                                    .child(filled(
-                                        div().h_full().min_w(px(24.)).rounded(px(12.)).bg(c(color)),
-                                        "fill",
-                                        part,
-                                        TIGHT,
-                                    )),
-                            )
-                    }),
-            )
+                            .child(self.track(i))
+                            .child(filled(
+                                div().h_full().min_w(px(24.)).rounded(px(12.)).bg(c(color)),
+                                "fill",
+                                part,
+                                TIGHT,
+                            )),
+                    )
+            }))
     }
 
     fn act(
@@ -469,9 +500,13 @@ impl Shell {
                 .child(title(30., format!("{} kapalı", server.name)))
                 .child(note(format!("{}, {} portu", server.version, server.port)))
                 .child(start("Sunucuyu aç")),
-            State::Starting => card
+            State::Starting { step } => card
                 .child(title(30., format!("{} açılıyor", server.name)))
-                .child(note("İlk açılışta dünya üretildiği için biraz uzun sürebilir."))
+                .children(step.clone().map(|step| bold(17., step)))
+                .child(note(match server.game {
+                    Game::Minecraft => "İlk açılışta dünya üretildiği için biraz uzun sürebilir.",
+                    Game::Rust => "Rust sunucusu ağır açılır. İlk açılışta harita üretildiği için birkaç dakika sürebilir.",
+                }))
                 .child(calm("console", "Konsola bak").on_click(cx.listener(|this, _, _, cx| {
                     this.page = Page::Console;
                     cx.notify();
@@ -532,10 +567,9 @@ impl Shell {
         };
         let live = self.live.as_ref();
         let servers = live.map(|l| l.servers.clone()).unwrap_or_default();
-        let rows = servers
-            .into_iter()
-            .filter(|s| s.game == Game::Minecraft)
-            .map(|server| {
+        let rows = |game| {
+            let servers = servers.clone().into_iter().filter(move |s| s.game == game);
+            let rows = servers.map(|server| {
                 let on = live.and_then(|l| l.current.as_ref()) == Some(&server.id);
                 let id = server.id.clone();
                 line(format!("server-{}", id.0).into())
@@ -562,12 +596,13 @@ impl Shell {
                             )),
                     )
             });
+            rows.map(|row| row.flex_none()).collect::<Vec<_>>()
+        };
         let panel = self
             .glass(26.)
             .relative()
             .w(px(330.))
             .p(px(10.))
-            .child(group("Minecraft"))
             .when(live.is_none(), |d| {
                 d.child(
                     line("own".into())
@@ -588,7 +623,16 @@ impl Shell {
                     .flex_col()
                     .max_h(px((self.area.1 - 420.).max(180.)))
                     .overflow_y_scroll()
-                    .children(rows.map(|row| row.flex_none())),
+                    .children([(Game::Minecraft, "Minecraft"), (Game::Rust, "Rust")].map(
+                        |(game, name)| {
+                            let rows = rows(game);
+                            let some = !rows.is_empty();
+                            div()
+                                .flex_none()
+                                .when(some, |d| d.child(group(name)))
+                                .children(rows)
+                        },
+                    )),
             )
             .when(live.is_some(), |d| {
                 d.child(
@@ -604,15 +648,7 @@ impl Shell {
                             cx.notify();
                         })),
                 )
-            })
-            .child(group("Rust"))
-            .child(
-                div()
-                    .relative()
-                    .px(px(14.))
-                    .pb(px(10.))
-                    .child(bold(16., "Yakında").opacity(0.5)),
-            );
+            });
         div()
             .id("picker")
             .occlude()
@@ -650,7 +686,7 @@ impl Shell {
             .flex_col()
             .gap(px(24.))
             .child(title(25., "Kapasite"))
-            .child(self.drafts(cx))
+            .child(self.drafts(server.game == Game::Rust, false, cx))
             .child(
                 go("save", "Kaydet", accent).on_click(cx.listener(|this, _, _, cx| {
                     this.save_draft();

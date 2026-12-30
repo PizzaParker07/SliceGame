@@ -1,0 +1,92 @@
+# slice-rustmap
+
+Rust oyununun `.map` dosyasından kuşbakışı harita karosu üretir. Yalnızca dosya okur: ağ, süreç ve
+oyunun kendisi gerekmez.
+
+![3000 metrelik gerçek haritadan örnek](../../docs/gorseller/rustmap-ornek.jpg)
+
+## Karo
+
+```rust
+let map = RustMap::open("server/koy/proceduralmap.3000.777.291.map", "cache/koy")?;
+let png = map.tile(0, -1, 0);   // Option<Vec<u8>>; zoom 0'da 128×128 metre, 512×512 PNG
+let [x0, z0, x1, z1] = map.area(); // metre, denizle birlikte
+let en_uzak = map.max_zoom();   // bütün alanın dört karoya sığdığı zoom
+```
+
+- Düzen Minecraft'ınkiyle aynıdır. **Karoda z güneye artar**, oyunda ve `MapFile`'da kuzeye.
+- Deniz dünyanın dışında en az 1024 metre sürer. `area()` dışındaki karo `None`'dur.
+- `RustMap` birden çok iş parçacığından aynı anda çağrılabilir. Çağrılar beklemelidir.
+- Harita temizlikte (wipe) değişir, başka zaman değişmez: `refresh` yoktur, yeni dosya yeniden açılır.
+  `open` önbellekteki eski haritanın karolarını siler. Aynı klasörü iki açık harita paylaşmamalı.
+- Her zoom doğrudan çizilir, alt karoları beklemez.
+
+Hız (4000 metre, tek iş parçacığı, 4 çekirdekli bulut makinesi, yanda Rust sunucusu açıkken): açılış
+0,55 sn, karo medyan 36 – 51 ms, en uzun 69 ms, bellek en çok 348 MB.
+
+### Neyi gerçek, neyi simge
+
+- Gerçek: arazi, su, zemin türü, yol, nehir, elektrik direkleri; kaya, uçurum ve buzların yeri,
+  yönü ve ölçeği.
+- **Tek tek ağaçlar bizimdir.** Dosyada ağaç yoktur; orman zeminine dağıtılır. Ormanın yeri doğru,
+  ağacın yeri değildir.
+- Kayaların boyu ve biçimi kabacadır, oyunun modeli okunmaz.
+- Önemli yerlerin yalnızca zemini vardır; binaları dosyada yoktur.
+- Yer üstü rayı küçük haritalarda olmaz: 1500, 3000 ve 4000 metrede yoktu, 4500 metrede vardı ve
+  çizimi orada denendi.
+
+### Oyunun kendi haritasıyla (`world.rendermap`) farklar
+
+- Oyununki metrede 1 nokta, bizimki yakında 4 nokta. Bizde ağaç, kaya, tel, yol şeridi vardır.
+- Kıyı, nehir, yol, kar ve orman sınırları üst üste gelir. Bazı nehir ağızlarındaki düz çizgi oyunun
+  arazisindedir, onun haritasında da görünür.
+- Oyun taşlık zemini camgöbeği boyar, biz gri: orada su varmış gibi duruyordu.
+- Ormanımız daha koyu, denizimiz daha mavi ve kıyısı açıktır. Bizde kaya gölgeleri dağları daha
+  kalabalık gösterir.
+
+## 3B arazi
+
+```rust
+let parca = map.far(-1, 0);            // Option<Piece>; adresi zoom 0 karosununki, 128×128 metre
+let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
+```
+
+![slice-3d ile çizilmiş hâli](../../docs/gorseller/rustmap-3b.jpg)
+
+- Biçim `slice_proto::solid`; bir metre bir bloktur (1/16 birim). Yalnızca uzak parça vardır.
+- Arazi 4 metrelik eğik dörtgenlerdir, köşeleri gerçek yüksekliktedir. Yamacın ışığı köşe rengine
+  pişirilir, güneş dönünce dönmez.
+- Yol ve ray ayrı şerittir; düğümü zeminden yüksekse köprü olur. Ağaç, kaya ve buz kaba biçimdir.
+- Arazi, su ve ağaç 32 metrelik kareleri aşmaz; yol ve kaya birkaç metre taşabilir.
+- Hız (3000 ve 4500 metre, tek iş parçacığı): parça ortalama 0,3 – 1 ms, parça başına ~1500 dörtgen.
+- **slice-3d'de bir satırlık değişiklik ister**, yoksa arazide gök renginde noktacıklar görünür:
+  `scene.rs` / `pack_quad`, yönü yukarı ya da aşağı olan yüzde köşeyi dikey itmemeli. Yukarıdaki
+  resim o değişiklikle çizildi.
+
+## Okuyucu
+
+```rust
+let map = MapFile::open("server/koy/proceduralmap.3000.777.291.map")?;
+let y = map.height(-113.5, -49.7);        // metre; x doğu, z kuzey, orta (0, 0)
+let bits = map.topology_at(0.0, 0.0);     // topology::ROAD | ...
+for prefab in &map.prefabs { /* yer, dönüş, ölçek, kimlik */ }
+for line in &map.lines { /* yol, nehir, ray, elektrik hattı */ }
+```
+
+- Yalnızca 10. sürüm okunur (2026 sonundaki sunucunun yazdığı). Başkası `Error::Version` verir.
+- Bozuk ya da yarım dosya hatadır. Açılmışı 512 MB'ı aşan dosya okunmaz.
+- Prefab'ın adı dosyada yoktur, kimliği vardır: `prefab_id(yol)`.
+
+## Gerçek sunucuyla doğrulananlar
+
+Sürüm 2638, 30 Aralık 2026. Yanıtlar `entity.find_entity` ve `world.monuments`'tan.
+
+- Eksenler: satır kuzeye, sütun doğuya artar. Diğer üç olasılıkta fark 14 – 17 metredir.
+- Yükseklik `adım / 32766 × 1000 − 500` metre. 1500 metrelik haritada 1059 cevher ve ağacın yüksekliği
+  ile fark: medyan 3 mm, %90'ında 4 cm'den az.
+- Dosyada iki yükseklik katmanı vardır; varlıkların durduğu `height` okunur. `terrain` bazı yerlerde
+  ondan ayrılır (1500 metrede hücrelerin %3'ü), kullanılmaz.
+- Su katmanı yalnızca nehir ve gölleri taşır, denizde boştur. Deniz 0 metredir.
+- Prefab kimliği, yolun MD5'inin ilk dört baytıdır: `world.monuments`'taki 18 yolun 18'i tuttu.
+- **Ağaçlar ve cevherler dosyada yoktur**: sunucu onları açılınca diker. "Decor" prefab'ları kaya ve
+  benzeridir.

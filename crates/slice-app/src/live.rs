@@ -31,6 +31,9 @@ pub const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 /// Oyunun komutlarındaki kip adları, `data::MODES` sırasıyla.
 pub const MODE_WORDS: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
 pub const MEMORY: [u32; 2] = [1024, 16384];
+/// Rust haritasının kenarı, metre.
+pub const RUST_SIZE: [u32; 2] = [1000, 6000];
+pub const RUST_SLOTS: f32 = 200.0;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Status {
@@ -90,6 +93,8 @@ pub struct Live {
     pub creating: bool,
     /// Yeni sunucunun ya da ayarların sürgüleri: kişi ve bellek (MB).
     pub draft: (u32, u32),
+    /// Kurulacak Rust haritasının kenarı, metre.
+    pub draft_size: u32,
     /// Yeni sunucuya yalnızca izin verilenler girsin.
     pub draft_door: bool,
     pub draft_software: Software,
@@ -147,10 +152,16 @@ fn tenth(value: f32) -> usize {
     (value / 2.0).ceil().clamp(0.0, 10.0) as usize
 }
 
-pub fn free_port(servers: &[Server]) -> u16 {
-    (25565..=u16::MAX)
+pub fn free_port(servers: &[Server], game: Game) -> u16 {
+    // Rust sunucusu yanındaki kapıları da kullanır; aralık bırakılır.
+    let (first, step) = match game {
+        Game::Minecraft => (25565, 1),
+        Game::Rust => (28015, 10),
+    };
+    (first..=u16::MAX)
+        .step_by(step)
         .find(|p| servers.iter().all(|s| s.port != *p))
-        .unwrap_or(25565)
+        .unwrap_or(first)
 }
 
 /// Minecraft 1.`minor` sürümünden eski mi? 26.x ve bilinmeyen sürüm eski sayılmaz.
@@ -183,6 +194,7 @@ impl Live {
             setup: false,
             creating: false,
             draft: (20, 4096),
+            draft_size: 3000,
             draft_door: true,
             draft_software: Software::Paper,
             draft_version: None,
@@ -894,21 +906,27 @@ impl Shell {
         }
         live.creating = true;
         let name = if name.trim().is_empty() {
-            "Köy SMP".into()
+            let rust = live.draft_software == Software::Facepunch;
+            if rust { "Rust sunucum" } else { "Köy SMP" }.into()
         } else {
             name.trim().to_owned()
         };
+        let game = match live.draft_software {
+            Software::Facepunch => Game::Rust,
+            _ => Game::Minecraft,
+        };
         let server = NewServer {
             name,
-            game: Game::Minecraft,
+            game,
             software: live.draft_software,
             version: live.draft_version.clone(),
-            port: free_port(&live.servers),
+            port: free_port(&live.servers, game),
             slots: live.draft.0,
             memory_mb: live.draft.1,
-            invite_only: live.draft_door,
+            // Rust'ın kendi izin listesi yok; o eklenti ister.
+            invite_only: live.draft_door && game == Game::Minecraft,
             seed: Some(seed).filter(|s| !s.is_empty()),
-            world_size: None,
+            world_size: (game == Game::Rust).then_some(live.draft_size),
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }
@@ -1002,10 +1020,34 @@ impl Shell {
         }
     }
 
+    /// Kurulacak sunucunun oyunu.
+    pub fn pick_game(&mut self, game: Game) {
+        let Some(live) = &mut self.live else { return };
+        let rust = live.draft_software == Software::Facepunch;
+        if rust == (game == Game::Rust) {
+            return;
+        }
+        live.draft.0 = if rust { 20 } else { 50 };
+        self.pick_software(if rust {
+            Software::Paper
+        } else {
+            Software::Facepunch
+        });
+    }
+
+    /// Bakılan sunucu Rust oyununun mu?
+    pub fn on_rust(&self) -> bool {
+        let server = self.live.as_ref().and_then(|l| l.server());
+        server.is_some_and(|s| s.game == Game::Rust)
+    }
+
     pub fn pick_software(&mut self, software: Software) {
         if let Some(live) = &mut self.live {
             live.draft_software = software;
             live.draft_version = None;
+        }
+        if software == Software::Facepunch {
+            return;
         }
         self.ask_versions(software);
     }

@@ -51,6 +51,7 @@ impl Shell {
                 this.rush(e.delta, at);
                 cx.notify();
             }))
+            .children(self.grid_lines())
             .child(self.trail())
             .children(self.place_pins(cx))
             .children(self.markers(cx))
@@ -58,7 +59,7 @@ impl Shell {
             .when(
                 self.live.is_none()
                     || (0..3).any(|d| self.live.as_ref().is_some_and(|l| l.area(d).is_some())),
-                |d| d.child(self.dims(cx)),
+                |d| d.children((!self.on_rust()).then(|| self.dims(cx))),
             )
             .children(self.numbers())
             .when(self.charted(), |d| d.child(self.zoom(cx)))

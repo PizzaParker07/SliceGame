@@ -138,7 +138,7 @@ impl Service {
             let data = other.lock();
             let open = matches!(
                 data.state,
-                State::Starting | State::Running { .. } | State::Stopping
+                State::Starting { .. } | State::Running { .. } | State::Stopping
             ) || data.orphan.is_some_and(|orphan| orphan.alive());
             if open {
                 return Err(format!(

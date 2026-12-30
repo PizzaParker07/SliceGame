@@ -285,7 +285,7 @@ fn unknown(name: &str) -> String {
 pub fn by_command(data: &Data) -> Result<bool> {
     match data.state {
         State::Running { .. } => Ok(true),
-        State::Starting => Err("Sunucu açılıyor. Açılınca yeniden deneyin.".into()),
+        State::Starting { .. } => Err("Sunucu açılıyor. Açılınca yeniden deneyin.".into()),
         State::Stopping => Err("Sunucu kapanıyor. Kapanınca yeniden deneyin.".into()),
         _ if data.orphan.is_some_and(Running::alive) => {
             Err("Sunucu arkada denetimsiz açık. Önce yeniden başlatın.".into())

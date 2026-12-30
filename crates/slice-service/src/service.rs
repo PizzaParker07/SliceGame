@@ -379,7 +379,7 @@ impl Instance {
 
     pub fn became_ready(&self) {
         let mut data = self.lock();
-        if data.state == State::Starting {
+        if matches!(data.state, State::Starting { .. }) {
             self.set(&mut data, State::Running { since_ms: now_ms() });
         }
     }
@@ -647,7 +647,7 @@ impl Service {
                 }
                 let open = matches!(
                     instance.lock().state,
-                    State::Starting | State::Running { .. } | State::Stopping
+                    State::Starting { .. } | State::Running { .. } | State::Stopping
                 );
                 let was_open = if open {
                     were_open.insert(instance.id.clone());
@@ -750,6 +750,13 @@ impl Service {
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
+            Ask::Kick { server, .. }
+            | Ask::Ban { server, .. }
+            | Ask::Unban { server, .. }
+            | Ask::Bans { server } => {
+                self.instance(&server)?;
+                Err("Bu işlem henüz yapılamıyor.".into())
+            }
             // Rust servisi yazılana kadar boş.
             Ask::Things { server } => {
                 self.instance(&server)?;
@@ -1152,7 +1159,9 @@ impl Service {
             State::Stopped | State::Crashed { .. } | State::Failed { .. } | State::NeedsEula => {}
             State::Installing { .. } => return Err("Kurulum sürüyor.".into()),
             State::Stopping => return Err("Sunucu kapanıyor.".into()),
-            State::Starting | State::Running { .. } => return Err("Sunucu zaten açık.".into()),
+            State::Starting { .. } | State::Running { .. } => {
+                return Err("Sunucu zaten açık.".into());
+            }
         }
         not_busy(&data)?;
         let ready = data.record.installed.as_ref().is_some_and(|i| {
@@ -1178,7 +1187,7 @@ impl Service {
         let (send, receive) = mpsc::channel(64);
         data.input = Some(send);
         data.restart = false;
-        instance.set(&mut data, State::Starting);
+        instance.set(&mut data, State::Starting { step: None });
         tokio::spawn(self.clone().run(instance.clone(), receive));
         Ok(Reply::Done)
     }
@@ -1320,7 +1329,7 @@ impl Service {
     fn stop(&self, instance: &Arc<Instance>, restart: bool) -> Result<Reply> {
         let mut data = instance.lock();
         match data.state {
-            State::Starting | State::Running { .. } => {
+            State::Starting { .. } | State::Running { .. } => {
                 let sent = data.input.as_ref().map(|input| input.try_send(Input::Stop));
                 if !matches!(sent, Some(Ok(()))) {
                     return Err("Sunucuya ulaşılamadı, yeniden deneyin.".into());
@@ -1360,7 +1369,7 @@ impl Service {
     fn restart(&self, instance: &Arc<Instance>) -> Result<Reply> {
         let open = matches!(
             instance.lock().state,
-            State::Starting | State::Running { .. } | State::Stopping
+            State::Starting { .. } | State::Running { .. } | State::Stopping
         );
         if open {
             self.stop(instance, true)
@@ -1416,7 +1425,7 @@ impl Service {
             let resting = !matches!(
                 data.state,
                 State::Installing { .. }
-                    | State::Starting
+                    | State::Starting { .. }
                     | State::Running { .. }
                     | State::Stopping
             );
@@ -1458,7 +1467,7 @@ impl Service {
                     data.state.clone()
                 };
                 match state {
-                    State::Starting | State::Running { .. } => {
+                    State::Starting { .. } | State::Running { .. } => {
                         open = true;
                         let _ = self.stop(&instance, false);
                     }
@@ -1589,7 +1598,7 @@ pub fn must_be_closed(data: &Data, action: &str) -> Result<()> {
     not_busy(data)?;
     match data.state {
         State::Installing { .. } => Err("Kurulum sürüyor. Önce iptal edin.".into()),
-        State::Starting | State::Running { .. } | State::Stopping => {
+        State::Starting { .. } | State::Running { .. } | State::Stopping => {
             Err(format!("{action} için önce sunucuyu durdurun."))
         }
         _ if data.orphan.is_some_and(Running::alive) => {

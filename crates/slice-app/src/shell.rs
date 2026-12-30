@@ -25,7 +25,7 @@ use crate::{
     island::{Islands, Scene},
     keys::Paste,
     link,
-    live::{Live, MEMORY, Status},
+    live::{Live, MEMORY, RUST_SIZE, RUST_SLOTS, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
     motion::{self, LIVELY},
     setup::state_word,
@@ -917,7 +917,15 @@ impl Shell {
                 let (i, part) = (*i, along(&self.tracks[*i], false));
                 let Some(live) = &mut self.live else { return };
                 if i == 0 {
-                    live.draft.0 = (part * 100.0).round().max(1.0) as u32;
+                    let server = live.server().filter(|_| !live.setup);
+                    let rust =
+                        server.map_or(live.draft_software, |s| s.software) == Software::Facepunch;
+                    let most = if rust { RUST_SLOTS } else { 100.0 };
+                    live.draft.0 = (part * most).round().max(1.0) as u32;
+                } else if i == 2 {
+                    let [least, most] = RUST_SIZE;
+                    let steps = (part * (most - least) as f32 / 250.0).round() as u32;
+                    live.draft_size = least + steps * 250;
                 } else {
                     let [least, most] = MEMORY;
                     let steps = (part * (most - least) as f32 / 512.0).round() as u32;

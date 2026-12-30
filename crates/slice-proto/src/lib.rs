@@ -111,7 +111,11 @@ pub enum State {
     /// Kullanıcı Minecraft EULA'sını onaylamadan sunucu açılmaz.
     NeedsEula,
     Stopped,
-    Starting,
+    Starting {
+        /// Açılışın o anki aşaması, örneğin "Dünya üretiliyor". Bilinmiyorsa `None`.
+        #[serde(default)]
+        step: Option<String>,
+    },
     Running {
         since_ms: u64,
     },
@@ -221,7 +225,7 @@ pub struct Player {
     pub uuid: Option<String>,
     pub name: String,
     pub position: Option<Position>,
-    /// 0..=20
+    /// Minecraft'ta 0..=20, Rust'ta 0..=100.
     pub health: Option<f32>,
     /// 0..=20
     pub food: Option<u32>,
@@ -454,6 +458,15 @@ pub struct Place {
     pub guess: bool,
 }
 
+/// Rust sunucusundan yasaklanan oyuncu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ban {
+    /// SteamID64
+    pub player: String,
+    pub name: Option<String>,
+    pub reason: Option<String>,
+}
+
 /// Rust haritasında yeri değişebilen ya da oyuncunun kurduğu şey: araç, helikopter, dolap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Thing {
@@ -563,6 +576,24 @@ pub enum Ask {
     Delete {
         server: ServerId,
         name: String,
+    },
+    /// Yalnızca Rust; `player` SteamID64'tür. Minecraft'ta komutla yapılır.
+    Kick {
+        server: ServerId,
+        player: String,
+        reason: Option<String>,
+    },
+    Ban {
+        server: ServerId,
+        player: String,
+        reason: Option<String>,
+    },
+    Unban {
+        server: ServerId,
+        player: String,
+    },
+    Bans {
+        server: ServerId,
     },
     /// Rust: haritadaki araçlar, helikopterler ve dolaplar. Açık değilse boş liste.
     Things {
@@ -739,6 +770,9 @@ pub enum Reply {
     },
     Places {
         places: Vec<Place>,
+    },
+    Bans {
+        bans: Vec<Ban>,
     },
     Things {
         things: Vec<Thing>,

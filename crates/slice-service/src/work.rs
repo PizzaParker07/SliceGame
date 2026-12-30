@@ -231,7 +231,7 @@ pub fn not_busy(data: &Data) -> Result<()> {
 fn open_for_backup(data: &Data) -> Result<bool> {
     match data.state {
         State::Running { .. } => Ok(true),
-        State::Starting => Err("Sunucu açılıyor. Açılınca yeniden deneyin.".into()),
+        State::Starting { .. } => Err("Sunucu açılıyor. Açılınca yeniden deneyin.".into()),
         State::Stopping => Err("Sunucu kapanıyor. Kapanınca yeniden deneyin.".into()),
         State::Installing { .. } => Err("Kurulum sürüyor.".into()),
         _ if data.orphan.is_some_and(Running::alive) => {
