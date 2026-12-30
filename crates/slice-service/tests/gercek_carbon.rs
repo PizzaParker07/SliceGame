@@ -164,6 +164,7 @@ async fn carbon_runs_in_the_real_game() {
             invite_only: false,
             seed: Some("12345".into()),
             world_size: Some(1000),
+            only_here: false,
         };
         let Reply::Created { server } = b.ask(Ask::Create { server }).await else {
             panic!();

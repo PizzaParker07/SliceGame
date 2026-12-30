@@ -67,6 +67,7 @@ async fn installed(service: &Service, events: &mut Receiver<Event>) -> ServerId 
         invite_only: false,
         seed: Some("12345".into()),
         world_size: Some(1000),
+        only_here: false,
     };
     let reply = service.answer(Ask::Create { server }).await.unwrap();
     let Reply::Created { server } = reply else {
@@ -504,7 +505,7 @@ fn the_real_server_keeps_its_settings() {
     async fn read(service: &Service, id: &ServerId) -> RustSettings {
         let ask = Ask::RustSettings { server: id.clone() };
         match service.answer(ask).await.unwrap() {
-            Reply::RustSettings { settings } => settings,
+            Reply::RustSettings { settings, .. } => settings,
             other => panic!("{other:?}"),
         }
     }
@@ -513,6 +514,7 @@ fn the_real_server_keeps_its_settings() {
         let (service, mut events) = open();
         let id = service.servers()[0].id.clone();
         let wanted = RustSettings {
+            only_here: Some(true),
             description: Some("Birinci satır\nikinci 'tırnak' +server.maxplayers 77".into()),
             header_image: Some("https://ornek.com/a.png?b=1&c=%20d".into()),
             website: Some("https://ornek.com".into()),

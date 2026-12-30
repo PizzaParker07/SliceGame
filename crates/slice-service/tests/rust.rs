@@ -212,6 +212,7 @@ fn new_server(name: &str) -> NewServer {
         invite_only: false,
         seed: Some("12345".into()),
         world_size: Some(1500),
+        only_here: false,
     }
 }
 
@@ -1787,7 +1788,7 @@ impl Bench {
     async fn settings(&self, id: &ServerId) -> RustSettings {
         let ask = Ask::RustSettings { server: id.clone() };
         match self.service.answer(ask).await.unwrap() {
-            Reply::RustSettings { settings } => settings,
+            Reply::RustSettings { settings, .. } => settings,
             other => panic!("{other:?}"),
         }
     }
@@ -1799,7 +1800,10 @@ async fn settings_are_applied_at_once_and_survive_a_restart() {
     let id = b.installed("Köy", "").await;
     assert_eq!(
         b.settings(&id).await,
-        RustSettings::default(),
+        RustSettings {
+            only_here: Some(false),
+            ..RustSettings::default()
+        },
         "hiç açılmadı"
     );
     let set = |change| Ask::SetRust {
@@ -2146,4 +2150,58 @@ async fn the_connection_to_steam_is_told() {
     b.type_in(&second, "steam-ver").await;
     steam(&b, &second, Some(true)).await;
     assert_eq!(b.stop(&second).await, State::Stopped);
+}
+
+/// Yalnız bu bilgisayardan girilen sunucu. Açıkken değişirse yeniden başlatınca geçerli olur.
+#[tokio::test]
+async fn a_server_can_be_for_this_computer_only() {
+    async fn read(b: &Bench, id: &ServerId) -> (Option<bool>, bool) {
+        let ask = Ask::RustSettings { server: id.clone() };
+        match b.service.answer(ask).await.unwrap() {
+            Reply::RustSettings { settings, restart } => (settings.only_here, restart),
+            other => panic!("{other:?}"),
+        }
+    }
+    let set = |id: &ServerId, only_here| Ask::SetRust {
+        server: id.clone(),
+        change: RustSettings {
+            only_here: Some(only_here),
+            ..RustSettings::default()
+        },
+    };
+    let here = |b: &Bench, id: &ServerId| b.read(id, "args.txt").contains("+server.ip\n127.0.0.1");
+    // Sahte sunucu port açmaz; `local_only` olmadan da dışarıya açılan bir şey yok.
+    let mut b = bench(|config| config.local_only = false).await;
+    let id = b.installed("Herkes", "").await;
+    assert_eq!(read(&b, &id).await, (Some(false), false));
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(!here(&b, &id));
+
+    b.service.answer(set(&id, true)).await.unwrap();
+    assert_eq!(read(&b, &id).await, (Some(true), true));
+    b.service.answer(set(&id, false)).await.unwrap();
+    assert_eq!(read(&b, &id).await, (Some(false), false), "vazgeçti");
+    b.service.answer(set(&id, true)).await.unwrap();
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert_eq!(read(&b, &id).await, (Some(true), false));
+
+    let mut news = b.service.events();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(here(&b, &id));
+    assert_eq!(read(&b, &id).await, (Some(true), false));
+    b.line(&id, "connect localhost:").await;
+    let told = std::iter::from_fn(|| news.try_recv().ok())
+        .any(|event| matches!(event, Event::RustSettings { restart: false, .. }));
+    assert!(told, "geçerli olduğu söylenmedi");
+    assert_eq!(b.stop(&id).await, State::Stopped);
+
+    // Kurarken de seçilir.
+    let new = NewServer {
+        only_here: true,
+        port: 28515,
+        ..new_server("Ben")
+    };
+    let mine = b.create(new).await.unwrap();
+    b.until(&mine, settled).await;
+    assert_eq!(read(&b, &mine).await, (Some(true), false));
 }

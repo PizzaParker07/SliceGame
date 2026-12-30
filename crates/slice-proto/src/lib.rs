@@ -172,7 +172,7 @@ pub struct Server {
 }
 
 /// Rust sunucusunun ayarları. Okurken `None`: henüz bilinmiyor. Değiştirirken `None`: dokunma,
-/// boş yazı: sil. Açık sunucuda hemen geçerli olur.
+/// boş yazı: sil. `only_here` dışındakiler açık sunucuda hemen geçerli olur.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RustSettings {
@@ -198,6 +198,9 @@ pub struct RustSettings {
     pub idle_kick_minutes: Option<u32>,
     /// Takım sınırı; 0 takımları kapatır.
     pub max_team: Option<u32>,
+    /// Yalnız bu bilgisayardan girilebilir. Okurken hep doludur, seçileni söyler; açık sunucuda
+    /// yeniden başlatınca geçerli olur.
+    pub only_here: Option<bool>,
 }
 
 /// Rust sunucusunun sıfırlama takvimi. Gün ve saat, servisin çalıştığı bilgisayarın saatidir.
@@ -253,9 +256,12 @@ pub struct NewServer {
     /// Boşsa rastgele. Yazı da olabilir, oyun onu kendi sayıya çevirir. Rust'ta yalnızca
     /// 0..=2147483647.
     pub seed: Option<String>,
-    /// Yalnızca Rust: haritanın kenarı, metre, 1000..=6000. Boşsa 3000.
+    /// Yalnızca Rust: haritanın kenarı, metre, 1000..=6000. Boşsa 3000, Mac'te 1000.
     #[serde(default)]
     pub world_size: Option<u32>,
+    /// Yalnızca Rust: sunucuya yalnız bu bilgisayardan girilebilir.
+    #[serde(default)]
+    pub only_here: bool,
 }
 
 /// Çalışan sunucuda değişiklik bir sonraki açılışta geçerli olur. `None` olan alana dokunulmaz.
@@ -1079,6 +1085,9 @@ pub enum Reply {
     },
     RustSettings {
         settings: RustSettings,
+        /// `only_here` değişti, açık sunucuda yeniden başlatınca geçerli olacak.
+        #[serde(default)]
+        restart: bool,
     },
     Staff {
         staff: Vec<Staff>,
@@ -1188,6 +1197,8 @@ pub enum Event {
     RustSettings {
         server: ServerId,
         settings: RustSettings,
+        #[serde(default)]
+        restart: bool,
     },
     /// Çarpanlar değişti.
     Modules {

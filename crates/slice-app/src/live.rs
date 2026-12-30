@@ -747,7 +747,7 @@ impl Shell {
                 }
             }
             (Reply::Done, Some(Wait::SettingsSaved(file))) => self.open_settings(file),
-            (Reply::RustSettings { settings }, Some(Wait::RustSettings)) => {
+            (Reply::RustSettings { settings, .. }, Some(Wait::RustSettings)) => {
                 self.take_rust(settings);
             }
             (Reply::Framework { framework }, Some(Wait::Framework)) => {
@@ -851,7 +851,9 @@ impl Shell {
             }
             Event::Death { server, death } if mine(&server) => self.take_death(death),
             Event::Report { server, report } if mine(&server) => self.take_report(report),
-            Event::RustSettings { server, settings } if mine(&server) => {
+            Event::RustSettings {
+                server, settings, ..
+            } if mine(&server) => {
                 self.take_rust(settings);
             }
             Event::GameSettings {
@@ -1153,6 +1155,7 @@ impl Shell {
             invite_only: live.draft_door && game == Game::Minecraft,
             seed: Some(seed).filter(|s| !s.is_empty()),
             world_size: (game == Game::Rust).then_some(live.draft_size),
+            only_here: false,
         };
         live.ask(Ask::Create { server }, Wait::Create);
     }
