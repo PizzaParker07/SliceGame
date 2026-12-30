@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 use crate::{
     PieceRequest, Result, TileRequest, TileSource, harm, level,
     modtex::{self, Jar},
+    rustmaps::{self, Islands},
     seedmap::Guessed,
 };
 
@@ -191,6 +192,8 @@ pub struct Maps {
     atlases: Mutex<HashMap<Vec<PathBuf>, Weak<Atlas>>>,
     /// Açılmış jar'lar; aynı anda tek jar açılır.
     unpacked: Mutex<HashMap<Jar, Option<PathBuf>>>,
+    /// Rust sunucularınınkiler.
+    islands: Islands,
     events: broadcast::Sender<Event>,
 }
 
@@ -205,6 +208,7 @@ impl Maps {
             pieces: Mutex::default(),
             atlases: Mutex::default(),
             unpacked: Mutex::default(),
+            islands: Islands::default(),
             events,
         }
     }
@@ -483,6 +487,7 @@ impl Maps {
                     slot.missed.store(true, Ordering::SeqCst);
                 }
                 lock(&self.pieces).drop_server(server);
+                self.islands.forget(server);
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -598,6 +603,27 @@ impl Maps {
     /// Arayüz kalmadı: parçalar bellekte boşuna durmasın.
     pub fn rest(&self) {
         *lock(&self.pieces) = Pieces::default();
+        self.islands.rest();
+    }
+
+    /// Rust haritası: dosyası yoksa boş.
+    pub fn island_info(&self, server: &ServerId, folder: &Path) -> MapInfo {
+        let map = self.island(server, folder);
+        map.map_or_else(rustmaps::nothing, |map| MapInfo {
+            max_zoom: map.max_zoom(),
+            area: Some(map.area()),
+            ..rustmaps::nothing()
+        })
+    }
+
+    pub fn refresh_island(&self, server: &ServerId, folder: &Path, watched: bool) {
+        let look = || (self.islands).refresh(server, folder, watched, &self.events);
+        self.slot(server).work(look);
+    }
+
+    fn island(&self, server: &ServerId, folder: &Path) -> Option<Arc<slice_rustmap::RustMap>> {
+        let slot = self.slot(server);
+        slot.work(|| self.islands.map(server, folder, &self.events))?
     }
 
     /// Kapatılan kayıt atılır; sunucu duruyorsa harita sonraki istekte yeniden açılır.
@@ -609,6 +635,13 @@ impl Maps {
 impl TileSource for Maps {
     fn tile(&self, request: &TileRequest) -> Option<Vec<u8>> {
         let slot = self.slot(&request.server);
+        if rustmaps::data_folder(&request.folder).is_dir() {
+            if request.world != World::Overworld {
+                return None;
+            }
+            let map = self.island(&request.server, &request.folder)?;
+            return slot.work(|| map.tile(request.zoom, request.x, request.z))?;
+        }
         slot.work(|| {
             let map = self.open(&request.server, &slot, &request.folder)?;
             map.tile(request.world, request.zoom, request.x, request.z)
@@ -625,6 +658,15 @@ impl TileSource for Maps {
 
     fn piece(&self, request: &PieceRequest) -> Option<Bytes> {
         let slot = self.slot(&request.server);
+        if rustmaps::data_folder(&request.folder).is_dir() {
+            // Rust'ta yalnızca uzak parça vardır.
+            if request.world != World::Overworld || !request.far {
+                return None;
+            }
+            let map = self.island(&request.server, &request.folder)?;
+            let piece = slot.work(|| map.far(request.x, request.z))?;
+            return Some(piece?.write().into());
+        }
         slot.work(|| {
             let spot = Spot {
                 server: request.server.clone(),
@@ -664,6 +706,9 @@ impl TileSource for Maps {
     }
 
     fn atlas(&self, server: &ServerId, folder: &Path) -> Option<Vec<u8>> {
+        if rustmaps::data_folder(folder).is_dir() {
+            return Some(slice_rustmap::atlas());
+        }
         let slot = self.slot(server);
         slot.work(|| match self.open(server, &slot, folder) {
             Some(map) => map.atlas().png(),

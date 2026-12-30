@@ -1,6 +1,9 @@
 //! Rust oyununun sunucusu: sahte SteamCMD ve sahte sunucuyla (`examples/fake_rust.rs`).
 #![cfg(not(target_os = "macos"))] // Rust sunucusu Mac'te yok.
 
+#[path = "../../slice-rustmap/tests/synth/mod.rs"]
+mod synth;
+
 use std::{
     fs,
     io::Write,
@@ -12,7 +15,7 @@ use std::{
 
 use axum::{Router, body::Bytes, extract::Request, http::StatusCode, response::IntoResponse};
 use slice_proto::*;
-use slice_service::{Config, Service, files, install::Sources};
+use slice_service::{Config, Service, TileRequest, TileSource, files, install::Sources};
 use tokio::{sync::broadcast, time::timeout};
 
 struct Home(PathBuf);
@@ -185,14 +188,17 @@ impl Bench {
     async fn start(&mut self, id: &ServerId) -> State {
         let start = Ask::Start { server: id.clone() };
         self.service.answer(start).await.unwrap();
-        let states = self.until(id, |s| !matches!(s, State::Starting)).await;
+        let states = self
+            .until(id, |s| !matches!(s, State::Starting { .. }))
+            .await;
         states.last().unwrap().clone()
     }
 
     async fn stop(&mut self, id: &ServerId) -> State {
         let stop = Ask::Stop { server: id.clone() };
         self.service.answer(stop).await.unwrap();
-        let states = self.until(id, |s| !matches!(s, State::Stopping)).await;
+        let ended = |s: &State| matches!(s, State::Stopped | State::Crashed { .. });
+        let states = self.until(id, ended).await;
         states.last().unwrap().clone()
     }
 
@@ -410,7 +416,19 @@ async fn wrong_requests_are_refused() {
 async fn it_opens_obeys_and_saves_before_closing() {
     let mut b = bench(|_| {}).await;
     let id = b.installed("Köy \"Ağa\"", "").await;
-    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let start = Ask::Start { server: id.clone() };
+    b.service.answer(start).await.unwrap();
+    let states = b.until(&id, |s| !matches!(s, State::Starting { .. })).await;
+    assert!(
+        matches!(states.last(), Some(State::Running { .. })),
+        "{states:?}"
+    );
+    let steps: Vec<String> = (states.into_iter())
+        .filter_map(|state| match state {
+            State::Starting { step } => step,
+            _ => None,
+        })
+        .collect();
 
     let args = b.read(&id, "args.txt");
     let args: Vec<&str> = args.lines().collect();
@@ -430,6 +448,12 @@ async fn it_opens_obeys_and_saves_before_closing() {
     assert_eq!(value("+server.port"), b.view(&id).port.to_string());
     let password = value("+rcon.password").to_owned();
     assert_eq!(password.len(), 48);
+
+    // Açılışın aşamaları da gelir.
+    assert!(
+        steps.iter().any(|s| s == "Oyun dosyaları yükleniyor"),
+        "{steps:?}"
+    );
 
     // Aşamalar ve düzeyler konsolda; motorun ayrıntısı değil.
     b.line(&id, "Loading Monument Prefabs").await;
@@ -471,7 +495,7 @@ async fn it_can_be_stopped_while_opening_or_stuck() {
     let id = b.installed("Köy", "yavas").await;
     let start = Ask::Start { server: id.clone() };
     b.service.answer(start).await.unwrap();
-    b.until(&id, |s| matches!(s, State::Starting)).await;
+    b.until(&id, |s| matches!(s, State::Starting { .. })).await;
     b.line(&id, "Loading Monument").await;
     b.type_in(&id, "version").await;
     b.line(&id, "Açılınca yeniden yazın").await;
@@ -571,4 +595,105 @@ async fn a_server_left_behind_is_saved_and_closed() {
     assert!(matches!(b.start(&id).await, State::Running { .. }));
     b.service.shutdown().await;
     assert_eq!(b.view(&id).state, State::Stopped);
+}
+
+impl Bench {
+    async fn map(&self, id: &ServerId, world: World) -> MapInfo {
+        let server = id.clone();
+        match self
+            .service
+            .answer(Ask::Map { server, world })
+            .await
+            .unwrap()
+        {
+            Reply::Map { map } => map,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn tile(&self, id: &ServerId, world: World, zoom: u8, x: i32, z: i32) -> Option<Vec<u8>> {
+        self.service.maps().tile(&TileRequest {
+            server: id.clone(),
+            folder: self.folder(id),
+            world,
+            zoom,
+            x,
+            z,
+        })
+    }
+
+    async fn tiles(&mut self) -> Vec<Tile> {
+        let wait = async {
+            loop {
+                if let Ok(Event::Tiles { world, tiles, .. }) = self.events.recv().await {
+                    assert_eq!(world, World::Overworld);
+                    return tiles;
+                }
+            }
+        };
+        timeout(Duration::from_secs(20), wait)
+            .await
+            .expect("karo haberi gelmedi")
+    }
+}
+
+#[tokio::test]
+async fn the_map_opens_when_the_game_writes_it_and_again_after_a_wipe() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let other = b.installed("Öteki", "").await;
+    tokio::spawn(b.service.clone().keep_maps_fresh());
+    assert_eq!(b.map(&id, World::Overworld).await.area, None);
+
+    let folder = b.folder(&id).join("server/dunya");
+    fs::create_dir_all(&folder).unwrap();
+    // Yarım yazılmış dosya haritayı bozmaz.
+    let whole = synth::Synth::default().file();
+    let file = folder.join("proceduralmap.1024.1.291.map");
+    fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    assert_eq!(b.map(&id, World::Overworld).await.area, None);
+    fs::write(&file, &whole).unwrap();
+    let small = b.tiles().await;
+    let info = b.map(&id, World::Overworld).await;
+    assert_eq!(info.area, Some([-1536, -1536, 1536, 1536]));
+    assert_eq!(
+        small.iter().map(|tile| tile.zoom).max(),
+        Some(info.max_zoom)
+    );
+    assert_eq!(small.iter().filter(|tile| tile.zoom == 0).count(), 24 * 24);
+    assert!(
+        b.tile(&id, World::Overworld, 0, 0, 0)
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
+    assert_eq!(b.tile(&id, World::Overworld, 0, 12, 0), None);
+    for world in [World::Nether, World::End] {
+        assert_eq!(b.map(&id, world).await.area, None);
+        assert_eq!(b.tile(&id, world, 0, 0, 0), None);
+    }
+
+    // Temizlik: yeni dosya, yeni boy. Eskinin artan karoları da duyurulur.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let big = synth::Synth {
+        size: 2048,
+        side: 512,
+        ..Default::default()
+    };
+    fs::write(folder.join("proceduralmap.2048.2.291.map"), big.file()).unwrap();
+    let tiles = b.tiles().await;
+    assert!(tiles.len() > small.len());
+    let area = b.map(&id, World::Overworld).await.area;
+    assert_eq!(area, Some([-2048, -2048, 2048, 2048]));
+    assert!(b.tile(&id, World::Overworld, 0, 15, 0).is_some());
+
+    // Haritalar ve önbellekler sunucuya özeldir.
+    assert_eq!(b.map(&other, World::Overworld).await.area, None);
+    assert!(b.folder(&id).join("slice-harita").is_dir());
+    assert!(!b.folder(&other).join("slice-harita").exists());
+    let delete = Ask::Delete {
+        server: id.clone(),
+        name: "Köy".into(),
+    };
+    b.service.answer(delete).await.unwrap();
+    assert!(!b.folder(&id).exists());
 }

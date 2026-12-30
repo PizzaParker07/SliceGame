@@ -5474,6 +5474,7 @@ dependencies = [
  "sha2",
  "slice-mcmap",
  "slice-proto",
+ "slice-rustmap",
  "slice-seed",
  "sysinfo 0.40.5",
  "tar",

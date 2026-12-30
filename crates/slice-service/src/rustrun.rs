@@ -188,7 +188,7 @@ impl Service {
                 ports.game, ports.query
             ),
         );
-        instance.say(LineKind::Info, "Oyun dosyaları yükleniyor.".into());
+        instance.show_step("Oyun dosyaları yükleniyor");
         Ok((spawn(instance.folder(), &game, &args)?, access))
     }
 
@@ -405,6 +405,29 @@ async fn heard(link: &mut Option<Link>) -> Option<News> {
     }
 }
 
+/// Bu satırdan sonra ne yapılıyor? Oyun `[6.2s] Terrain Erosion` satırını o iş bitince yazar.
+fn step_after(line: &str) -> Option<&'static str> {
+    const STEPS: [(&str, &str); 7] = [
+        ("Generating procedural map", "Harita hazırlanıyor"),
+        ("Terrain Erosion", "Önemli yerler kuruluyor"),
+        ("Underwater Labs", "Kayalar yerleştiriliyor"),
+        ("Processing World", "Dünya kuruluyor"),
+        ("Cleaning Up", "Canlılar ve eşyalar yerleştiriliyor"),
+        ("Spawning World", "Kayıtlı dünya yükleniyor"),
+        ("SteamServer Initialized", "Steam'e bağlanılıyor"),
+    ];
+    let line = match line
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("s] "))
+    {
+        Some((_, name)) => name,
+        None => line,
+    };
+    (STEPS.iter())
+        .find(|(name, _)| line.starts_with(name))
+        .map(|(_, step)| *step)
+}
+
 /// Sunucunun yazıp da kendiliğinden kapanmadığı hatalar.
 fn fatal(line: &str) -> Option<(String, bool)> {
     if let Some(rest) = line.strip_prefix("Couldn't create server on port ") {
@@ -434,6 +457,11 @@ impl Watch<'_> {
         let failed = line.contains("Exception") && !line.starts_with(' ');
         if failed {
             self.note(&line);
+        }
+        if !self.ready
+            && let Some(step) = step_after(&line)
+        {
+            self.instance.show_step(step);
         }
         match line.as_str() {
             "Server startup complete" => {
