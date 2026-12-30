@@ -218,6 +218,10 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                            <version>26.3.0.120-beta</version><version>26.1.0.1-beta</version>";
                 return std::future::ready(xml.into_response());
             }
+            "/neo/net/neoforged/forge/maven-metadata.xml" => {
+                let xml = "<version>1.20.1-47.1.79</version><version>1.20.1-47.1.106</version>";
+                return std::future::ready(xml.into_response());
+            }
             "/projects/paper/versions/26.3/builds" if newer.load(Ordering::SeqCst) => {
                 serde_json::json!([build(8, "STABLE"), build(10, "STABLE")])
             }
@@ -225,10 +229,11 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                 serde_json::json!([build(9, "ALPHA"), build(7, "STABLE"), build(8, "STABLE")])
             }
             "/mc/game/version_manifest_v2.json" => {
-                let releases = ["26.3", "26.2", "26.1", "1.21"].map(|id| {
-                    serde_json::json!({"id": id, "type": "release",
+                let releases =
+                    ["26.3", "26.2", "26.1", "1.21", "1.12.2", "1.4.7", "1.2.4"].map(|id| {
+                        serde_json::json!({"id": id, "type": "release",
                         "url": format!("{base}/26.3.json")})
-                });
+                    });
                 serde_json::json!({"versions": releases})
             }
             "/minecraft/profile/lookup/name/notch" => serde_json::json!({
@@ -290,6 +295,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
     Sources {
         paper: root.clone(),
         mojang: root.clone(),
+        mojang_files: root.clone(),
         adoptium: root.clone(),
         // Eklenti testleri kendi sahte Modrinth'ini kurar; ötekiler ağa çıkmasın.
         profiles: root.clone(),
@@ -2866,14 +2872,24 @@ async fn versions_come_from_each_source() {
                 ("26.2", true),
                 ("26.1", true),
                 ("1.21", true),
+                ("1.12.2", true),
+                ("1.4.7", true),
             ],
         ),
-        (Software::Fabric, vec![("26.3", true)]),
+        (Software::Fabric, vec![("26.3", true), ("1.15", true)]),
         (
             Software::Forge,
-            vec![("26.3", true), ("26.2", false), ("26.1", false)],
+            vec![
+                ("26.3", true),
+                ("26.2", false),
+                ("26.1", false),
+                ("1.7.10", false),
+            ],
         ),
-        (Software::NeoForge, vec![("26.3", true), ("26.1", false)]),
+        (
+            Software::NeoForge,
+            vec![("26.3", true), ("26.1", false), ("1.20.1", true)],
+        ),
     ] {
         let Ok(Reply::Versions { versions }) = c.ask(Ask::Versions { software }).await else {
             panic!("{software:?}")
@@ -2897,7 +2913,7 @@ async fn failing_installers_are_explained() {
     assert!(reason(state).contains("eksik"));
     let left = names(&w.home.0.join("servers").join(&id.0));
     assert_eq!(left, ["server.properties", "slice.json"]);
-    let (_, state) = create(c, Software::Forge, Some("1.7.10")).await;
+    let (_, state) = create(c, Software::Forge, Some("1.5.2")).await;
     assert!(reason(state).contains("sürümü yok"));
     w.corrupt.store(true, Ordering::SeqCst);
     for software in [
@@ -3517,4 +3533,84 @@ async fn chunks_forced_by_an_older_version_are_released() {
     let left = fs::read_to_string(folder.join("forceload.txt")).unwrap();
     assert_eq!(left, "1 1\n9 9\n");
     assert!(!log().contains("forceload add"), "artık üretilmez");
+}
+
+/// 1.4.7: günlük hata çıkışında, yanıtlar başka, oyuncunun verisi sorulamaz.
+#[tokio::test]
+async fn very_old_versions_speak_their_own_language() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let server = NewServer {
+        software: Software::Vanilla,
+        version: Some("1.4.7".into()),
+        ..new_server()
+    };
+    let Ok(Reply::Created { server }) = c.ask(Ask::Create { server }).await else {
+        panic!()
+    };
+    let id = server.id;
+    c.states(|s| *s == State::NeedsEula).await;
+    let start_early = Ask::Start { server: id.clone() };
+    assert!(
+        c.ask(start_early).await.is_err(),
+        "bu sürüm EULA'yı kendisi sormaz"
+    );
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("cok-eski.txt"), "").unwrap();
+    fs::write(folder.join("eski.txt"), "").unwrap();
+    fs::write(folder.join("white-list.txt"), "veli\n").unwrap();
+    accept(c, &id).await;
+    start(c, &id).await;
+    assert!(!folder.join("log4j2_17-111.xml").exists());
+    let ask = Ask::Allowed { server: id.clone() };
+    let names = vec!["veli".to_owned()];
+    assert!(matches!(c.ask(ask).await, Ok(Reply::Allowed { names: found, .. }) if found == names));
+    c.console(&id, "gir").await;
+    let players = c
+        .event(|e| match e {
+            Event::Players { players, .. } => (!players.is_empty()).then(|| players.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!((players[0].position, players[0].health), (None, None));
+    let ask = Ask::Inventory {
+        server: id.clone(),
+        player: "Ali".into(),
+    };
+    assert!(c.ask(ask).await.is_err());
+    c.events.clear();
+    c.done(back_up(&id)).await;
+    c.work().await.unwrap();
+    c.stop(&id).await;
+    // Tanınmayan bir komut yazılsaydı sahte sunucu çökerdi.
+    let log = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    assert!(log.contains("save-off\nsave-all\nsave-on\n"), "{log}");
+}
+
+/// Log4Shell ayarı inmeden sunucu açılmaz.
+#[tokio::test]
+async fn vulnerable_versions_do_not_start_unprotected() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let server = NewServer {
+        software: Software::Vanilla,
+        version: Some("1.12.2".into()),
+        ..new_server()
+    };
+    let Ok(Reply::Created { server }) = c.ask(Ask::Create { server }).await else {
+        panic!()
+    };
+    c.states(|s| *s == State::NeedsEula).await;
+    accept(c, &server.id).await;
+    c.done(Ask::Start { server: server.id }).await;
+    let reason = c
+        .event(|e| match e {
+            Event::Server { server } => match &server.state {
+                State::Crashed { reason } => Some(reason.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+    assert!(reason.contains("güvenlik ayarı"), "{reason}");
 }

@@ -141,8 +141,10 @@ pub fn seed(world: &Path) -> Option<i64> {
     let new = || own.as_ref()?.get("data")?.get("seed")?.int();
     let root = read(&file(world));
     let old = || {
-        let settings = root.as_ref()?.get("Data")?.get("WorldGenSettings")?;
-        settings.get("seed")?.int()
+        let data = root.as_ref()?.get("Data")?;
+        let settings = data.get("WorldGenSettings").and_then(|s| s.get("seed"));
+        // 1.15 ve öncesi.
+        settings.or_else(|| data.get("RandomSeed"))?.int()
     };
     new().or_else(old)
 }
@@ -204,6 +206,9 @@ pub mod tests {
         let old = compound(&[("WorldGenSettings", 10, settings(-7))]);
         write(&file(&dir.0), &compound(&[("Data", 10, old)]));
         assert_eq!(seed(&dir.0), Some(-7));
+        let oldest = compound(&[("RandomSeed", 4, 9i64.to_be_bytes().to_vec())]);
+        write(&file(&dir.0), &compound(&[("Data", 10, oldest)]));
+        assert_eq!(seed(&dir.0), Some(9));
         // Ondalığa çevrilse son haneleri bozulurdu.
         let big = -4_172_144_997_902_289_642;
         let own = dir.0.join("data/minecraft/world_gen_settings.dat");

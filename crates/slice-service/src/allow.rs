@@ -16,12 +16,14 @@ use slice_proto::{Reply, ServerId, State};
 use tokio::sync::oneshot;
 
 use crate::{
-    Result, console, files,
+    Result, console, files, oldest,
     process::{Input, Running},
     service::{Data, Service},
 };
 
 const LIST: &str = "whitelist.json";
+/// 1.7.5 ve öncesi: her satırda bir ad.
+const PLAIN: &str = "white-list.txt";
 const KEY: &str = "white-list";
 /// Oyun, adı Mojang'a sorduğu için ekleme birkaç saniye sürebilir.
 const REPLY: Duration = Duration::from_secs(20);
@@ -73,17 +75,41 @@ fn name_of(entry: &Value) -> Option<&str> {
     entry.get("name")?.as_str()
 }
 
+fn plain_names(folder: &Path) -> Result<Vec<String>> {
+    let text = files::read_or_empty(&folder.join(PLAIN))?;
+    let names = text.lines().map(str::trim);
+    let names = names.filter(|name| !name.is_empty() && !name.starts_with('#'));
+    Ok(names.map(Into::into).collect())
+}
+
 /// Ada göre sıralı.
-pub fn names(folder: &Path) -> Result<Vec<String>> {
-    let entries = entries(folder)?;
-    let mut names: Vec<String> = entries.iter().filter_map(name_of).map(Into::into).collect();
+pub fn names(folder: &Path, version: Option<&str>) -> Result<Vec<String>> {
+    let mut names: Vec<String> = if oldest::plain_whitelist(version) {
+        plain_names(folder)?
+    } else {
+        let entries = entries(folder)?;
+        entries.iter().filter_map(name_of).map(Into::into).collect()
+    };
     names.sort_by_key(|name| name.to_lowercase());
     Ok(names)
 }
 
 /// Kapalı sunucunun listesini değiştirir. `player`: eklenecek (kimlik, ad) ya da `None` ise
 /// `name` çıkarılır.
-fn edit(folder: &Path, name: &str, player: Option<(String, String)>) -> Result<()> {
+fn edit(
+    folder: &Path,
+    version: Option<&str>,
+    name: &str,
+    player: Option<(String, String)>,
+) -> Result<()> {
+    if oldest::plain_whitelist(version) {
+        let mut names = plain_names(folder)?;
+        names.retain(|n| !n.eq_ignore_ascii_case(name));
+        // Bu sürümler adı küçük harfle arar.
+        names.extend(player.map(|(_, name)| name.to_lowercase()));
+        let text: String = names.iter().map(|name| format!("{name}\n")).collect();
+        return files::write_atomic(&folder.join(PLAIN), text.as_bytes());
+    }
     let mut entries = entries(folder)?;
     entries.retain(|entry| !name_of(entry).is_some_and(|n| n.eq_ignore_ascii_case(name)));
     if let Some((uuid, name)) = player {
@@ -272,7 +298,7 @@ impl Service {
     pub(crate) fn allowed(&self, server: &ServerId) -> Result<Reply> {
         let instance = self.instance(server)?;
         Ok(Reply::Allowed {
-            names: names(instance.folder())?,
+            names: names(instance.folder(), instance.version().as_deref())?,
         })
     }
 
@@ -299,6 +325,7 @@ impl Service {
             // Haberi, oyunun yanıtını gören döngü yaydı.
             return Ok(Reply::Done);
         }
+        let version = instance.version();
         let folder = instance.folder();
         let player = if !on {
             None
@@ -316,7 +343,7 @@ impl Service {
             if by_command(&data)? {
                 return Err("Sunucu bu sırada açıldı. Yeniden deneyin.".into());
             }
-            edit(folder, &name, player)?;
+            edit(folder, version.as_deref(), &name, player)?;
         }
         instance.publish_allowed();
         Ok(Reply::Done)
@@ -348,14 +375,21 @@ mod tests {
 
         // Bozuk liste ezilmez, tanımadığımız alanlar korunur.
         fs::write(dir.0.join(LIST), "[{").unwrap();
-        assert!(edit(&dir.0, "Ali", None).is_err());
+        assert!(edit(&dir.0, None, "Ali", None).is_err());
         fs::write(
             dir.0.join(LIST),
             r#"[{"uuid":"1","name":"Veli","ek":7},{"uuid":"2","name":"ali"}]"#,
         )
         .unwrap();
-        edit(&dir.0, "ALI", Some(("3".into(), "Ali".into()))).unwrap();
-        assert_eq!(names(&dir.0).unwrap(), ["Ali", "Veli"]);
+        edit(&dir.0, None, "ALI", Some(("3".into(), "Ali".into()))).unwrap();
+        assert_eq!(names(&dir.0, None).unwrap(), ["Ali", "Veli"]);
+        // Eski sürüm kendi dosyasına bakar.
+        let old = Some("1.7.5");
+        fs::write(dir.0.join(PLAIN), "veli\n\n").unwrap();
+        edit(&dir.0, old, "Ali", Some(("3".into(), "Ali".into()))).unwrap();
+        assert_eq!(names(&dir.0, old).unwrap(), ["ali", "veli"]);
+        edit(&dir.0, old, "VELI", None).unwrap();
+        assert_eq!(fs::read_to_string(dir.0.join(PLAIN)).unwrap(), "ali\n");
         assert!(
             fs::read_to_string(dir.0.join(LIST))
                 .unwrap()

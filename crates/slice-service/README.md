@@ -97,9 +97,21 @@ Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir disk
 - **Kurulum** `slice-kurulum/` içinde hazırlanır, dosyalar tamamsa yerine geçer. Forge, NeoForge ve Fabric kendi kurucularıyla kurulur; kurucunun özeti maven'daki `.sha256`'dan, yoksa `.sha1`'den doğrulanır. Kurucu 5 dakika susarsa ya da 40 dakikayı aşarsa durdurulur.
 - **Güncellemede** Forge, NeoForge ve Fabric'in `libraries` klasörü tümüyle değişir. `user_jvm_args.txt` korunur.
 - **Başlatma:** Forge ve NeoForge kurucunun yazdığı `unix_args.txt` ya da `win_args.txt` ile açılır, 1.16.5 düz jar ile. `memory_mb`, `user_jvm_args.txt` içindeki `-Xmx`'ten üstündür.
-- **Sürümler** 1.16.5'ten başlar ve yarım saat saklanır. NeoForge 1.20.2'den başlar; 1.20.1 yapıları başka bir adla yayımlandığı için listede yoktur.
+- **Sürümler** kaynaktan gelir ve yarım saat saklanır. Başlangıç: Vanilla 1.2.5 (öncesinde Mojang sunucu dosyası vermiyor), Paper 1.7.10, Forge 1.6.1, Fabric 1.14, NeoForge 1.20.1. Çalışmayacağı bilinenler gizlidir: Forge 1.5.2 (ilk açılışta indirdiği kütüphaneler artık yok), 1.7.2 (Java 8'de çöker) ve 1.16.4 (Java 8u321'den beri açılmaz; 1.16.5 açılır).
+- **Eski Forge kurucusu** dosya sunucusunun geç yanıtını beklemez. 1.16.5 ve öncesinde kütüphane sayısı arttıkça yeniden denenir, sonunda jar'ın istediği bütün kütüphaneler yerinde mi diye bakılır.
 - **TPS:** Paper `tps`, Forge `forge tps`, NeoForge `neoforge tps`; Vanilla ve Fabric'te `tick query` ile ortalama tick süresinden hesaplanır, 1.20.3 öncesinde bilinmez.
 - **Modlar** `mods/` klasöründedir ve Modrinth'te yükleyiciye göre aranır. Yalnız oyuncunun bilgisayarında çalışanlar gösterilmez. Sürüm değişince uymayan modlar silinmez, konsola adlarıyla yazılır.
+
+### Eski sürümler
+
+`src/oldest.rs`. Metinler sunucu dosyalarının kendisinden okundu.
+
+- **Log4Shell:** 1.7 – 1.18 arası sunucu, Mojang'ın önlemi olmadan açılmaz. 1.7 – 1.16.5 için Mojang'ın log4j ayar dosyası sunucu klasörüne iner (SHA-1'i her açılışta denetlenir), 1.17 – 1.18 için `-Dlog4j2.formatMsgNoLookups=true` verilir. Paper 1.8.8'den beri düzeltilmiş log4j ile geldiği için kendi ayarını kullanır.
+- **EULA:** 1.7.9 ve öncesi ile Paper 1.7.10 kendisi sormaz. Servis yine sorar, onaysız başlatmaz.
+- **Konsol:** 1.6 ve öncesi `2013-07-01 12:00:00 [INFO] ...` biçiminde, hata çıkışına yazar. 1.12 ve öncesinin yanıtları içeride bugünkü biçime çevrilir; kullanıcı satırı özgün hâliyle görür.
+- **Yok:** 1.12 ve öncesinde oyuncunun yeri, canı ve eşyaları sorulamaz (`None`). 1.4.2'den önce gamerule yoktur.
+- **Dosyalar:** izin listesi 1.7.5'e kadar `white-list.txt`; oyun kipi ve zorluk 1.13'e kadar sayıyla yazılır; tohum 1.15'e kadar `RandomSeed`.
+- **Java:** kaynak söylemiyorsa (1.6) 8.
 
 ## İzin listesi
 

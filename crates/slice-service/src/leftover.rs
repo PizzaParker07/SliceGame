@@ -130,6 +130,12 @@ impl Service {
         // Tohumu oyunun kendisi söyler; dosya düzeni sürüme göre değişir.
         if let Ok(Some(seed)) = ask(&instance, "seed".into(), Expect::Seed).await {
             instance.set_seed(Some(seed));
+        } else {
+            // 1.2.5'te bu komut yoktur.
+            let world = crate::map::world_folder(instance.folder());
+            if let Some(seed) = world.and_then(|world| crate::level::seed(&world)) {
+                instance.set_seed(Some(seed.to_string()));
+            }
         }
         if let Err(e) = release(&instance).await {
             eprintln!("{}: eski arazi kaydı temizlenemedi: {e}", instance.id.0);

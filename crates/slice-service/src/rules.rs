@@ -17,7 +17,7 @@ use slice_proto::{Difficulty, Event, GameMode, GameSettings, Reply, ServerId};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    Result, allow, console, files,
+    Result, allow, console, files, oldest,
     process::Input,
     service::{Instance, Service, not_restoring},
 };
@@ -242,11 +242,27 @@ impl Rules {
     }
 }
 
+/// 1.13 ve öncesi dosyaya sayı yazar.
+fn named<'a>(text: &'a str, names: [&'a str; 4]) -> &'a str {
+    let number = text.trim().parse::<usize>().ok();
+    number.and_then(|n| names.get(n).copied()).unwrap_or(text)
+}
+
+fn numbered(text: String, names: [&str; 4], on: bool) -> String {
+    let at = names.iter().position(|name| *name == text);
+    at.filter(|_| on).map_or(text, |at| at.to_string())
+}
+
+const MODES: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
+const LEVELS: [&str; 4] = ["peaceful", "easy", "normal", "hard"];
+
 fn mode(text: &str) -> Option<GameMode> {
+    let text = named(text, MODES);
     serde_json::from_value(text.trim().to_ascii_lowercase().into()).ok()
 }
 
 fn difficulty(text: &str) -> Option<Difficulty> {
+    let text = named(text, LEVELS);
     serde_json::from_value(text.trim().to_ascii_lowercase().into()).ok()
 }
 
@@ -362,8 +378,14 @@ impl Dialog {
         };
         let unknown = text.starts_with("Incorrect argument for command")
             || text.starts_with("Unknown or incomplete command")
-            || text.starts_with("Unknown dimension ");
+            || text.starts_with("Unknown dimension ")
+            || text.starts_with("Unknown command")
+            || text.starts_with("Unknown console command")
+            || text.starts_with("No game rule called ")
+            || text.starts_with("Usage: /difficulty ");
         let answer = match question.expect {
+            // 1.8 ve öncesi hangi kural olduğunu söylemez.
+            Expect::Rule(_) if text == "Game rule has been updated" => Some(String::new()),
             Expect::Rule(wanted) => rule_line(text)
                 .filter(|(name, ..)| *name == wanted)
                 .map(|(_, v, _)| v.to_owned()),
@@ -513,12 +535,19 @@ fn check(change: &GameSettings) -> Result<()> {
 }
 
 /// Değişikliğin `server.properties`'e düşen kısmı.
-fn properties(change: &GameSettings) -> Vec<(&'static str, String)> {
+fn properties(change: &GameSettings, version: Option<&str>) -> Vec<(&'static str, String)> {
+    let on = oldest::numbered_properties(version);
     let all = [
-        ("gamemode", change.mode.map(word)),
+        (
+            "gamemode",
+            change.mode.map(|m| numbered(word(m), MODES, on)),
+        ),
         ("allow-flight", change.allow_flight.map(|on| on.to_string())),
         ("view-distance", change.view_distance.map(|n| n.to_string())),
-        ("difficulty", change.difficulty.map(word)),
+        (
+            "difficulty",
+            change.difficulty.map(|d| numbered(word(d), LEVELS, on)),
+        ),
     ];
     all.into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
 }
@@ -572,7 +601,7 @@ impl Service {
 
     fn set_closed(&self, instance: &Arc<Instance>, change: &GameSettings) -> Result<()> {
         let folder = instance.folder();
-        let mut values = properties(change);
+        let mut values = properties(change, instance.version().as_deref());
         for rule in RULES {
             let Some(value) = rule.wanted(change, Names::Old, FIRE) else {
                 continue;
@@ -613,7 +642,7 @@ async fn set_open(
 ) -> Result<()> {
     let folder = instance.folder();
     let names = read(instance, console).await?;
-    let mut waiting = properties(change);
+    let mut waiting = properties(change, instance.version().as_deref());
     let fire = instance
         .rules
         .edit(folder, |store| store.fire)
@@ -644,6 +673,7 @@ async fn set_open(
             let command = format!("gamerule {name} {value}");
             let set = say(console, command, Expect::Rule(name), true).await?;
             let set = set.ok_or("Sunucu bu ayarı değiştirmedi.")?;
+            let set = if set.is_empty() { value } else { set };
             instance
                 .rules
                 .edit(folder, |store| rule.put(&mut store.last, Some(&set)));

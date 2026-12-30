@@ -65,6 +65,7 @@ type Waiter = (String, oneshot::Sender<Option<Vec<Item>>>);
 pub struct Tracker {
     players: BTreeMap<String, Tracked>,
     uuids: HashMap<String, String>,
+    old: bool,
     pending: VecDeque<Pending>,
     waiters: Vec<Waiter>,
     quiet_until: Option<Instant>,
@@ -88,8 +89,10 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub fn new(software: Software) -> Self {
+    /// `old`: oyuncunun verisini soracak komut yok (1.12 ve öncesi).
+    pub fn new(software: Software, old: bool) -> Self {
         Self {
+            old,
             tps_command: match software {
                 Software::Paper => None,
                 Software::Forge => Some("forge tps"),
@@ -151,7 +154,8 @@ impl Tracker {
 
     /// Envanteri taze okur. Oyuncu yoksa gönderen hemen düşer.
     pub fn want_inventory(&mut self, name: String, reply: oneshot::Sender<Option<Vec<Item>>>) {
-        if let Some(tracked) = self.players.get_mut(&name) {
+        // Soracak komut yoksa gönderen düşer, soran `None` almış gibi olur.
+        if let Some(tracked) = self.players.get_mut(&name).filter(|_| !self.old) {
             tracked.full = None;
             self.waiters.push((name, reply));
         }
@@ -210,7 +214,7 @@ impl Tracker {
             });
             commands.push(command);
         };
-        for (name, tracked) in &mut self.players {
+        for (name, tracked) in self.players.iter_mut().filter(|_| !self.old) {
             debug_assert!(valid_name(name));
             let wanted = self.waiters.iter().any(|(waiting, _)| waiting == name);
             if (watched || wanted) && due(tracked.full, FULL) {
@@ -386,7 +390,7 @@ fn tps_part(text: &str) -> (Part, Option<f32>) {
     }
     // Forge: `Overall: Mean tick time: 0.523 ms. Mean TPS: 20.000`
     if let Some((_, value)) = text.split_once(" ms. Mean TPS: ") {
-        let last = text.starts_with("Overall: ");
+        let last = text.starts_with("Overall");
         return if last {
             (Part::Last, number(value))
         } else {
@@ -698,7 +702,7 @@ mod tests {
                 10.0,
             ),
         ] {
-            let mut t = Tracker::new(software);
+            let mut t = Tracker::new(software, false);
             let now = Instant::now();
             assert_eq!(t.questions(now, true, false), [command]);
             for line in lines {

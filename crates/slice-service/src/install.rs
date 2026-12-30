@@ -14,6 +14,8 @@ use crate::{Result, files, software::Catalog};
 pub struct Sources {
     pub paper: String,
     pub mojang: String,
+    /// Mojang'ın dosya sunucusu.
+    pub mojang_files: String,
     pub adoptium: String,
     /// Oyuncu adından kimlik.
     pub profiles: String,
@@ -39,6 +41,7 @@ impl Default for Sources {
         Self {
             paper: "https://fill.papermc.io/v3".into(),
             mojang: "https://piston-meta.mojang.com".into(),
+            mojang_files: "https://piston-data.mojang.com".into(),
             adoptium: "https://api.adoptium.net/v3".into(),
             profiles: "https://api.minecraftservices.com".into(),
             sessions: "https://sessionserver.mojang.com".into(),
@@ -65,6 +68,20 @@ pub struct Download {
     pub hash: Hash,
     /// Bilinmiyorsa indirme yine de sınırlıdır.
     pub size: Option<u64>,
+}
+
+impl Download {
+    /// Dosya zaten yerinde ve sağlam mı? Yalnızca küçük dosyalar için.
+    pub fn is_at(&self, path: &Path) -> bool {
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        let (found, wanted) = match &self.hash {
+            Hash::Sha256(wanted) => (files::hex(&Sha256::digest(&bytes)), wanted),
+            Hash::Sha1(wanted) => (files::hex(&Sha1::digest(&bytes)), wanted),
+        };
+        found.eq_ignore_ascii_case(wanted)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,6 +338,7 @@ impl Web {
         details
             .java
             .map(|java| java.major)
+            .or_else(|| crate::oldest::java(version))
             .ok_or_else(|| format!("Mojang, Minecraft {version} için Java sürümü bildirmiyor."))
     }
 }

@@ -13,7 +13,23 @@ const UUID: &str = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
 /// Satır başlığı türe göre değişir; hangi tür olduğu başlatma argümanlarından anlaşılır.
 static HEADER: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
 
+/// 1.6 ve öncesi: hata çıkışına, tarihle ve kendi sözleriyle yazar.
+fn ancient() -> bool {
+    fs::exists("cok-eski.txt").unwrap_or(false)
+}
+
 fn info(text: &str) {
+    if ancient() {
+        let text = match text {
+            "Saved the game" => "Saved the world",
+            "Saving the game (this may take a moment!)" => "Saving...",
+            "Automatic saving is now disabled" => "Turned off world auto-saving",
+            "Automatic saving is now enabled" => "Turned on world auto-saving",
+            "Whitelist is now turned on" => "Turned on the whitelist",
+            text => text,
+        };
+        return eprintln!("2013-07-01 12:00:00 [INFO] {text}");
+    }
     let header = HEADER.get().unwrap_or(&"[12:00:00 INFO]");
     println!("{header}: {text}");
 }
@@ -330,6 +346,9 @@ fn main() {
                 save_world();
                 reply("Saving the game (this may take a moment!)");
                 reply("Saved the game");
+            }
+            query if ancient() && (query.starts_with("data ") || query.ends_with(" flush")) => {
+                panic!("bu sürümde yok: {query}")
             }
             "seed" => reply("Seed: [-4172144997902289642]"),
             "forge tps" => {

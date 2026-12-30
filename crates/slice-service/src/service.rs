@@ -31,6 +31,7 @@ use crate::{
     java, leftover, level,
     map::{self, Maps},
     modrinth::{self, Modrinth},
+    oldest,
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
@@ -156,6 +157,12 @@ impl Instance {
         data.invite_only = allow::invite_only(&self.folder, version);
     }
 
+    /// Kurulu Minecraft sürümü.
+    pub fn version(&self) -> Option<String> {
+        let data = self.lock();
+        data.record.installed.as_ref().map(|i| i.version.clone())
+    }
+
     pub fn set_seed(&self, seed: Option<String>) {
         let mut data = self.lock();
         if data.record.seed != seed {
@@ -187,7 +194,7 @@ impl Instance {
     }
 
     pub fn publish_allowed(&self) {
-        match allow::names(&self.folder) {
+        match allow::names(&self.folder, self.version().as_deref()) {
             Ok(names) => self.send(Event::Allowed {
                 server: self.id.clone(),
                 names,
@@ -1177,7 +1184,41 @@ impl Service {
         if leftover::is_new(&instance.folder) {
             instance.set_seed(None);
         }
-        process::spawn(&java, &instance.folder, record.memory_mb, &start)
+        let mut args = self
+            .log_guard(instance, record.software, &installed.version)
+            .await?;
+        let own = start.iter().filter(|arg| arg.starts_with("@user_")).count();
+        args.splice(0..0, start[..own].iter().cloned());
+        args.extend_from_slice(&start[own..]);
+        let no_gui = oldest::no_gui(Some(&installed.version));
+        process::spawn(&java, &instance.folder, record.memory_mb, &args, no_gui)
+    }
+
+    /// Log4Shell önlemi; bir kez iner. Onsuz sunucu açılmaz: sohbetten ele geçirilebilir.
+    async fn log_guard(
+        &self,
+        instance: &Instance,
+        software: Software,
+        version: &str,
+    ) -> Result<Vec<String>> {
+        let mut args = Vec::new();
+        if oldest::needs_log_flag(version) {
+            args.push("-Dlog4j2.formatMsgNoLookups=true".to_owned());
+        }
+        let files = &self.web().sources().mojang_files;
+        if let Some(file) = oldest::log_config(software, version, files) {
+            let path = instance.folder.join(&file.name);
+            if !file.is_at(&path) {
+                self.web()
+                    .download(&file, &path, |_| {})
+                    .await
+                    .map_err(|e| {
+                        format!("Bu eski sürümün güvenlik ayarı indirilemedi, sunucu açılmadı. {e}")
+                    })?;
+            }
+            args.push(format!("-Dlog4j.configurationFile={}", file.name));
+        }
+        Ok(args)
     }
 
     fn stop(&self, instance: &Arc<Instance>, restart: bool) -> Result<Reply> {
