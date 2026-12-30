@@ -24,6 +24,7 @@ use crate::{
     flood::Skipped,
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
+    rustdeath,
     rustmaps::data_folder,
     rustreport, rustset,
     rustthings::Things,
@@ -529,6 +530,9 @@ impl Watch<'_> {
         if line.starts_with("Couldn't load ") && line.ends_with("file doesn't exist") {
             self.started_over();
         }
+        if let Some(death) = rustdeath::read(&line, now_ms()) {
+            self.death(death);
+        }
         let failed = line.contains("Exception") && !line.starts_with(' ');
         if failed {
             self.note(&line);
@@ -728,6 +732,16 @@ impl Watch<'_> {
         if open && self.link.as_ref().is_some_and(|link| link.ask(id, command)) {
             self.asks.insert(id, (Instant::now(), reply));
         }
+    }
+
+    fn death(&self, death: slice_proto::Death) {
+        if let Err(e) = rustdeath::keep(self.instance.folder(), death.clone()) {
+            eprintln!("{}: {e}", self.instance.id.0);
+        }
+        self.instance.send(Event::Death {
+            server: self.instance.id.clone(),
+            death,
+        });
     }
 
     fn report(&self, report: slice_proto::Report) {

@@ -1892,3 +1892,47 @@ async fn reports_are_told_and_kept() {
         })
     );
 }
+
+#[tokio::test]
+async fn deaths_of_players_are_told_and_kept_until_the_wipe() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    // `ihbar` satırı günlüğe olduğu gibi yazdırır.
+    let bot = "61[61] was killed by Suicide at (5.00, 60.00, -9.00)";
+    let ali = format!("Ali[{ALI}] was killed by Scientist[64] at (42.00, 40.00, 40.00)");
+    for line in [bot, &ali] {
+        b.type_in(&id, &format!("ihbar {line}")).await;
+    }
+    let wait = async {
+        loop {
+            if let Ok(Event::Death { death, .. }) = b.events.recv().await {
+                return death;
+            }
+        }
+    };
+    let death = timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("ölüm gelmedi");
+    assert_eq!((death.victim.as_str(), death.cause), (ALI, DeathCause::Npc));
+    assert_eq!(death.position.unwrap().z, -40.0);
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    let ask = Ask::Deaths { server: id.clone() };
+    let kept = b.service.answer(ask.clone()).await;
+    assert_eq!(
+        kept,
+        Ok(Reply::Deaths {
+            deaths: vec![death]
+        })
+    );
+    let wipe = Ask::Wipe {
+        server: id.clone(),
+        blueprints: false,
+        seed: None,
+        world_size: None,
+    };
+    b.service.answer(wipe).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    let after = b.service.answer(ask).await;
+    assert_eq!(after, Ok(Reply::Deaths { deaths: Vec::new() }));
+}

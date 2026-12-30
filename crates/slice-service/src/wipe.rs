@@ -12,6 +12,7 @@ use slice_proto::{BackupReason, Game, Reply, ServerId, State};
 use crate::{
     Result, facepunch, files,
     process::Running,
+    rustdeath,
     rustmaps::data_folder,
     service::{Instance, Service},
     wipeplan::next_here,
@@ -50,6 +51,8 @@ fn doomed(name: &str, blueprints: bool) -> bool {
 }
 
 fn erase(folder: &Path, blueprints: bool) -> Result<()> {
+    // Ölüm yerleri eski haritaya ait.
+    let _ = fs::remove_file(folder.join(rustdeath::FILE));
     let data = data_folder(folder);
     let entries = match fs::read_dir(&data) {
         Ok(entries) => entries,
