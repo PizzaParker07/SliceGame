@@ -46,9 +46,21 @@ fn faces_look_where_they_say() {
         {
             let n = normal(quad);
             let face = usize::from(quad[0].face & 7);
+            if face == 6 {
+                // Yönsüz: ağaç ve kaya.
+                continue;
+            }
             let out = n[face / 2] * if face % 2 == 1 { 1.0 } else { -1.0 };
             assert!(out > 0.0, "{x} {z} yüz {face}: {n:?}");
         }
+        // Karo araziye ve parçadan taşmayan yola serilir; suya değil.
+        let dressed = piece.solid.iter().filter(|v| v.spare == 3);
+        let inside = |n: i16| (0..=2048).contains(&n);
+        assert!(dressed.clone().count() >= 64);
+        for v in dressed {
+            assert!(v.face & 7 == 3 && inside(v.at[0]) && inside(v.at[2]));
+        }
+        assert!(piece.clear.iter().all(|v| v.spare == 1));
         assert_eq!(Piece::read(&piece.write()), Some(piece));
     }
 }

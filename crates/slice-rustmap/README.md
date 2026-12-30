@@ -44,24 +44,59 @@ Hız (4000 metre, tek iş parçacığı, 4 çekirdekli bulut makinesi, yanda Rus
 - Ormanımız daha koyu, denizimiz daha mavi ve kıyısı açıktır. Bizde kaya gölgeleri dağları daha
   kalabalık gösterir.
 
+## İnşaat yasağı katmanı
+
+```rust
+let ust = map.no_build(0, -1, 0);      // Option<Vec<u8>>, karonun üstüne konacak saydam PNG
+let tam = map.no_build_complete();     // false ise ekranda "yaklaşık" denmeli
+```
+
+![Yasak yerler kırmızı](../../docs/gorseller/rustmap-yasak.jpg)
+
+- Yasak topolojide yazmaz: önemli yerlerin çevresindeki görünmez engellerden gelir (limanda 250 metre
+  yarıçap). Ölçüleri `src/engeller.txt` içindedir; yerleri haritadaki prefab'lardan okunur.
+- Yol ve ray kuralı oyunun kodundandır: temelin ortası ya da bir köşesi yol veya ray topolojisine
+  değmemeli. Oyunun yükseklik toleransı hesaba katılmaz.
+- Gerçek sunucularda 4 metrede bir, oyunun kendi çarpışma sorgusuyla sınandı. Sınanan harita tabloya
+  katılmadan: 1500, 3000 ve 3500 metrede karadaki yasağın %97 – 99'u bulundu, gösterilenin %98 – 99,7'si
+  gerçekten yasaktı. Gerçek oyuncuyla temel koyarak denenmedi.
+- Yoktur: hurda yığını, dalış noktası gibi yer değiştirenler; oyuncuların dolapları; 1,5 metreden derin
+  su; zeminin eğimi ya da kayaya girme gibi öteki kurma kuralları.
+- Tabloda olmayan önemli yer varsa (oyuna yeni eklenen, elle yapılmış harita)
+  `no_build_complete()` `false` döner ve o yerin yalnızca düzlenmiş zemini gösterilir. Bugün eksik olan
+  tek kara türü `desert_military_base_d`. Oyun güncellenince tablo yeniden ölçülmelidir.
+
+## Harita ızgarası
+
+Oyunun `MapHelper` işleviyle 1500, 3000, 3500 ve 4000 metrede 404'er noktada karşılaştırıldı, hepsi tuttu.
+
+- `n = floor(boy / 146.28572 + 0.001)`, hücre kenarı `floor(boy / n)` metre.
+- Sol üst (kuzeybatı) köşe A0'dır. Harf doğuya (Z'den sonra AA), sayı güneye ve sıfırdan ilerler.
+
 ## 3B arazi
 
 ```rust
-let parca = map.far(-1, 0);            // Option<Piece>; adresi zoom 0 karosununki, 128×128 metre
+let uzak = map.far(-1, 0);             // Option<Piece>; adresi zoom 0 karosununki, 128×128 metre
+let yakin = map.solid(-4, 0);          // Option<Piece>; konumun 32'ye bölümü, 32×32 metre
+let zemin = map.ground(-1, 0);         // uzak parçaya giydirilecek karo: ağaç, kaya ve tel yok
 let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
 ```
 
-![slice-3d ile çizilmiş hâli](../../docs/gorseller/rustmap-3b.jpg)
+![slice-3d ile çizilmiş orman ve kar](../../docs/gorseller/rustmap-3b.jpg)
 
-- Biçim `slice_proto::solid`; bir metre bir bloktur (1/16 birim). Yalnızca uzak parça vardır.
-- Arazi 4 metrelik eğik dörtgenlerdir, köşeleri gerçek yüksekliktedir. Yamacın ışığı köşe rengine
-  pişirilir, güneş dönünce dönmez.
-- Yol ve ray ayrı şerittir; düğümü zeminden yüksekse köprü olur. Ağaç, kaya ve buz kaba biçimdir.
-- Arazi, su ve ağaç 32 metrelik kareleri aşmaz; yol ve kaya birkaç metre taşabilir.
-- Hız (3000 ve 4500 metre, tek iş parçacığı): parça ortalama 0,3 – 1 ms, parça başına ~1500 dörtgen.
-- **slice-3d'de bir satırlık değişiklik ister**, yoksa arazide gök renginde noktacıklar görünür:
-  `scene.rs` / `pack_quad`, yönü yukarı ya da aşağı olan yüzde köşeyi dikey itmemeli. Yukarıdaki
-  resim o değişiklikle çizildi.
+- Biçim `slice_proto::solid`; bir metre bir bloktur (1/16 birim).
+- Arazi eğik dörtgenlerdir (uzakta 4, yakında 2 metre), köşeleri gerçek yüksekliktedir. Yamacın ışığı
+  köşe rengine pişirilir, güneş dönünce dönmez.
+- `spare` 3: bu yüze `ground` karosu serilir. Yalnızca uzak parçanın arazisinde ve parçadan taşmayan
+  yollarında vardır. Karo gelene kadar `tint` görünür.
+- Yol ve ray ayrı şerittir; düğümü zeminden yüksekse köprü olur.
+- Ağaç, kaya ve buz `src/models.rs` içinde sayılardan üretilir, oyunun modeli değildir. Türü biyom
+  seçer: çam, yapraklı, huş, yağmur ormanı ağacı, palmiye, kaktüs, çalı. Yerleri ve yarıçapları 2B
+  karodakilerle aynıdır (`src/scatter.rs`). Kayanın yeri, yönü ve ölçeği gerçek, biçimi bizimdir.
+- Arazi ve su 32 metrelik kareleri aşmaz; yol, ağaç ve kaya birkaç metre taşabilir.
+- Boy ve süre (1500 – 4500 metrelik dört harita, bütün parçalar, tek iş parçacığı): uzak parçanın
+  %90'ı en çok 130 KB, en büyüğü 330 KB (sık orman); yakın parçanın en büyüğü 208 KB. Örme en uzun
+  3,5 ms, medyan 0,3 ms'den az. Ölçmek için `examples/parca.rs`.
 
 ## Okuyucu
 

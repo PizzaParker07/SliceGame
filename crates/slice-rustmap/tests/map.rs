@@ -159,6 +159,16 @@ fn cache_is_used_repaired_and_cleaned() {
 }
 
 #[test]
+fn bare_ground_is_the_same_place() {
+    let folder = Folder::new("zemin");
+    let map = folder.open(&Synth::default());
+    // Bu haritada orman ve kaya yok: iki karo yalnızca adıyla ayrılır.
+    assert_eq!(map.ground(0, 0), map.tile(0, 0, 0));
+    assert_eq!(folder.tiles().len(), 2);
+    assert!(map.ground(400, 0).is_none());
+}
+
+#[test]
 fn threads_can_share_it() {
     let folder = Folder::new("kanal");
     let map = folder.open(&Synth::default());
@@ -176,4 +186,43 @@ fn missing_file_is_an_error() {
     let map = RustMap::open(folder.0.join("yok.map"), folder.0.join("karo"));
     assert!(matches!(map, Err(Error::Io(_))));
     assert!(!folder.0.join("karo").exists());
+}
+
+#[test]
+fn building_is_closed_near_monuments_and_on_roads() {
+    let folder = Folder::new("yasak");
+    let map = folder.open(&Synth::default());
+    assert!(map.no_build_complete());
+    // Zoom 2'de piksel bir metredir; karonun köşesi (-512, -512).
+    let closed = |map: &RustMap, east: i32, north: i32| {
+        let (x, z) = (east, -north);
+        let Some(png) = map.no_build(2, x.div_euclid(512), z.div_euclid(512)) else {
+            return false;
+        };
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+        let mut pixels = vec![0; 512 * 512 * 4];
+        reader.next_frame(&mut pixels).unwrap();
+        let at = z.rem_euclid(512) * 512 + x.rem_euclid(512);
+        pixels[at as usize * 4 + 3] > 0
+    };
+    // İskele doğu 100, kuzey -40'ta; arazi ondan ~25 metre yüksek.
+    assert!(closed(&map, 100, -40) && closed(&map, 100, 140) && closed(&map, -80, -40));
+    assert!(!closed(&map, 100, 175) && !closed(&map, -130, -40));
+    // Kürenin dışındaki yol; hemen yanı serbest.
+    assert!(closed(&map, -130, -60) && !closed(&map, -130, -80));
+    // Açık denizde ve alanın dışında katman yoktur.
+    assert!(map.no_build(0, 7, 7).is_none());
+    assert!(map.no_build(0, 400, 0).is_none() && map.no_build(99, 0, 0).is_none());
+    // Tanınmayan önemli yer söylenir.
+    let folder = Folder::new("yabanci");
+    let strange = Synth {
+        monument: 12345,
+        ..Synth::default()
+    };
+    let map = folder.open(&strange);
+    assert!(!map.no_build_complete());
+    assert!(!closed(&map, 100, 140));
 }
