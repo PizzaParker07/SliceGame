@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use demo::Demo;
 use slice_3d::{DVec3, Frame, Pose, Quality, Size, Viewer, World};
-use slice_proto::solid::Piece;
+use slice_proto::solid::{Piece, Vertex};
 
 const SIZE: Size = Size {
     width: 320.0,
@@ -207,6 +207,65 @@ fn far_pieces_fill_the_view_and_give_way_to_near_ones() {
     }
     let near = wait(&viewer, |f| f.settled).expect("çizdi");
     assert!(viewer.stats().quads > coarse && near.image != far.image);
+}
+
+/// Eğik dörtgenlerden kırmızı, dalgalı bir arazi: aradan gök görünmemeli.
+#[test]
+fn sloped_ground_has_no_pinholes() {
+    let viewer = Viewer::start(SIZE);
+    viewer.set_quality(Quality::High);
+    viewer.animate(false);
+    let height = |x: i32, z: i32| {
+        let (x, z) = (x as f32 * 0.05, z as f32 * 0.05);
+        ((40.0 + 9.0 * (x + 0.4 * z).sin() + 7.0 * (z * 1.3).cos()) * 16.0) as i16
+    };
+    for tile in (0..64).map(|i| (i % 8 - 4, i / 8 - 4)) {
+        let mut piece = Piece::default();
+        for i in 0..32 * 32 {
+            // Kare kare sıralı olması gerekmez; görünüm kendisi ayırır.
+            let (x, z) = (i % 32 * 4, i / 32 * 4);
+            for (a, b) in [(0, 0), (0, 4), (4, 4), (4, 0)] {
+                let (x, z) = (x + a, z + b);
+                piece.solid.push(Vertex {
+                    at: [
+                        x as i16 * 16,
+                        height(tile.0 * 128 + x, tile.1 * 128 + z),
+                        z as i16 * 16,
+                    ],
+                    uv: [8, 8],
+                    tint: [230, 30, 30],
+                    face: 3 | 3 << 3,
+                    light: 0xF0,
+                    spare: 0,
+                });
+            }
+        }
+        viewer.put_far(tile.0, tile.1, piece);
+    }
+    for (pitch, distance) in [(0.35, 200.0), (0.6, 300.0), (1.2, 400.0)] {
+        viewer.jump(Pose {
+            pivot: DVec3::new(0.0, 40.0, 0.0),
+            yaw: 0.4,
+            pitch,
+            distance,
+            ..Pose::default()
+        });
+        let Some(frame) = wait(&viewer, |f| f.settled) else {
+            return;
+        };
+        // Tek noktalık açık leke: komşularının ikisinden de belirgin parlak.
+        let image = &frame.image;
+        let blue = |x: u32, y: u32| i32::from(image.get_pixel(x, y).0[0]);
+        let holes = (1..image.width() - 1)
+            .flat_map(|x| (110..image.height() - 1).map(move |y| (x, y)))
+            .filter(|(x, y)| {
+                let near = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .map(|(i, j)| blue(x.wrapping_add_signed(i), y.wrapping_add_signed(j)));
+                blue(*x, *y) > near.into_iter().max().unwrap_or(0) + 6
+            })
+            .count();
+        assert_eq!(holes, 0, "bakış {pitch}");
+    }
 }
 
 #[test]
