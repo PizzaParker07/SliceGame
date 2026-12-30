@@ -162,6 +162,11 @@ pub struct Server {
     /// `None`: henüz bakılamadı.
     #[serde(default)]
     pub outdated: Option<bool>,
+    /// Rust sunucusu açıkken Steam'e bağlı mı? `Some(false)`: açılıştan sonraki bir dakikada
+    /// bağlanamadı ya da bağlantı koptu; oyuncular giremeyebilir. `None`: henüz belli değil,
+    /// kapalı ya da Minecraft.
+    #[serde(default)]
+    pub steam: Option<bool>,
     #[serde(flatten)]
     pub state: State,
 }
@@ -1291,6 +1296,7 @@ mod tests {
             wipe: None,
             wipe_at_ms: None,
             outdated: None,
+            steam: None,
         };
         let event = ToClient::Event {
             event: Event::Server { server },
