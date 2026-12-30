@@ -69,6 +69,33 @@ impl Terrain {
     }
 }
 
+impl Terrain {
+    /// O noktanın en ayrıntılı zemin hücresi; `z` güneye.
+    pub fn cell(&self, x: f64, z: f64) -> Ground {
+        let grid = &self.levels[0].ground;
+        let place = |v: f64| ((v / f64::from(self.size) + 0.5) * grid.side as f64).floor() as i64;
+        grid.at(place(x), place(-z))
+    }
+
+    /// Zeminin yüksekliği, metre; `z` güneye.
+    pub fn height(&self, x: f64, z: f64) -> f32 {
+        self.heights(x, z)[0]
+    }
+
+    /// Su yüzeyi, metre; `z` güneye.
+    pub fn water(&self, x: f64, z: f64) -> f32 {
+        self.heights(x, z)[1]
+    }
+
+    fn heights(&self, x: f64, z: f64) -> [f32; 2] {
+        let grid = &self.levels[0].height;
+        let long = (grid.side - 1) as f64;
+        let place = |v: f64| ((v / f64::from(self.size) + 0.5) * long).round() as i64;
+        let steps = grid.at(place(x), place(-z));
+        steps.map(|v| MapFile::metres(f32::from(v)))
+    }
+}
+
 /// Dosyadaki elektrik hattı yol bulmanın ızgarasında zikzak çizer; tel ise direkten direğe gider.
 /// Düğümlerin yerine o hattın direkleri konur.
 fn string_wires(map: &mut MapFile) {

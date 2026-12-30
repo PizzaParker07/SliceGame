@@ -5439,6 +5439,7 @@ name = "slice-rustmap"
 version = "0.1.2"
 dependencies = [
  "png",
+ "slice-proto",
 ]
 
 [[package]]

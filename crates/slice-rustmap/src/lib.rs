@@ -11,9 +11,12 @@ mod map;
 mod md5;
 mod noise;
 mod rocks;
+mod solid;
 mod terrain;
 pub mod topology;
 mod wire;
 
 pub use file::{Error, Grid, Line, LineKind, MapFile, Prefab, biome, prefab_id, splat};
 pub use map::RustMap;
+pub use slice_proto::solid::Piece;
+pub use solid::atlas;

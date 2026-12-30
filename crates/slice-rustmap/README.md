@@ -32,7 +32,8 @@ Hız (4000 metre, tek iş parçacığı, 4 çekirdekli bulut makinesi, yanda Rus
   ağacın yeri değildir.
 - Kayaların boyu ve biçimi kabacadır, oyunun modeli okunmaz.
 - Önemli yerlerin yalnızca zemini vardır; binaları dosyada yoktur.
-- Ray çizimi hazırdır ama **gerçek rayla denenmedi**: denenen üç haritada (1500, 3000, 4000) yer üstü rayı yoktu.
+- Yer üstü rayı küçük haritalarda olmaz: 1500, 3000 ve 4000 metrede yoktu, 4500 metrede vardı ve
+  çizimi orada denendi.
 
 ### Oyunun kendi haritasıyla (`world.rendermap`) farklar
 
@@ -42,6 +43,25 @@ Hız (4000 metre, tek iş parçacığı, 4 çekirdekli bulut makinesi, yanda Rus
 - Oyun taşlık zemini camgöbeği boyar, biz gri: orada su varmış gibi duruyordu.
 - Ormanımız daha koyu, denizimiz daha mavi ve kıyısı açıktır. Bizde kaya gölgeleri dağları daha
   kalabalık gösterir.
+
+## 3B arazi
+
+```rust
+let parca = map.far(-1, 0);            // Option<Piece>; adresi zoom 0 karosununki, 128×128 metre
+let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
+```
+
+![slice-3d ile çizilmiş hâli](../../docs/gorseller/rustmap-3b.jpg)
+
+- Biçim `slice_proto::solid`; bir metre bir bloktur (1/16 birim). Yalnızca uzak parça vardır.
+- Arazi 4 metrelik eğik dörtgenlerdir, köşeleri gerçek yüksekliktedir. Yamacın ışığı köşe rengine
+  pişirilir, güneş dönünce dönmez.
+- Yol ve ray ayrı şerittir; düğümü zeminden yüksekse köprü olur. Ağaç, kaya ve buz kaba biçimdir.
+- Arazi, su ve ağaç 32 metrelik kareleri aşmaz; yol ve kaya birkaç metre taşabilir.
+- Hız (3000 ve 4500 metre, tek iş parçacığı): parça ortalama 0,3 – 1 ms, parça başına ~1500 dörtgen.
+- **slice-3d'de bir satırlık değişiklik ister**, yoksa arazide gök renginde noktacıklar görünür:
+  `scene.rs` / `pack_quad`, yönü yukarı ya da aşağı olan yüzde köşeyi dikey itmemeli. Yukarıdaki
+  resim o değişiklikle çizildi.
 
 ## Okuyucu
 
