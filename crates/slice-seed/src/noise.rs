@@ -80,7 +80,7 @@ impl Perlin {
     }
 
     /// Aynı değer, oyunun hassasiyetiyle: 26.3'ten beri tek, önceden çift. `single` tek demektir.
-    fn exact(&self, at: [f64; 3], single: bool) -> f64 {
+    pub fn exact(&self, at: [f64; 3], single: bool) -> f64 {
         if single {
             return f64::from(self.get(at, 0.0));
         }

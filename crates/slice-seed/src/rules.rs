@@ -88,8 +88,56 @@ impl Rules {
             )));
         }
         rules.fill_1_18();
+        rules.fill_1_18_places();
         rules.fill_1_18_2();
         Ok(rules)
+    }
+
+    /// 1.9 – 1.17 End'i ve 1.16 – 1.17 Nether'ı: 1.18'in kurallarıyla aynı, ama kodda gömülüydü.
+    pub(crate) fn built_in() -> Self {
+        let nether = json!({
+            "legacy_random_source": true, "sea_level": 32,
+            "noise": { "min_y": 0, "height": 128, "size_horizontal": 1, "size_vertical": 2 },
+        });
+        let end = json!({
+            "legacy_random_source": true, "sea_level": 0,
+            "noise": {
+                "min_y": 0, "height": 128, "size_horizontal": 2, "size_vertical": 1,
+                "sampling": {
+                    "xz_scale": 2.0, "y_scale": 1.0, "xz_factor": 80.0, "y_factor": 160.0,
+                },
+                "top_slide": { "target": -23.4375, "size": 64, "offset": -46 },
+                "bottom_slide": { "target": -0.234_375, "size": 7, "offset": 1 },
+            },
+        });
+        let climate = [
+            ("nether_wastes", 0.0, 0.0, 0.0),
+            ("soul_sand_valley", 0.0, -0.5, 0.0),
+            ("crimson_forest", 0.4, 0.0, 0.0),
+            ("warped_forest", 0.0, 0.5, 0.375),
+            ("basalt_deltas", -0.5, 0.0, 0.175),
+        ];
+        let rule = |(name, heat, wet, offset): (&str, f64, f64, f64)| {
+            let value = json!({
+                "biome": full_name(name),
+                "parameters": {
+                    "temperature": heat, "humidity": wet, "offset": offset,
+                    "continentalness": 0.0, "erosion": 0.0, "depth": 0.0, "weirdness": 0.0,
+                },
+            });
+            Rule::read(&value)
+        };
+        let key = |name: &str| format!("worldgen/noise_settings/minecraft:{name}");
+        let mut rules = Self {
+            files: HashMap::from([(key("nether"), nether), (key("end"), end)]),
+            biomes: HashMap::from([(
+                "minecraft:nether".to_owned(),
+                climate.into_iter().filter_map(rule).collect(),
+            )]),
+            sizes: HashMap::new(),
+        };
+        rules.fill_1_18();
+        rules
     }
 
     pub(crate) fn file(&self, folder: &str, name: &str) -> Option<&Value> {
@@ -258,6 +306,239 @@ impl Rules {
         }
     }
 
+    /// 1.18 ve 1.18.1 yapı aralıklarını üretim ayarında tutar, biyomlarını ise kodda. İkisini
+    /// 1.18.2'nin küme dosyalarına çeviririz.
+    fn fill_1_18_places(&mut self) {
+        /// Boşlukla ayrılmış biyom adları; `#` ile başlayan, listedeki başka bir satırdır.
+        const TAGS: [(&str, &str); 10] = [
+            ("is_badlands", "badlands eroded_badlands wooded_badlands"),
+            ("is_beach", "beach snowy_beach"),
+            (
+                "is_deep_ocean",
+                "deep_frozen_ocean deep_cold_ocean deep_ocean deep_lukewarm_ocean",
+            ),
+            (
+                "is_forest",
+                "forest flower_forest birch_forest old_growth_birch_forest dark_forest grove",
+            ),
+            (
+                "is_hill",
+                "windswept_hills windswept_forest windswept_gravelly_hills",
+            ),
+            ("is_jungle", "bamboo_jungle jungle sparse_jungle"),
+            (
+                "is_mountain",
+                "meadow frozen_peaks jagged_peaks stony_peaks snowy_slopes",
+            ),
+            (
+                "is_ocean",
+                "#is_deep_ocean frozen_ocean ocean cold_ocean lukewarm_ocean warm_ocean",
+            ),
+            ("is_river", "river frozen_river"),
+            (
+                "is_taiga",
+                "taiga snowy_taiga old_growth_pine_taiga old_growth_spruce_taiga",
+            ),
+        ];
+        const NETHER: &str =
+            "nether_wastes basalt_deltas soul_sand_valley crimson_forest warped_forest";
+        const STRONGHOLD: &str = "#is_badlands #is_forest #is_hill #is_jungle #is_mountain \
+            #is_taiga plains sunflower_plains snowy_plains ice_spikes desert savanna \
+            savanna_plateau windswept_savanna mushroom_fields dripstone_caves lush_caves";
+        const MINESHAFT: &str = "#is_ocean #is_river #is_beach #is_mountain #is_hill #is_taiga \
+            #is_jungle #is_forest stony_shore mushroom_fields ice_spikes windswept_savanna \
+            desert savanna snowy_plains plains sunflower_plains swamp savanna_plateau \
+            dripstone_caves lush_caves";
+        const PORTAL: &str = "#is_beach #is_river #is_taiga #is_forest mushroom_fields \
+            ice_spikes dripstone_caves lush_caves savanna snowy_plains plains sunflower_plains";
+        const PORTAL_MOUNTAIN: &str = "#is_badlands #is_hill savanna_plateau windswept_savanna \
+            stony_shore #is_mountain";
+        /// Ayardaki ad, kümenin adı ve içindekiler: yapı, ağırlık, biyomlar.
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static [(&'static str, i32, &'static str)],
+        );
+        const SETS: [Row; 18] = [
+            (
+                "desert_pyramid",
+                "desert_pyramids",
+                &[("desert_pyramid", 1, "desert")],
+            ),
+            (
+                "jungle_pyramid",
+                "jungle_temples",
+                &[("jungle_pyramid", 1, "bamboo_jungle jungle")],
+            ),
+            ("swamp_hut", "swamp_huts", &[("swamp_hut", 1, "swamp")]),
+            (
+                "igloo",
+                "igloos",
+                &[("igloo", 1, "snowy_taiga snowy_plains snowy_slopes")],
+            ),
+            (
+                "village",
+                "villages",
+                &[
+                    ("village_plains", 1, "plains meadow"),
+                    ("village_desert", 1, "desert"),
+                    ("village_savanna", 1, "savanna"),
+                    ("village_snowy", 1, "snowy_plains"),
+                    ("village_taiga", 1, "taiga"),
+                ],
+            ),
+            (
+                "pillager_outpost",
+                "pillager_outposts",
+                &[(
+                    "pillager_outpost",
+                    1,
+                    "desert plains savanna snowy_plains taiga #is_mountain grove",
+                )],
+            ),
+            (
+                "monument",
+                "ocean_monuments",
+                &[("monument", 1, "#is_deep_ocean")],
+            ),
+            (
+                "mansion",
+                "woodland_mansions",
+                &[("mansion", 1, "dark_forest")],
+            ),
+            (
+                "ocean_ruin",
+                "ocean_ruins",
+                &[
+                    (
+                        "ocean_ruin_cold",
+                        1,
+                        "frozen_ocean cold_ocean ocean deep_frozen_ocean deep_cold_ocean deep_ocean",
+                    ),
+                    (
+                        "ocean_ruin_warm",
+                        1,
+                        "lukewarm_ocean warm_ocean deep_lukewarm_ocean",
+                    ),
+                ],
+            ),
+            (
+                "shipwreck",
+                "shipwrecks",
+                &[
+                    ("shipwreck", 1, "#is_ocean"),
+                    ("shipwreck_beached", 1, "#is_beach"),
+                ],
+            ),
+            (
+                "buried_treasure",
+                "buried_treasures",
+                &[("buried_treasure", 1, "#is_beach")],
+            ),
+            (
+                "mineshaft",
+                "mineshafts",
+                &[
+                    ("mineshaft", 1, MINESHAFT),
+                    ("mineshaft_mesa", 1, "#is_badlands"),
+                ],
+            ),
+            (
+                "ruined_portal",
+                "ruined_portals",
+                &[
+                    ("ruined_portal", 1, PORTAL),
+                    ("ruined_portal_desert", 1, "desert"),
+                    ("ruined_portal_jungle", 1, "#is_jungle"),
+                    ("ruined_portal_swamp", 1, "swamp"),
+                    ("ruined_portal_mountain", 1, PORTAL_MOUNTAIN),
+                    ("ruined_portal_ocean", 1, "#is_ocean"),
+                ],
+            ),
+            (
+                "ruined_portal",
+                "ruined_portals_nether",
+                &[("ruined_portal_nether", 1, NETHER)],
+            ),
+            (
+                "fortress",
+                "nether_complexes",
+                &[
+                    ("fortress", 2, NETHER),
+                    (
+                        "bastion_remnant",
+                        3,
+                        "crimson_forest nether_wastes soul_sand_valley warped_forest",
+                    ),
+                ],
+            ),
+            (
+                "nether_fossil",
+                "nether_fossils",
+                &[("nether_fossil", 1, "soul_sand_valley")],
+            ),
+            (
+                "endcity",
+                "end_cities",
+                &[("end_city", 1, "end_highlands end_midlands")],
+            ),
+            (
+                "stronghold",
+                "strongholds",
+                &[("stronghold", 1, STRONGHOLD)],
+            ),
+        ];
+        let settings = |name| self.file("noise_settings", name).map(|f| &f["structures"]);
+        let (Some(over), Some(nether)) = (settings("overworld"), settings("nether")) else {
+            return;
+        };
+        if over.is_null() || !self.folder("structure_set").is_empty() {
+            return;
+        }
+        let list = |names: &str| -> Value { names.split_whitespace().collect::<Vec<_>>().into() };
+        let mut made = Vec::new();
+        for (tag, names) in TAGS {
+            let key = format!("tags/worldgen/biome/minecraft:{tag}");
+            made.push((key, json!({ "values": list(names) })));
+        }
+        for (setting, set, entries) in SETS {
+            let mut structures = Vec::new();
+            for (name, weight, biomes) in entries {
+                structures.push(json!({ "structure": full_name(name), "weight": weight }));
+                let known = self.file("configured_structure_feature", name);
+                let mut known = known.cloned().unwrap_or_else(|| json!({ "type": name }));
+                known["biomes"] = list(biomes);
+                made.push((
+                    format!("worldgen/configured_structure_feature/minecraft:{name}"),
+                    known,
+                ));
+            }
+            let own = if set.contains("nether") { nether } else { over };
+            let mut placement = own["structures"][full_name(setting)].clone();
+            if setting == "stronghold" {
+                placement = own["stronghold"].clone();
+            }
+            let kind = if setting == "stronghold" {
+                "concentric_rings"
+            } else {
+                "random_spread"
+            };
+            if let Some(placement) = placement.as_object_mut() {
+                placement.insert("type".to_owned(), kind.into());
+                // Kale mi bastion mu, baştan seçilir; tutmazsa öteki denenmez.
+                placement.insert("once".to_owned(), (setting == "fortress").into());
+                if ["monument", "mansion", "endcity"].contains(&setting) {
+                    placement.insert("spread_type".to_owned(), "triangular".into());
+                }
+                made.push((
+                    format!("worldgen/structure_set/minecraft:{set}"),
+                    json!({ "structures": structures, "placement": placement }),
+                ));
+            }
+        }
+        self.files.extend(made);
+    }
+
     /// 1.18.2'de seyreltme ve köye uzaklık kümede yazmaz, kodda durur.
     fn fill_1_18_2(&mut self) {
         let old = |key: &String| key.starts_with("worldgen/configured_structure_feature/");
@@ -298,6 +579,36 @@ impl Rules {
         for key in keys {
             let file = &self.files[&key];
             if file.get("noise_router").is_some() {
+                continue;
+            }
+            if file["legacy_random_source"] == json!(true) && !key.ends_with(":end") {
+                // Nether'da yalnız sıcaklık ve nem değişir.
+                let climate = |name: &str| json!({ "type": "noise", "noise": name, "xz_scale": 0.25, "y_scale": 0.0 });
+                let router = json!({
+                    "temperature": climate("temperature"), "vegetation": climate("vegetation"),
+                });
+                if let Some(Value::Object(file)) = self.files.get_mut(&key) {
+                    file.insert("noise_router".to_owned(), router);
+                }
+                continue;
+            }
+            if key.ends_with(":end") {
+                let router = json!({
+                    "final_density": {
+                        "type": "interpolated",
+                        "argument": {
+                            "type": "slide",
+                            "argument": {
+                                "type": "add",
+                                "argument1": { "type": "end_islands" },
+                                "argument2": { "type": "old_blended_noise" },
+                            },
+                        },
+                    },
+                });
+                if let Some(Value::Object(file)) = self.files.get_mut(&key) {
+                    file.insert("noise_router".to_owned(), router);
+                }
                 continue;
             }
             let large = file["noise"]["large_biomes"] == json!(true);
