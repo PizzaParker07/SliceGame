@@ -1,4 +1,5 @@
-# TASLAK: Mac'te Rust sunucusu (Wine) servise girene kadar çalıştırma; kurulum "Mac'te yok" diye düşer.
+# Mac'te gerçek Rust sunucusu: servis Wine'ı ve oyunu kendisi indirir (docs/rust.md, "Mac").
+# macOS Wine'ı engellerse karantina işareti kaldırılmaz, Rosetta yoksa kurulmaz; ikisi de raporlanır.
 #
 # Yalnız `claude/slice-paket` dalına iletisinde `[rust mac]` olan commit gönderilince başlar.
 # Oyunun dosyaları geçici klasöre iner, iş bitince silinir; önbelleğe ve artifact'a girmez.
@@ -49,7 +50,7 @@ jobs:
           sw_vers
           echo "bellek: $(($(sysctl -n hw.memsize) / 1048576)) MB, çekirdek: $(sysctl -n hw.ncpu)"
           df -h "$RUNNER_TEMP"
-          arch -x86_64 /usr/bin/true || { echo "::error::Rosetta yok; Wine çalışmaz"; exit 1; }
+          arch -x86_64 /usr/bin/true || { echo "::error::Rosetta makinede yok, kurulmadı; Wine çalışamaz"; exit 1; }
       - name: Servisi derle
         run: cargo build --locked -p slice-service
       - name: Gerçek Rust sunucusu

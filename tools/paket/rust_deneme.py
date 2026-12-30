@@ -26,8 +26,11 @@ MAC = sys.platform == "darwin"
 GAME = "RustDedicated.exe" if WINDOWS else "RustDedicated"
 # Mac'te Windows sürümü Wine ve Rosetta içinde çalışır; her şey daha yavaştır.
 PATIENCE = 3 if MAC else 1
-# Oyun ve inerken tutulan geçici yer.
-DISK_GB = 8
+# Oyun ve inerken tutulan geçici yer; Mac'te bir de Wine ve öneki.
+DISK_GB = 11 if MAC else 8
+# Denemeyi düşürmeyen ama bilmek istediğimiz satırlar (docs/rust.md, "Mac").
+STEAM = "SteamServer Connected"
+ROSETTA = "x86-codegen.h:410"
 SAID = "Merhaba Şans Köyü"
 
 
@@ -113,6 +116,27 @@ class Memory:
         return self.game_mb + 1500 > self.total_mb or self.swap_mb > 2000
 
 
+def blocked(home: Path) -> str:
+    """macOS Wine'ı engelledi mi? Yalnız bakar: karantina işaretine ve güvenlik ayarına dokunmaz."""
+    program = home / "wine/program/Contents/Resources/wine/bin/wine"
+    if not program.is_file():
+        return "Wine programı yerinde değil"
+    app = home / "wine/program"
+    looks = [
+        ("xattr", "-l", str(program)),
+        ("codesign", "-dv", str(program)),
+        ("spctl", "-a", "-vv", "-t", "execute", str(app)),
+        ("log", "show", "--last", "15m", "--style", "compact", "--predicate",
+         'process IN {"syspolicyd", "amfid", "kernel"} AND eventMessage CONTAINS[c] "wine"'),
+    ]
+    text = []
+    for look in looks:
+        done = subprocess.run(look, capture_output=True, text=True, errors="replace")
+        lines = (done.stdout + done.stderr).strip().splitlines()[-40:]
+        text.append(f"$ {look[0]} (çıkış {done.returncode})\n" + "\n".join(lines))
+    return "\n\n".join(text)
+
+
 def main() -> None:
     args = [arg for arg in sys.argv[1:] if arg != "--kisa"]
     short = "--kisa" in sys.argv
@@ -131,6 +155,7 @@ def main() -> None:
         )
         print("güvenlik duvarı:", " ".join(fire.stdout.split()))
 
+    begun = time.time()
     results: list[tuple[str, float]] = []
     clock = time.time()
 
@@ -217,6 +242,15 @@ def main() -> None:
         print("  karo:", len(tile), "bayt")
         passed(now)
 
+        # Oyuncu girebilmesi için sunucu Steam'e bağlanmalı; bağlanamaması denemeyi düşürmez.
+        end = time.time() + 60
+        while time.time() < end:
+            lines = talk.get("history", server=server, limit=5000)["lines"]
+            if any(STEAM in line["text"] for line in lines):
+                break
+            time.sleep(2)
+        clock = time.time()
+
         now = "sohbet"
         talk.events.clear()
         talk.get("console", server=server, line=f"say {SAID}")
@@ -287,6 +321,8 @@ def main() -> None:
     except Exception as error:  # Hangi adımda olduğu yazılsın, günlükler yine toplansın.
         print(f"HATA {now} ({time.time() - clock:.1f} sn): {type(error).__name__}: {error}")
         print("çalışan sunucu süreci:", running())
+        if MAC:
+            (logs / "macos-engel.txt").write_text(blocked(home), encoding="utf-8")
         if memory and memory.tight():
             print("NEDENİ BÜYÜK OLASILIKLA BELLEK: oyun bu makineye sığmıyor (ölçüm aşağıda ve bellek.csv'de)")
         sys.exit(1)
@@ -303,6 +339,11 @@ def main() -> None:
                 shutil.copy(path, logs / f"steam-{path.name}")
         if memory:
             memory.end()
+        if MAC:
+            # Rosetta'nın kendi çökme bildirimleri burada durur.
+            for path in (Path.home() / "Library/Logs/DiagnosticReports").glob("*"):
+                if path.is_file() and path.stat().st_mtime > begun and path.stat().st_size < 2_000_000:
+                    shutil.copy(path, logs / f"cokme-{path.stem}.txt")
         # Servis SIGTERM'de sunucuyu da kapatır; Windows'ta öldürülür, sunucuyu ayrıca kapatırız.
         process.terminate()
         try:
@@ -315,8 +356,20 @@ def main() -> None:
             for pid in running():
                 subprocess.run(["kill", "-9", pid.split()[0]])
         out.close()
-        summary = "\n".join(f"{step}: {seconds:.1f} sn" for step, seconds in results)
-        (logs / "ozet.txt").write_text(summary + "\n", encoding="utf-8")
+        said = "".join(p.read_text(encoding="utf-8", errors="replace") for p in logs.glob("*.txt"))
+        summary = [f"{step}: {seconds:.1f} sn" for step, seconds in results]
+        if not any(step == "kaydederek kapanış" for step, _ in results) or sys.exc_info()[0]:
+            summary.append(f"DÜŞTÜ: {now}")
+        summary.append(f"`{STEAM}`: {'geldi' if STEAM in said else 'GELMEDİ'}")
+        if MAC:
+            summary.append(f"`{ROSETTA}` hatası: {'VAR' if ROSETTA in said else 'yok'}")
+        if memory:
+            summary.append(f"oyun en çok {memory.game_mb} MB, takas en çok {memory.swap_mb} MB, makinede {memory.total_mb} MB")
+        print("\nÖZET", *summary, sep="\n  ")
+        (logs / "ozet.txt").write_text("\n".join(summary) + "\n", encoding="utf-8")
+        if page := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(page, "a", encoding="utf-8") as file:
+                file.write("### Gerçek Rust sunucusu\n\n" + "\n".join(f"- {line}" for line in summary) + "\n")
         shutil.rmtree(home.parent.parent, ignore_errors=True)
 
 
