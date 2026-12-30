@@ -21,6 +21,7 @@ mod blocks;
 mod draw;
 mod far;
 mod guess;
+mod guess_solid;
 mod model;
 mod nbt;
 mod numbers;
@@ -39,6 +40,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 pub use atlas::Atlas;
 pub use guess::{Guess, GuessColumn, VOID, guess_tile};
+pub use guess_solid::{guess_far, guess_near};
 pub use slice_proto::solid::Piece;
 pub use slice_proto::{Place, World};
 
@@ -256,7 +258,7 @@ impl Map {
     ///
     /// Diski her çağrıda yeniden okur, sonucu saklamaz; saklayan [`Map::stamp`] kullanmalı.
     pub fn solid(&self, world: World, x: i32, z: i32) -> Option<Piece> {
-        self.dimension(world).solid(&self.atlas(), x, z)
+        self.dimension(world).solid(&self.atlas(), x, z, None)
     }
 
     /// Ufuk için kaba 3B parça: 128×128 blok, 4 blokluk hücreler, yalnızca yüzey. `x` ve `z` zoom 0
@@ -272,6 +274,30 @@ impl Map {
     /// [`Map::far`] için [`Map::stamp`]. Yalnızca görünen yüzey değişince değişir.
     pub fn far_stamp(&self, world: World, x: i32, z: i32) -> Option<u64> {
         self.dimension(world).far_stamp(&self.atlas(), (x, z))
+    }
+
+    /// [`Map::solid`], ama kaydedilmemiş chunk'lar tahminle tamamlanır: gezilen yerin sınırında
+    /// yarık kalmaz. Hiç kayıt yoksa [`guess_near`], hepsi kayıtlıysa `solid` ile aynıdır.
+    pub fn solid_with(&self, guess: &dyn Guess, world: World, x: i32, z: i32) -> Option<Piece> {
+        self.dimension(world)
+            .solid(&self.atlas(), x, z, Some(guess))
+    }
+
+    /// [`Map::far`], ama kaydedilmemiş chunk'lar tahminle tamamlanır. Hiç kayıt yoksa
+    /// [`guess_far`], hepsi kayıtlıysa `far` ile aynıdır.
+    pub fn far_with(&self, guess: &dyn Guess, world: World, x: i32, z: i32) -> Option<Piece> {
+        self.dimension(world).far_with(&self.atlas(), (x, z), guess)
+    }
+
+    /// [`Map::solid_with`] için [`Map::stamp`]: chunk olmasa da sayı verir, çevredeki ilk chunk
+    /// kaydedilince değişir. Tahmini yapanın kimliğini (tohum, sürüm) saklayan eklemelidir.
+    pub fn stamp_with(&self, world: World, x: i32, z: i32) -> Option<u64> {
+        self.dimension(world).stamp_with(&self.atlas(), x, z)
+    }
+
+    /// [`Map::far_with`] için [`Map::stamp_with`].
+    pub fn far_stamp_with(&self, world: World, x: i32, z: i32) -> Option<u64> {
+        self.dimension(world).far_stamp_with(&self.atlas(), (x, z))
     }
 
     /// Oyunun yerleştirdiği yapılar (köy, tapınak, kale...), ada ve yere göre sıralı, tekrarsız.
