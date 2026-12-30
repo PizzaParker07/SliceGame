@@ -513,7 +513,7 @@ async fn start(client: &mut Client, id: &ServerId) {
     assert_eq!(client.ask(ask).await, Ok(Reply::Done));
     let seen = client.states(|s| matches!(s, State::Running { .. })).await;
     // Önceki isteğin haberi yanıtından sonra gelmiş olabilir.
-    assert!(seen.contains(&State::Starting), "{seen:?}");
+    assert!(seen.contains(&State::Starting { step: None }), "{seen:?}");
 }
 
 #[tokio::test]
@@ -659,7 +659,11 @@ async fn install_start_play_and_stop() {
     let seen = c.states(|s| matches!(s, State::Running { .. })).await;
     assert_eq!(
         seen[..3],
-        [State::Stopping, State::Stopped, State::Starting]
+        [
+            State::Stopping,
+            State::Stopped,
+            State::Starting { step: None }
+        ]
     );
 
     let stop = Ask::Stop { server: id.clone() };
@@ -727,7 +731,7 @@ async fn crashes_hangs_and_plain_exits_are_told_apart() {
     fs::write(folder.join("sahte.txt"), "port").unwrap();
     let ask = Ask::Start { server: id.clone() };
     assert_eq!(c.ask(ask).await, Ok(Reply::Done));
-    let seen = c.states(|s| *s != State::Starting).await;
+    let seen = c.states(|s| !matches!(s, State::Starting { .. })).await;
     assert!(
         matches!(seen.last(), Some(State::Crashed { reason }) if reason.contains("Port")),
         "{seen:?}"

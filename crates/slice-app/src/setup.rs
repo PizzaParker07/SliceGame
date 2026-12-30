@@ -30,7 +30,7 @@ pub fn state_word(state: &State) -> &'static str {
         State::Installing { .. } => "Kuruluyor",
         State::NeedsEula => "Onayını bekliyor",
         State::Stopped => "Kapalı",
-        State::Starting => "Açılıyor",
+        State::Starting { .. } => "Açılıyor",
         State::Running { .. } => "Açık",
         State::Stopping => "Kapanıyor",
         State::Crashed { .. } => "Beklenmedik şekilde kapandı",
@@ -500,9 +500,13 @@ impl Shell {
                 .child(title(30., format!("{} kapalı", server.name)))
                 .child(note(format!("{}, {} portu", server.version, server.port)))
                 .child(start("Sunucuyu aç")),
-            State::Starting => card
+            State::Starting { step } => card
                 .child(title(30., format!("{} açılıyor", server.name)))
-                .child(note("İlk açılışta dünya üretildiği için biraz uzun sürebilir."))
+                .children(step.clone().map(|step| bold(17., step)))
+                .child(note(match server.game {
+                    Game::Minecraft => "İlk açılışta dünya üretildiği için biraz uzun sürebilir.",
+                    Game::Rust => "Rust sunucusu ağır açılır. İlk açılışta harita üretildiği için birkaç dakika sürebilir.",
+                }))
                 .child(calm("console", "Konsola bak").on_click(cx.listener(|this, _, _, cx| {
                     this.page = Page::Console;
                     cx.notify();

@@ -22,7 +22,7 @@ const OFFERS: usize = 64;
 fn changeable(data: &Data) -> Result<bool> {
     match data.state {
         State::Installing { .. } => Err("Kurulum sürüyor. Bitmesini bekleyin.".into()),
-        State::Starting => Err("Sunucu açılıyor. Açılınca yeniden deneyin.".into()),
+        State::Starting { .. } => Err("Sunucu açılıyor. Açılınca yeniden deneyin.".into()),
         State::Stopping => Err("Sunucu kapanıyor. Kapanınca yeniden deneyin.".into()),
         State::Running { .. } => Ok(true),
         _ if data.orphan.is_some_and(Running::alive) => {
@@ -61,7 +61,7 @@ impl Service {
                 let data = instance.lock();
                 let open = matches!(
                     data.state,
-                    State::Starting | State::Running { .. } | State::Stopping
+                    State::Starting { .. } | State::Running { .. } | State::Stopping
                 );
                 (data.loaded.clone().filter(|_| open), target(&data).ok())
             };

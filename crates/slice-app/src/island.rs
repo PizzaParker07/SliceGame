@@ -179,7 +179,7 @@ fn theme(software: Software) -> Theme {
         },
         // Rust'ın kurak kıyısı.
         Software::Facepunch => Theme {
-            sky: [0x071C28, 0x10394F],
+            sky: [0x071C28, 0x11374A],
             ground: Block::Sand,
             tree: Block::Leaves,
             pool: Block::Water,
@@ -347,7 +347,7 @@ fn build(software: Software) -> Vec<Placed> {
 }
 
 /// Ada resminin deniz rengi.
-const SEA: u32 = 0x10394F;
+const SEA: u32 = 0x11374A;
 
 const KINDS: [Software; 5] = [
     Software::Paper,
