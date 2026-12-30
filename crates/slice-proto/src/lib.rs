@@ -489,6 +489,23 @@ pub struct Framework {
     pub page: String,
 }
 
+/// Rust: Carbon'la gelen çarpanlar. 1 oyunun kendi değeridir.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Modules {
+    /// Ağaç, taş, hayvan, ekin, yerden toplanan, taş ocağı ve kazıcı.
+    pub gather: f32,
+    /// Bir yığına sığan eşya.
+    pub stack: f32,
+}
+
+/// `None`: dokunma. Değerler 1..=100.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModuleChange {
+    pub gather: Option<f32>,
+    pub stack: Option<f32>,
+}
+
 /// Modrinth aramasında çıkan eklenti.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundPlugin {
@@ -980,6 +997,16 @@ pub enum Ask {
         text: String,
         stamp: String,
     },
+    /// Yalnızca Rust. Carbon kurulu değilse hata döner.
+    Modules {
+        server: ServerId,
+    },
+    /// Açık sunucuda hemen geçerli olur; açılırken değiştirilemez. Kullanıcının dosyada eşya
+    /// başına yazdığı değerler durur.
+    SetModules {
+        server: ServerId,
+        change: ModuleChange,
+    },
     /// Alandaki yapılar: dünya dosyasında kayıtlı olanlar ve tohumdan hesaplananlar.
     Places {
         server: ServerId,
@@ -1097,6 +1124,9 @@ pub enum Reply {
         /// Metnin kimliği; kaydederken geri gönderilir.
         stamp: String,
     },
+    Modules {
+        modules: Modules,
+    },
     Versions {
         versions: Vec<GameVersion>,
     },
@@ -1152,6 +1182,11 @@ pub enum Event {
     RustSettings {
         server: ServerId,
         settings: RustSettings,
+    },
+    /// Çarpanlar değişti.
+    Modules {
+        server: ServerId,
+        modules: Modules,
     },
     Report {
         server: ServerId,

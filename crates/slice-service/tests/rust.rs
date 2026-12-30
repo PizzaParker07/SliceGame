@@ -1688,6 +1688,59 @@ async fn carbon_and_a_plugin_from_a_file() {
     Bench::told(events, 0).await;
 }
 
+#[tokio::test]
+async fn multipliers_change_while_closed_and_open() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let ask = || Ask::Modules { server: id.clone() };
+    let set = |gather, stack| Ask::SetModules {
+        server: id.clone(),
+        change: ModuleChange { gather, stack },
+    };
+    let is = |gather, stack| Reply::Modules {
+        modules: Modules { gather, stack },
+    };
+    let file = |b: &Bench, name: &str| -> serde_json::Value {
+        let path = format!("carbon/modules/{name}/config.json");
+        serde_json::from_str(&b.read(&id, &path)).unwrap()
+    };
+    assert!(b.service.answer(ask()).await.is_err());
+    assert!(b.service.answer(set(Some(2.0), None)).await.is_err());
+    let install = Ask::InstallFramework {
+        server: id.clone(),
+        version: "2.0.274".into(),
+    };
+    assert_eq!(b.plugin_work(install).await, None);
+    assert_eq!(b.service.answer(ask()).await.unwrap(), is(1.0, 1.0));
+
+    // Biri geçersizse öteki de yazılmaz.
+    let half = b.service.answer(set(Some(2.0), Some(101.0))).await;
+    assert!(half.is_err());
+    assert_eq!(b.service.answer(ask()).await.unwrap(), is(1.0, 1.0));
+    b.service.answer(set(Some(2.0), None)).await.unwrap();
+    assert_eq!(file(&b, "GatherManager")["Enabled"], true);
+
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let mut events = b.service.events();
+    let change = set(Some(1.0), Some(2.5));
+    b.service.answer(change).await.unwrap();
+    let wait = async {
+        loop {
+            if let Ok(Event::Modules { modules, .. }) = events.recv().await {
+                return modules;
+            }
+        }
+    };
+    let told = timeout(Duration::from_secs(5), wait).await.unwrap();
+    assert_eq!((told.gather, told.stack), (1.0, 2.5));
+    assert_eq!(file(&b, "GatherManager")["Enabled"], false);
+    let stack = file(&b, "StackManager");
+    assert_eq!(stack["Enabled"], true);
+    assert_eq!(stack["Config"]["GlobalMultiplier"], 2.5);
+    b.stop(&id).await;
+    assert_eq!(b.service.answer(ask()).await.unwrap(), is(1.0, 2.5));
+}
+
 /// Ağ takılınca eklenti sayfası beklemesin.
 #[tokio::test]
 async fn the_framework_is_told_without_the_network() {
