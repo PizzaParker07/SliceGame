@@ -242,7 +242,7 @@ fn positions(text: &str) -> HashMap<String, Position> {
 
 /// SteamID64; komuta giren her kimlik önce buradan geçer.
 pub fn steam_id(text: &str) -> bool {
-    text.len() == 17 && text.starts_with("7656") && text.bytes().all(|b| b.is_ascii_digit())
+    text.len() == 17 && text.starts_with("7656119") && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `status` tablosu: ilk sütun SteamID, son sütun varlık kimliği. Aradaki adda boşluk olabilir.

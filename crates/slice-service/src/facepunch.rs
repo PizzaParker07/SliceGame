@@ -131,7 +131,7 @@ fn known_places(folder: &Path) -> Vec<Place> {
         .map_or_else(Vec::new, |kept| kept.places)
 }
 
-fn check_player(player: &str) -> Result<()> {
+pub fn check_player(player: &str) -> Result<()> {
     if steam_id(player) {
         return Ok(());
     }

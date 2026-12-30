@@ -1521,3 +1521,98 @@ async fn settings_are_applied_at_once_and_survive_a_restart() {
     );
     assert_eq!(b.stop(&id).await, State::Stopped);
 }
+
+#[tokio::test]
+async fn staff_are_given_and_taken_open_or_closed() {
+    const CAN: &str = "76561198000000002";
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let set = |player: &str, name: Option<&str>, role| Ask::SetStaff {
+        server: id.clone(),
+        player: player.into(),
+        name: name.map(Into::into),
+        role,
+    };
+    async fn staff(b: &Bench, id: &ServerId) -> Vec<(String, Option<String>, Role)> {
+        let ask = Ask::Staff { server: id.clone() };
+        let Ok(Reply::Staff { staff }) = b.service.answer(ask).await else {
+            panic!("liste gelmedi");
+        };
+        staff
+            .into_iter()
+            .map(|s| (s.player, s.name, s.role))
+            .collect()
+    }
+    for bad in ["", "123", "12345678901234567", "76561198000000001 x"] {
+        assert!(
+            b.service
+                .answer(set(bad, None, Some(Role::Owner)))
+                .await
+                .is_err()
+        );
+    }
+    // Hiç açılmamış sunucuya da verilebilir.
+    b.service
+        .answer(set(ALI, Some("Ali"), Some(Role::Owner)))
+        .await
+        .unwrap();
+    let ali = (ALI.to_owned(), Some("Ali".to_owned()), Role::Owner);
+    assert_eq!(staff(&b, &id).await, std::slice::from_ref(&ali));
+
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    b.service
+        .answer(set(CAN, Some("Can"), Some(Role::Moderator)))
+        .await
+        .unwrap();
+    let can = (CAN.to_owned(), Some("Can".to_owned()), Role::Moderator);
+    assert_eq!(staff(&b, &id).await, [ali.clone(), can]);
+    // Rol değişir, ad kalır.
+    b.service
+        .answer(set(CAN, None, Some(Role::Owner)))
+        .await
+        .unwrap();
+    let can = (CAN.to_owned(), Some("Can".to_owned()), Role::Owner);
+    assert_eq!(staff(&b, &id).await, [ali.clone(), can]);
+    b.service.answer(set(CAN, None, None)).await.unwrap();
+    assert_eq!(staff(&b, &id).await, [ali]);
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    b.service.answer(set(ALI, None, None)).await.unwrap();
+    assert!(staff(&b, &id).await.is_empty());
+}
+
+#[tokio::test]
+async fn reports_are_told_and_kept() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(
+        b.read(&id, "args.txt")
+            .contains("+server.printreportstoconsole\ntrue")
+    );
+    b.type_in(
+        &id,
+        "ihbar Can[76561198000000002] reported Ali[76561198000000001] - \"hile\"",
+    )
+    .await;
+    let wait = async {
+        loop {
+            if let Ok(Event::Report { report, .. }) = b.events.recv().await {
+                return report;
+            }
+        }
+    };
+    let report = timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("ihbar gelmedi");
+    assert_eq!(report.target.as_deref(), Some(ALI));
+    assert_eq!(report.subject.as_deref(), Some("hile"));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    let ask = Ask::Reports { server: id.clone() };
+    let reports = b.service.answer(ask).await;
+    assert_eq!(
+        reports,
+        Ok(Reply::Reports {
+            reports: vec![report]
+        })
+    );
+}

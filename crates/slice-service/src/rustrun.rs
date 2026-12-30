@@ -23,7 +23,7 @@ use crate::{
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
     rustmaps::data_folder,
-    rustset,
+    rustreport, rustset,
     rustthings::Things,
     rusttrack::{Tracker, What},
     service::{Instance, Record, Service},
@@ -125,6 +125,7 @@ fn arguments(record: &Record, ports: &Ports, password: &str, local: bool) -> Vec
     // Açık kalırsa haritayı Facepunch'a yüklemeye çalışır ve açılış dakikalarca durabilir.
     set("server.autouploadmap", "false".into());
     set("server.autouploadmapimages", "false".into());
+    set("server.printreportstoconsole", "true".into());
     args
 }
 
@@ -595,8 +596,14 @@ impl Watch<'_> {
     }
 
     fn message(&mut self, message: Message) {
+        if message.kind == "Report" {
+            return self.report(rustreport::from_message(&message.text, now_ms()));
+        }
         match message.identifier {
             0 => {
+                if let Some(report) = rustreport::from_line(message.text.trim_end(), now_ms()) {
+                    self.report(report);
+                }
                 let kind = match message.kind.as_str() {
                     "Error" | "Exception" | "Assert" => LineKind::Error,
                     "Warning" => LineKind::Warn,
@@ -704,6 +711,16 @@ impl Watch<'_> {
         let open = self.ready && self.linked;
         if open && self.link.as_ref().is_some_and(|link| link.ask(id, command)) {
             self.asks.insert(id, (Instant::now(), reply));
+        }
+    }
+
+    fn report(&self, report: slice_proto::Report) {
+        match rustreport::keep(self.instance.folder(), report) {
+            Ok(report) => self.instance.send(Event::Report {
+                server: self.instance.id.clone(),
+                report,
+            }),
+            Err(e) => eprintln!("{}: {e}", self.instance.id.0),
         }
     }
 
