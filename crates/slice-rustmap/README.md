@@ -89,7 +89,7 @@ let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
 - Biçim `slice_proto::solid`; bir metre bir bloktur (1/16 birim).
 - Arazi eğik dörtgenlerdir (uzakta 4, yakında 2 metre), köşeleri gerçek yüksekliktedir. Yamacın ışığı
   köşe rengine pişirilir, güneş dönünce dönmez.
-- `spare` 3: bu yüze `ground` karosu serilir. Yalnızca uzak parçanın arazisinde ve parçadan taşmayan
+- `spare` 3: bu yüze `ground` karosu serilir. Yakın ve uzak parçanın arazisinde ve parçadan taşmayan
   yollarında vardır. Karo gelene kadar `tint` görünür.
 - Yol ve ray ayrı şerittir; düğümü zeminden yüksekse köprü olur.
 - Ağaç, kaya ve buz `src/models.rs` içinde sayılardan üretilir, oyunun modeli değildir. Türü biyom

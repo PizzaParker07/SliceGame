@@ -114,6 +114,22 @@ fn quads_stay_in_their_zone() {
 }
 
 #[test]
+fn near_pieces_are_dressed_too() {
+    let map = open("yakin");
+    // Yol bu parçadan geçer (güney 60, doğu 32..64).
+    let piece = map.solid(1, 1).unwrap();
+    let dressed = piece.solid.iter().filter(|v| v.spare == 3);
+    let inside = |n: i16| (0..=512).contains(&n);
+    assert!(dressed.clone().count() >= 16 * 16 * 4);
+    assert!(
+        dressed
+            .clone()
+            .all(|v| v.face & 7 == 3 && inside(v.at[0]) && inside(v.at[2]))
+    );
+    assert!(map.solid(1000, 0).is_none());
+}
+
+#[test]
 fn roads_lie_on_the_ground() {
     let map = open("yol");
     // Yol kuzeyin eksi 60'ında, batıdan doğuya, 10 metre geniş ve parça sınırını geçer.

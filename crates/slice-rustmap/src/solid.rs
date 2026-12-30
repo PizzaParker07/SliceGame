@@ -29,7 +29,8 @@ const ABYSS: f32 = 34.0;
 const UP: u8 = 3;
 /// `Vertex::spare`: su yüzeyi.
 const WATER: u8 = 1;
-/// `Vertex::spare`: bu yüze zoom 0 karosu giydirilir. Çizen karodaki yeri köşenin x ve z'sinden bulur.
+/// `Vertex::spare`: bu yüze zoom 0 karosu giydirilir. Çizen, karodaki yeri
+/// parçanın adresinden ve köşenin x ve z'sinden bulur.
 const DRESSED: u8 = 3;
 /// [`atlas`]'ın ikinci karesi.
 const WAVES: [u16; 2] = [24, 8];
@@ -204,15 +205,6 @@ impl Field {
         }
     }
 
-    /// Karo şimdilik yalnızca uzak parçaya giydirilir.
-    fn dress(&self) -> u8 {
-        if self.cells * self.cell == 128 {
-            DRESSED
-        } else {
-            0
-        }
-    }
-
     fn wide(&self) -> usize {
         self.cells + 1 + 2 * RIM
     }
@@ -266,13 +258,7 @@ impl Field {
             }
             piece.solid.extend(places.map(|place| {
                 let c = self.at(place);
-                vertex(
-                    self.metres(place, c.floor()),
-                    c.tint,
-                    UP,
-                    WHITE,
-                    self.dress(),
-                )
+                vertex(self.metres(place, c.floor()), c.tint, UP, WHITE, DRESSED)
             }));
         });
     }
@@ -390,7 +376,7 @@ impl Field {
                     let quad = [from[s], from[s + 1], to[s + 1], to[s]];
                     // Yolun çizgileri de karodadır. Parçadan taşan şerit kendi renginde kalır.
                     let whole = quad.iter().all(|p| self.inside(p[0], p[2]));
-                    let dress = if whole { self.dress() } else { 0 };
+                    let dress = if whole { DRESSED } else { 0 };
                     piece
                         .solid
                         .extend(quad.map(|p| vertex(p, colour, UP, WHITE, dress)));
