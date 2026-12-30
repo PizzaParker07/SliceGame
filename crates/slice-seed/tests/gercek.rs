@@ -1,0 +1,178 @@
+//! Gerçek dünyalarla karşılaştırma.
+//!
+//! Oyunun dosyaları depoda durmaz. `SLICE_SEED_RULES`, içinde `<sürüm>/server.jar` ve
+//! `<sürüm>/reports/` olan bir klasörü göstermelidir; yoksa bu testler atlanır.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use slice_seed::{Dimension, Preset, Rules, World};
+
+fn folder(version: &str) -> Option<PathBuf> {
+    let folder = Path::new(&std::env::var_os("SLICE_SEED_RULES")?).join(version);
+    folder.join("server.jar").is_file().then_some(folder)
+}
+
+fn rules(version: &str) -> Option<Rules> {
+    let folder = folder(version)?;
+    let start = Instant::now();
+    let rules = Rules::load(&folder.join("server.jar"), &folder.join("reports"));
+    println!("{version}: kurallar {:?}", start.elapsed());
+    Some(rules.expect("kurallar okunmalı"))
+}
+
+/// Tohum ve hücreler: dört blokluk x, y, z ve biyom.
+fn cells(version: &str) -> (i64, Vec<([i32; 3], String)>) {
+    let path = format!("{}/tests/veri/{version}.csv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).expect("veri dosyası");
+    let (head, body) = text.split_once('\n').expect("başlık satırı");
+    let seed = head.trim_start_matches("# tohum ");
+    let seed = seed[..seed.find(';').expect("tohum")]
+        .parse()
+        .expect("sayı");
+    let cells = body
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let mut parts = line.splitn(4, ',');
+            let mut next = || parts.next().expect("dört sütun");
+            let at = [(); 3].map(|()| next().parse().expect("sayı"));
+            (at, next().to_owned())
+        });
+    (seed, cells.collect())
+}
+
+fn check(version: &str) {
+    let Some(rules) = rules(version) else {
+        return eprintln!("{version}: SLICE_SEED_RULES yok, atlandı");
+    };
+    let (seed, cells) = cells(version);
+    let start = Instant::now();
+    let world = World::new(
+        version,
+        seed,
+        Dimension::Overworld,
+        Preset::Normal,
+        Some(&rules),
+    )
+    .expect("dünya kurulmalı");
+    println!("{version}: dünya {:?}", start.elapsed());
+    let mut wrong = BTreeMap::new();
+    for ([x, y, z], biome) in &cells {
+        let got = world.biome(x * 4, y * 4, z * 4);
+        if got != biome {
+            *wrong.entry(format!("{biome} yerine {got}")).or_insert(0) += 1;
+        }
+    }
+    let bad: i32 = wrong.values().sum();
+    let right = 100.0 - 100.0 * f64::from(bad) / cells.len() as f64;
+    println!(
+        "{version}: %{right:.2} ({bad}/{} yanlış) {wrong:?}",
+        cells.len()
+    );
+    assert!(right >= 99.0, "{version}: %{right:.2}");
+}
+
+#[test]
+fn v1_20_1() {
+    check("1.20.1");
+}
+
+#[test]
+fn v1_21_1() {
+    check("1.21.1");
+}
+
+#[test]
+fn v26_1_2() {
+    check("26.1.2");
+}
+
+#[test]
+fn v26_3() {
+    check("26.3");
+}
+
+#[test]
+fn v26_4_1() {
+    check("26.4.1");
+}
+
+/// 1.18–1.20 arasında üretim aynıdır, yalnız biyom eklenmiştir. Gerçek dünyası elde olmayan
+/// sürüm, ölçülmüş olan 1.20.1 ile karşılaştırılır.
+#[test]
+fn neighbours_agree() {
+    let Some(known) = rules("1.20.1") else {
+        return;
+    };
+    for seed in [1, -8_812_345_678_901] {
+        let make = |version: &str, rules: &Rules| {
+            World::new(
+                version,
+                seed,
+                Dimension::Overworld,
+                Preset::Normal,
+                Some(rules),
+            )
+            .expect("dünya kurulmalı")
+        };
+        let known = make("1.20.1", &known);
+        for version in ["1.18", "1.18.1", "1.18.2", "1.19.2", "1.21.1", "1.21.11"] {
+            let Some(rules) = rules(version) else {
+                continue;
+            };
+            let world = make(version, &rules);
+            // 1.19 ayrıca iki çorak toprağın yerini değiştirdi.
+            let added = [
+                "cherry_grove",
+                "mangrove_swamp",
+                "deep_dark",
+                "pale_garden",
+                "badlands",
+            ];
+            let (mut bad, mut all) = (0, 0);
+            for i in 0..4000 {
+                let (x, y, z) = (i * 397 - 800_000, (i * 28) % 380 - 64, (i * 7919) % 90_000);
+                let (a, b) = (world.biome(x, y, z), known.biome(x, y, z));
+                if !added.iter().any(|new| a.ends_with(new) || b.ends_with(new)) {
+                    all += 1;
+                    bad += i32::from(a != b);
+                }
+            }
+            println!("{version} ile 1.20.1: {bad}/{all} farklı %");
+            assert!(bad * 200 < all, "{version}: {bad}/{all}");
+        }
+    }
+}
+
+/// Ölçüm: `cargo test --release -- --nocapture speed`.
+#[test]
+fn speed() {
+    let Some(rules) = rules("26.4.1") else {
+        return;
+    };
+    let world = World::new(
+        "26.4.1",
+        1,
+        Dimension::Overworld,
+        Preset::Normal,
+        Some(&rules),
+    )
+    .expect("dünya kurulmalı");
+    let stop = AtomicBool::new(false);
+    for step in [4, 4, 16, 64] {
+        for at in [-512, 20_000, 100_000] {
+            let start = Instant::now();
+            let tile = world
+                .surface(at, at, step, 256, &stop)
+                .expect("durdurulmadı");
+            let high = tile.iter().map(|s| s.height).max();
+            println!(
+                "adım {step}, {at}: {:?}, en yüksek {high:?}",
+                start.elapsed()
+            );
+        }
+    }
+}

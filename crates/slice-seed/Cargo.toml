@@ -1,0 +1,12 @@
+[package]
+name = "slice-seed"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+slice-proto.workspace = true
+serde_json.workspace = true
+# Kurallar sunucunun jar'ı içindeki jar'dadır; servis de aynı sürümü kullanır.
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
