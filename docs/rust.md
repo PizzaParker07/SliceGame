@@ -359,7 +359,7 @@ Bilinmeyenler, önem sırasıyla:
 
 1. **Steam bağlantısı Wine'da görülmedi** (`SteamServer Connected` satırı). Deneme ortamı Steam'e doğrudan çıkışa izin vermiyor; Linux sunucusu da orada vekil ayarı olmadan aynı hatayı veriyor, yani neden Wine olmayabilir. Bağlanamayan sunucuya oyuncu giremez.
 2. Hile korumasının (EAC) sunucu tarafı Wine'da oyuncu kabul ediyor mu? Günlükte hata yok, oyuncuyla denenmedi. Mac'te Rust sunucusunu Wine ile açtığını yazan kimse bulunamadı.
-3. **Wine paketinin kendisi burada indirilemedi:** adres 404 verdi, dosya kaldırılmış olabilir. Özet yalnızca Homebrew'un yayımladığıyla karşılaştırıldı. İndirme ve açma kodu uydurma bir paketle denendi.
+3. Wine paketi indirilip bakıldı: özeti Homebrew'unkiyle aynı, `wine` x86_64 ve yeri kodun beklediği gibi (açılmış hâli 816 MB). Dosyanın adı Homebrew'dakinden farklıdır: `wine-stable-11.0_1-macos-x64.tar.xz`. **Mac'te açılmadı.**
 4. SteamCMD'nin Mac sürümü, Rosetta denetimi ve Mac'teki hız denenmedi. Kodun Mac için derlendiği tür denetimiyle görüldü.
 
 Linux'ta yinelemek için (Wine gerekir):
@@ -397,7 +397,7 @@ Hepsi birden yaklaşık %2 bellek ve 1 saniye kazandırıyor. Süre dünyanın �
 
 ### Bilinen sorunlar
 
-- **Paket imzalı değil.** Homebrew aynı paketi 1 Eylül 2026'da "Gatekeeper denetiminden geçmiyor" diye devre dışı bıraktı. Bizim indirdiğimiz dosyaya macOS karantina işareti koymadığı için açılması beklenir, ama denenmedi. Engellenirse biz işareti kaldırmayız, kullanıcıya söyleriz.
+- **Paket imzalı değil.** Homebrew aynı paketi 1 Eylül 2026'da "Gatekeeper denetiminden geçmiyor" diye devre dışı bıraktı. Bizim indirdiğimiz dosyaya macOS karantina işareti koymadığı için açılması beklenir, ama denenmedi. Engellenirse biz işareti kaldırmayız, kullanıcıya söyleriz. Kullanıcı kurulum ekranında inmesine izin vermeden Wine indirilmez.
 - Apple, Rosetta'nın genel desteğini macOS 27 ile bitiriyor (<https://developer.apple.com/news/?id=w5ngl9k2>). macOS 28'de bu yol çalışmayabilir.
 - `ROSETTA_ADVERTISE_AVX=1` veriliyor (macOS 15 ve sonrası). Apple'ın belgesinde yok, toplulukta kullanılıyor; gerekip gerekmediği denenmedi.
 - Mac'te Wine, takılı diskler için kendiliğinden yeni sürücü açabilir; denenmedi.

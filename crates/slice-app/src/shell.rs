@@ -1574,6 +1574,7 @@ impl Render for Shell {
             let body = self.front_page(window, cx);
             return self
                 .frame(true, scene, body, cx)
+                .children(self.notice())
                 .child(self.corner(window, cx));
         }
         if self.seen != self.page {

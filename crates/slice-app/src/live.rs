@@ -33,7 +33,7 @@ pub const WORLDS: [World; 3] = [World::Overworld, World::Nether, World::End];
 pub const MODE_WORDS: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
 pub const MEMORY: [u32; 2] = [1024, 16384];
 /// Mac'te Rust yalnızca eklenti ve özellik denemek içindir: bir iki kişi, küçük harita.
-const TRIAL: bool = cfg!(target_os = "macos");
+pub const TRIAL: bool = cfg!(target_os = "macos");
 /// Rust haritasının kenarı, metre.
 pub const RUST_SIZE: [u32; 2] = if TRIAL { [1000, 2000] } else { [1000, 6000] };
 pub const RUST_SLOTS: f32 = if TRIAL { 10.0 } else { 200.0 };
@@ -132,6 +132,8 @@ pub struct Live {
     pub draft: (u32, u32),
     /// Kurulacak Rust haritasının kenarı, metre.
     pub draft_size: u32,
+    /// Mac'te Rust: Wine'ın inmesine izin verildi.
+    pub draft_wine: bool,
     /// Yeni sunucuya yalnızca izin verilenler girsin.
     pub draft_door: bool,
     pub draft_software: Software,
@@ -244,6 +246,7 @@ impl Live {
             creating: false,
             draft: (20, 4096),
             draft_size: RUST_DRAFT.0,
+            draft_wine: false,
             draft_door: true,
             draft_software: Software::Paper,
             draft_version: None,
@@ -1099,6 +1102,16 @@ impl Shell {
     }
 
     pub fn create_server(&mut self) {
+        // Apple'ın onaylamadığı bir program kullanıcının bilgisi dışında inmesin.
+        if TRIAL
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.draft_software == Software::Facepunch && !l.draft_wine)
+        {
+            self.tell("Önce Wine'ın inmesine izin ver");
+            return;
+        }
         let name = self.take_text(Field::Name);
         let seed = self.take_text(Field::Seed).trim().to_owned();
         let Some(live) = &mut self.live else { return };
