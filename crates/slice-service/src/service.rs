@@ -113,6 +113,12 @@ pub struct Record {
     /// Bu takvimle yapılmış sıfırlama sayısı.
     #[serde(default)]
     pub wipes: u32,
+    /// Kullanıcının verdiği Rust ayarları; her açılışta oyuna yeniden verilir.
+    #[serde(default)]
+    pub rust: slice_proto::RustSettings,
+    /// Oyundan en son okunanlar.
+    #[serde(default)]
+    pub rust_seen: slice_proto::RustSettings,
 }
 
 fn paper() -> Software {
@@ -855,6 +861,8 @@ impl Service {
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
             Ask::PlanWipe { server, plan } => self.plan_wipe(&server, plan).await,
+            Ask::RustSettings { server } => self.rust_settings(&server).await,
+            Ask::SetRust { server, change } => self.set_rust(&server, change).await,
             Ask::Things { server } => self.things(&server).await,
             Ask::Places {
                 server,
@@ -948,6 +956,8 @@ impl Service {
             wipe_plan: None,
             wipe_at: None,
             wipes: 0,
+            rust: Default::default(),
+            rust_seen: Default::default(),
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -1039,10 +1049,14 @@ impl Service {
         record.world_size = data.record.world_size;
         record.wipe_plan.clone_from(&data.record.wipe_plan);
         (record.wipe_at, record.wipes) = (data.record.wipe_at, data.record.wipes);
+        record.rust.clone_from(&data.record.rust);
+        record.rust_seen.clone_from(&data.record.rust_seen);
         instance.save(&record)?;
         data.record = record;
         let state = data.state.clone();
         instance.set(&mut data, state);
+        drop(data);
+        self.rename_open_rust(instance);
         Ok(Reply::Done)
     }
 
