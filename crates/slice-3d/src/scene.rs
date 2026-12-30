@@ -260,18 +260,28 @@ pub const FAR_SIDE: i32 = 128;
 const ZONES: i32 = FAR_SIDE / SIDE;
 const CELL: i32 = 4;
 
+/// Vertex::spare: üstüne 2B harita karosu serilen yüz.
+const DRAPED: u8 = 3;
+
 /// 4×4 blokluk hücrelerin üst yüksekliği.
-pub struct Heights(Vec<i16>);
+pub struct Heights {
+    tops: Vec<i16>,
+    /// Parçada karo giydirilecek yüz var.
+    pub draped: bool,
+}
 
 impl Heights {
     pub fn empty() -> Self {
-        Self(Vec::new())
+        Self {
+            tops: Vec::new(),
+            draped: false,
+        }
     }
 
     fn top(&self, x: i32, z: i32) -> Option<i32> {
         let cells = FAR_SIDE / CELL;
         let at = z.rem_euclid(FAR_SIDE) / CELL * cells + x.rem_euclid(FAR_SIDE) / CELL;
-        let top = self.0[at as usize];
+        let top = self.tops[at as usize];
         (top != i16::MIN).then_some(i32::from(top))
     }
 }
@@ -321,7 +331,10 @@ impl Distant {
             solid_quads: piece.solid.len() as u32 / 4,
             low: low as f32,
             high: high as f32,
-            heights: Heights(heights),
+            heights: Heights {
+                tops: heights,
+                draped: piece.solid.iter().any(|v| v.spare == DRAPED),
+            },
         }
     }
 }

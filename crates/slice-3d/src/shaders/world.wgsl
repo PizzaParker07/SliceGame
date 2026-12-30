@@ -13,17 +13,20 @@ struct SolidOut {
     @location(4) @interpolate(flat, either) face: u32,
     @location(5) @interpolate(flat, either) fade: f32,
     @location(6) @interpolate(flat, either) kind: u32,
+    @location(7) @interpolate(flat, either) sheets: vec4<f32>,
 };
 
 @vertex
-fn vs_solid(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>) -> SolidOut {
+fn vs_solid(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>, @location(2) sheets: vec4<f32>) -> SolidOut {
     let c = unpack(word);
     var out: SolidOut;
     out.at = c.at + piece.xyz;
     // Pikselin onda biri kadar: ekler kapanır, gözle görülmez.
     out.at += c.outward * length(out.at - g.eye.xyz) * g.base.w * 0.00012;
     out.clip = g.view_proj * vec4(out.at, 1.0);
-    out.uv = c.uv;
+    // Giydirilen yüzde dokunun yeri köşenin parçadaki yeridir.
+    out.uv = select(c.uv, c.at.xz * SHEET / 128.0, c.kind == 3u);
+    out.sheets = sheets;
     out.tint = pow(c.tint, vec3(2.2));
     out.light = vec3(c.sky, c.lamp, c.ao);
     out.face = c.face;
@@ -57,11 +60,17 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var v = in;
     v.light = clamp(v.light, vec3(0.0), vec3(1.0));
     let size = vec2<f32>(textureDimensions(atlas));
-    let texel = textureSampleBias(atlas, atlas_sampler, v.uv / size, -0.6);
+    let sheet = v.kind == 3u;
+    let dx = dpdx(v.uv);
+    let dy = dpdy(v.uv);
+    let texel = select(textureSampleBias(atlas, atlas_sampler, v.uv / size, -0.6), vec4(1.0), sheet);
     if texel.a < 0.5 || v.at.y > g.offset.w || dissolved(v.fade, v.clip.xy) {
         discard;
     }
-    let albedo = texel.rgb * v.tint;
+    var albedo = texel.rgb * v.tint;
+    if sheet {
+        albedo = draped(albedo, v.uv, dx, dy, v.sheets, v.at.xz + g.offset.xz);
+    }
     let n = normal_of(v.face);
     let sky = v.light.x * v.light.x * (0.4 + 0.6 * v.light.x);
     let ao = mix(0.42, 1.0, v.light.z * (0.55 + 0.45 * v.light.z));
@@ -75,6 +84,10 @@ fn fs_solid(in: SolidOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var direct = 0.0;
     if facing * open > 0.0 {
         direct = facing * open * shadow(v.at, n);
+        if sheet {
+            // Karoda yamacın gölgesi zaten var; üstüne düşen gölge yarı güçte kalır.
+            direct = mix(facing * open, direct, 0.62);
+        }
     }
     let sun = g.light_color.rgb * direct * mix(1.0, ao, 0.35);
 

@@ -19,6 +19,7 @@ use crate::{
     atlas,
     camera::{FOV, View},
     detail::Detail,
+    drape::{Drapes, Sheet},
     scene::{Distant, FAR_SIDE, Packed, Place, Prepared},
     shadow::{self, Cascade},
     sky::Sky,
@@ -56,6 +57,25 @@ struct Globals {
     edge: Vec4,
     offset: Vec4,
     screen: Vec4,
+}
+
+/// Bir çizimin gölgelendiriciye giden satırı.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+struct Row {
+    /// Köşenin yeri ve belirişi.
+    at: Vec4,
+    /// Giydirilen karolar, `Drapes::row`.
+    sheets: Vec4,
+}
+
+impl Row {
+    fn bare(at: Vec4) -> Self {
+        Self {
+            at,
+            sheets: Vec4::NEG_ONE,
+        }
+    }
 }
 
 /// Bir kare için gereken her şey.
@@ -201,6 +221,8 @@ pub struct Renderer {
     targets: Option<Targets>,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
+    atlas: wgpu::TextureView,
+    drapes: Drapes,
     atlas_group: wgpu::BindGroup,
     linear: wgpu::Sampler,
     indices: wgpu::Buffer,
@@ -318,6 +340,11 @@ impl Layouts {
                 entries,
             })
         };
+        let sheets = wgpu::BindingType::Texture {
+            sample_type: SMOOTH_COLOR,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        };
         Self {
             globals: layout("kare", &[entry(0, Stage::VERTEX_FRAGMENT, UNIFORM)]),
             atlas: layout(
@@ -325,6 +352,9 @@ impl Layouts {
                 &[
                     entry(0, Stage::VERTEX_FRAGMENT, picture(SMOOTH_COLOR)),
                     entry(1, Stage::FRAGMENT, FILTER),
+                    entry(2, Stage::FRAGMENT, sheets),
+                    entry(3, Stage::FRAGMENT, sheets),
+                    entry(4, Stage::FRAGMENT, FILTER),
                 ],
             ),
             shadow: layout(
@@ -388,6 +418,7 @@ pub fn sources(detail: &Detail) -> [(&'static str, String); 4] {
                 common,
                 vertex,
                 read,
+                include_str!("shaders/drape.wgsl"),
                 include_str!("shaders/world.wgsl"),
             ]
             .concat(),
@@ -438,11 +469,11 @@ fn pipeline(device: &wgpu::Device, kind: Kind) -> wgpu::RenderPipeline {
         offset: 0,
         shader_location: 0,
     }];
-    let piece = [wgpu::VertexAttribute {
+    let piece = [0, 1].map(|i| wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x4,
-        offset: 0,
-        shader_location: 1,
-    }];
+        offset: i * size_of::<Vec4>() as u64,
+        shader_location: 1 + i as u32,
+    });
     let buffers = [
         Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Packed>() as u64,
@@ -450,7 +481,7 @@ fn pipeline(device: &wgpu::Device, kind: Kind) -> wgpu::RenderPipeline {
             attributes: &word,
         }),
         Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vec4>() as u64,
+            array_stride: size_of::<Row>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &piece,
         }),
@@ -835,12 +866,7 @@ impl Targets {
     }
 }
 
-fn atlas_group(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layouts: &Layouts,
-    atlas: &RgbaImage,
-) -> wgpu::BindGroup {
+fn atlas_view(device: &wgpu::Device, queue: &wgpu::Queue, atlas: &RgbaImage) -> wgpu::TextureView {
     let levels = atlas::levels(atlas);
     let map = texture(
         device,
@@ -876,19 +902,58 @@ fn atlas_group(
             },
         );
     }
+    plain(&map)
+}
+
+/// Atlasın ve giydirilen karoların bağı.
+fn atlas_group(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    atlas: &wgpu::TextureView,
+    drapes: &Drapes,
+) -> wgpu::BindGroup {
     // Yakında pikseller keskin, kopyalar arasında geçiş yumuşak.
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("atlas"),
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..Default::default()
     });
+    // Zemine yatık bakılır; yönlü süzme olmadan uzak karolar bulanırdı. Kenarda kendi pikselinde
+    // kalır, komşu karo aynı yerden sürer.
+    let sheet_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("giydirme"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    });
+    let sheets = drapes.views().unwrap_or_else(|| {
+        // Karo yokken yer tutan boş dizi.
+        let blank = texture(
+            device,
+            Paint {
+                label: "karo yok",
+                size: (1, 1),
+                layers: 2,
+                levels: 1,
+                samples: 1,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            },
+        );
+        [plain(&blank), plain(&blank)]
+    });
     group(
         device,
         "atlas",
         &layouts.atlas,
         &[
-            wgpu::BindingResource::TextureView(&plain(&map)),
+            wgpu::BindingResource::TextureView(atlas),
             wgpu::BindingResource::Sampler(&sampler),
+            wgpu::BindingResource::TextureView(&sheets[0]),
+            wgpu::BindingResource::TextureView(&sheets[1]),
+            wgpu::BindingResource::Sampler(&sheet_sampler),
         ],
     )
 }
@@ -955,6 +1020,8 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let white = RgbaImage::from_pixel(16, 16, image::Rgba([255; 4]));
+        let atlas = atlas_view(&device, &queue, &white);
+        let drapes = Drapes::default();
         let index_quads = 1 << 15;
         Ok(Self {
             globals_group: group(
@@ -963,7 +1030,9 @@ impl Renderer {
                 &layouts.globals,
                 &[globals.as_entire_binding()],
             ),
-            atlas_group: atlas_group(&device, &queue, &layouts, &white),
+            atlas_group: atlas_group(&device, &layouts, &atlas, &drapes),
+            atlas,
+            drapes,
             pipelines: Pipelines::new(&device, &layouts, &detail),
             shadows: Shadows::new(&device, &layouts, &detail),
             linear: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -981,7 +1050,7 @@ impl Renderer {
             index_quads,
             pieces: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("parçalar"),
-                size: 4096 * size_of::<Vec4>() as u64,
+                size: 4096 * size_of::<Row>() as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -1012,12 +1081,29 @@ impl Renderer {
         self.detail = detail;
     }
 
+    fn bind_atlas(&mut self) {
+        self.atlas_group = atlas_group(&self.device, &self.layouts, &self.atlas, &self.drapes);
+    }
+
+    /// Karoyu serer. Tam boyu tutulduysa `true`.
+    pub fn put_drape(&mut self, place: Place, sheet: &Sheet, eye: DVec3) -> bool {
+        if self.drapes.ready(&self.device) {
+            self.bind_atlas();
+        }
+        self.drapes.put(&self.queue, place, sheet, eye)
+    }
+
+    pub fn drapes(&mut self) -> &mut Drapes {
+        &mut self.drapes
+    }
+
     pub fn set_atlas(&mut self, atlas: &RgbaImage) {
         let most = self.device.limits().max_texture_dimension_2d;
         if atlas.width() == 0 || atlas.height() == 0 || atlas.width().max(atlas.height()) > most {
             return;
         }
-        self.atlas_group = atlas_group(&self.device, &self.queue, &self.layouts, atlas);
+        self.atlas = atlas_view(&self.device, &self.queue, atlas);
+        self.bind_atlas();
         self.shadows.cascades.clear();
     }
 
@@ -1081,7 +1167,7 @@ impl Renderer {
         shot: &Shot,
         anchor: DVec3,
         planes: &[Vec4],
-        rows: &mut Vec<Vec4>,
+        rows: &mut Vec<Row>,
     ) -> Vec<FarDraw> {
         let count = FAR_SIDE / slice_proto::solid::SIDE;
         let mut tiles: Vec<_> = self
@@ -1097,6 +1183,7 @@ impl Renderer {
             let shown = in_sight(planes, shot.view.eye, mesh.bounds(*place));
             let at = (far_corner(*place) - anchor).as_vec3();
             let first = draws.len();
+            let sheets = Vec4::from(self.drapes.row(*place));
             for (i, quads) in mesh.ready.zones.iter().enumerate() {
                 let i = i as i32;
                 let near = (place.0 * count + i % count, place.1 * count + i / count);
@@ -1123,7 +1210,10 @@ impl Renderer {
                     at.y -= EDGE_DROP;
                     state = 5.0;
                 }
-                let row = at.extend(state);
+                let row = Row {
+                    at: at.extend(state),
+                    sheets,
+                };
                 if let Some(last) = draws[first..].last_mut()
                     && rows.last() == Some(&row)
                     && (0..2).all(|k| last.quads[k].end == quads[k].start)
@@ -1168,6 +1258,7 @@ impl Renderer {
     pub fn clear(&mut self) {
         self.meshes.clear();
         self.far.clear();
+        self.drapes.clear();
         self.shadows.cascades.clear();
     }
 
@@ -1177,7 +1268,7 @@ impl Renderer {
 
     /// Parçaların belirişini ilerletir; sürüyorsa `true`.
     pub fn grow(&mut self, dt: f32) -> bool {
-        let mut busy = false;
+        let mut busy = self.drapes.grow(dt / APPEAR);
         for (place, mesh) in self.meshes.iter_mut().filter(|(_, m)| m.age < 1.0) {
             self.stale.push(mesh.bounds(*place));
             mesh.age = (mesh.age + dt / APPEAR).min(1.0);
@@ -1319,17 +1410,17 @@ impl Renderer {
             .enumerate()
             .map(|(i, place)| (*place, i as u32))
             .collect();
-        let mut rows: Vec<Vec4> = Vec::with_capacity(self.meshes.len() + self.far.len());
+        let mut rows: Vec<Row> = Vec::with_capacity(self.meshes.len() + self.far.len());
         for (place, mesh) in &self.meshes {
             let at = (corner_of(*place) - anchor).as_vec3();
             let (part, over_far) = self.presence(*place, mesh, shot.focus);
-            rows.push(if over_far {
+            rows.push(Row::bare(if over_far {
                 // Kaba parçanın üstüne serpilerek gelir; yükselirse iki kat zemin görünürdü.
                 at.extend(if part >= 1.0 { 1.0 } else { -part.max(0.001) })
             } else {
                 let left = (1.0 - part).powi(3);
                 (at - Vec3::Y * left * 12.0).extend(part * part * (3.0 - 2.0 * part))
-            });
+            }));
         }
         let far = self.far_draws(shot, anchor, &planes, &mut rows);
         let bytes: &[u8] = cast_slice(&rows);

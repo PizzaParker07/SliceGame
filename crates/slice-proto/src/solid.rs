@@ -27,7 +27,14 @@ pub struct Vertex {
     pub face: u8,
     /// Gök ışığı üst 4 bit, blok ışığı alt 4 bit.
     pub light: u8,
-    /// 1 su yüzeyi (akan ve duran), 2 ışık yayan yüz (lav, ateş, meşale, fener...), ötekiler 0.
+    /// Yüzün türü; yalnızca alt iki bit okunur.
+    ///
+    /// - 0: olağan yüz.
+    /// - 1: su yüzeyi (akan ve duran).
+    /// - 2: ışık yayan yüz (lav, ateş, meşale, fener...).
+    /// - 3: üstüne 2B harita karosu serilen zemin. Yalnızca 128 blokluk uzak parçanın `solid`
+    ///   listesinde. `uv` okunmaz, karodaki yer köşenin `x` ve `z`'sidir; `tint` karo gelene
+    ///   kadar görünür.
     pub spare: u8,
 }
 

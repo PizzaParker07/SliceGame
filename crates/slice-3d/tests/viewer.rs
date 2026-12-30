@@ -268,6 +268,85 @@ fn sloped_ground_has_no_pinholes() {
     }
 }
 
+/// Tek dörtgenlik düz parça; `spare` giydirme işareti.
+fn plate(spare: u8) -> Piece {
+    let at = [(0, 0), (0, 128), (128, 128), (128, 0)];
+    Piece {
+        solid: at
+            .map(|(x, z)| Vertex {
+                at: [x * 16, 0, z * 16],
+                uv: [8, 8],
+                tint: [120, 120, 120],
+                face: 3 | 3 << 3,
+                light: 0xF0,
+                spare,
+            })
+            .to_vec(),
+        clear: Vec::new(),
+    }
+}
+
+#[test]
+fn drapes_cover_marked_ground_the_right_way_up() {
+    let viewer = Viewer::start(SIZE);
+    viewer.set_quality(Quality::High);
+    viewer.animate(false);
+    viewer.jump(Pose {
+        pivot: DVec3::new(0.0, 0.0, 64.0),
+        yaw: 0.0,
+        pitch: 1.54,
+        distance: 170.0,
+        ..Pose::default()
+    });
+    for (x, z) in [(-1, 0), (0, 0), (0, -1), (-1, -1), (0, 1), (-1, 1)] {
+        // Sol yarı işaretsiz: karo verilse de boyanmaz.
+        viewer.put_far(x, z, plate(if x == 0 { 3 } else { 0 }));
+    }
+    let Some(before) = wait(&viewer, |f| f.settled) else {
+        return;
+    };
+    assert_eq!(viewer.wanted_drapes()[0], (0, 0));
+    assert!(viewer.wanted_drapes().iter().all(|(x, _)| *x == 0));
+    // Kuzeyi (üstü) kırmızı, güneyi mavi karo.
+    let sheet = image::RgbaImage::from_fn(512, 512, |_, y| {
+        image::Rgba(if y < 256 {
+            [220, 30, 30, 255]
+        } else {
+            [30, 30, 220, 255]
+        })
+    });
+    for z in -1..=1 {
+        viewer.put_drape(0, z, sheet.clone());
+        viewer.put_drape(-1, z, sheet.clone());
+    }
+    let after = wait(&viewer, |f| f.settled).expect("çizdi");
+    assert!(viewer.wanted_drapes().is_empty());
+    let [b, _, r, _] = after.image.get_pixel(200, 70).0;
+    assert!(r > b.saturating_add(60), "kuzey kırmızı olmalı: {r} {b}");
+    let [b, _, r, _] = after.image.get_pixel(200, 130).0;
+    assert!(b > r.saturating_add(60), "güney mavi olmalı: {r} {b}");
+    // Komşu karoların ışıması buraya da az vurur.
+    let same = |a: &Frame, b: &Frame, x, y| {
+        let [a, b] = [a, b].map(|f| f.image.get_pixel(x, y).0);
+        assert!((0..3).all(|c| a[c].abs_diff(b[c]) < 16), "{a:?} {b:?}");
+    };
+    same(&before, &after, 100, 100);
+
+    // Bırakılan karo yeniden istenir ve köşe rengi geri gelir.
+    viewer.drop_drape(0, 0);
+    let bare = wait(&viewer, |f| f.settled).expect("çizdi");
+    assert_eq!(viewer.wanted_drapes(), [(0, 0)]);
+    same(&bare, &before, 200, 130);
+    // Olmayan karo bir daha istenmez; `clear` eskisini unutur.
+    viewer.put_drape(0, 0, image::RgbaImage::new(0, 0));
+    wait(&viewer, |f| f.settled);
+    assert!(viewer.wanted_drapes().is_empty());
+    viewer.clear();
+    viewer.put_far(0, 0, plate(3));
+    wait(&viewer, |f| f.settled);
+    assert_eq!(viewer.wanted_drapes(), [(0, 0)]);
+}
+
 #[test]
 fn landing_glides_and_every_quality_draws() {
     let (viewer, _) = village(World::Overworld);

@@ -1,9 +1,9 @@
 //! Arayüzün gördüğü yüz ve çizim döngüsü.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
     },
@@ -18,6 +18,7 @@ use slice_proto::solid::{Piece, SIDE};
 use crate::{
     camera::{Mover, Pose, Steer, View},
     detail::{Quality, Tuner},
+    drape::{self, Sheet},
     guard::Guard,
     render::{Pending, Renderer, Shot},
     scene::{Distant, FAR_SIDE, Hit, Loaded, Place, Prepared, place_of},
@@ -95,6 +96,14 @@ pub struct Stats {
     pub quads: u32,
 }
 
+/// Serilmeyi bekleyen karo.
+struct Raw {
+    place: Place,
+    image: RgbaImage,
+    /// Hangi `clear`'dan sonra istendi; eski dünyanın karosu yenisine serilmez.
+    epoch: u64,
+}
+
 type Notify = Box<dyn Fn() + Send>;
 
 #[derive(Default)]
@@ -104,6 +113,9 @@ struct Shared {
     latest: Option<(Frame, View, u64)>,
     trouble: Option<String>,
     stats: Stats,
+    /// Verilen karolar; `true` tam boy (ya da orada karo yok, daha iyisi gelmez).
+    drapes: HashMap<Place, bool>,
+    epoch: u64,
     /// Parça istenecek merkez, bakış yönü ve yarıçap.
     focus: DVec3,
     ahead: DVec3,
@@ -128,6 +140,8 @@ pub struct Viewer {
     /// Arayüzün elindeki kare hangi bakıştan çizildi, görünümün boyutu ve kesit.
     seen: Mutex<(Option<View>, Size, Option<f64>)>,
     thread: Option<JoinHandle<()>>,
+    /// Karoları küçültüp hazırlayan iş parçacığı; ilk karoda açılır.
+    press: OnceLock<Sender<Raw>>,
 }
 
 fn far_place(at: DVec3) -> Place {
@@ -164,6 +178,7 @@ impl Viewer {
             shared,
             seen: Mutex::new((None, size, None)),
             thread,
+            press: OnceLock::new(),
         }
     }
 
@@ -229,7 +244,12 @@ impl Viewer {
 
     /// Bütün parçaları siler (başka dünyaya geçerken).
     pub fn clear(&self) {
-        lock(&self.shared).loaded = Loaded::default();
+        {
+            let mut shared = lock(&self.shared);
+            shared.loaded = Loaded::default();
+            shared.drapes.clear();
+            shared.epoch += 1;
+        }
         self.order(|s| {
             s.queue.clear();
             s.far_queue.clear();
@@ -309,6 +329,64 @@ impl Viewer {
             return f32::from(matches!(shared.loaded.near.get(&place), Some(Some(_))));
         }
         have as f32 / seen as f32
+    }
+
+    // --- Giydirme ---
+
+    /// Uzak parçanın üstüne serilecek 2B karo: `put_far` ile aynı adres, karonun üstü kuzey.
+    /// Yalnızca `spare`'i 3 olan yüzlere serilir; gelene kadar köşe rengi görünür. En iyisi
+    /// 512×512'dir. Orada karo yoksa boş (0×0) resim ver. Beklemez; küçültme başka iş
+    /// parçacığındadır.
+    pub fn put_drape(&self, x: i32, z: i32, image: RgbaImage) {
+        let place = (x, z);
+        let epoch = {
+            let mut shared = lock(&self.shared);
+            shared.drapes.insert(place, true);
+            shared.epoch
+        };
+        let press = self.press.get_or_init(|| {
+            let (send, inbox) = channel::<Raw>();
+            if let Some(orders) = self.orders.clone() {
+                let shared = self.shared.clone();
+                // Açılamazsa karolar serilmez, köşe renkleri kalır.
+                let _ = std::thread::Builder::new()
+                    .name("slice-3d-karo".into())
+                    .spawn(move || press(&inbox, &orders, &shared));
+            }
+            send
+        });
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        let raw = Raw {
+            place,
+            image,
+            epoch,
+        };
+        if press.send(raw).is_err() {
+            self.sent.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn drop_drape(&self, x: i32, z: i32) {
+        lock(&self.shared).drapes.remove(&(x, z));
+        self.order(move |s| s.renderer.drapes().drop((x, z)));
+    }
+
+    /// Karosu eksik uzak parçalar, yakından uzağa. Yaklaşılan yerin karosu tam boy tutulmadıysa
+    /// yeniden istenir. Giydirilecek yüzü olmayan dünyada (Minecraft) hep boştur.
+    pub fn wanted_drapes(&self) -> Vec<Place> {
+        let shared = lock(&self.shared);
+        let around = far_place(shared.focus);
+        let eye = shared.live.map(|(view, _)| view.eye);
+        let radius = shared.far_radius.min(drape::REACH);
+        missing(&shared, around, radius, FAR_SIDE, |place| {
+            let far = shared.loaded.far.get(&place);
+            let draped = matches!(far, Some(Some(heights)) if heights.draped);
+            let enough = match shared.drapes.get(&place) {
+                None => false,
+                Some(sharp) => *sharp || !eye.is_some_and(|eye| drape::is_close(place, eye)),
+            };
+            !draped || enough
+        })
     }
 
     // --- Hava ---
@@ -471,9 +549,39 @@ impl Viewer {
 impl Drop for Viewer {
     fn drop(&mut self) {
         // Kanal kapanınca döngü biter.
+        // Karo hazırlayan da kanalı tutar: önce o bırakılır, sıradaki karoları atlar.
+        lock(&self.shared).epoch += 1;
+        self.press.take();
         self.orders = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+/// Karoların küçültülmüş kopyalarını üretir; çizim iş parçacığına hazır verir.
+fn press(inbox: &Receiver<Raw>, orders: &Sender<Order>, shared: &Mutex<Shared>) {
+    for raw in inbox {
+        let fresh = move |shared: &Shared| shared.epoch == raw.epoch;
+        let sheet = fresh(&lock(shared))
+            .then(|| Sheet::new(&raw.image))
+            .flatten();
+        let place = raw.place;
+        let order = move |s: &mut Studio| {
+            let eye = s.mover.now.eye();
+            let held = |shared: &Shared| fresh(shared) && shared.drapes.contains_key(&place);
+            if !held(&lock(&s.shared)) {
+                return;
+            }
+            let Some(sheet) = sheet else {
+                s.renderer.drapes().drop(place);
+                return;
+            };
+            let sharp = s.renderer.put_drape(place, &sheet, eye);
+            lock(&s.shared).drapes.insert(place, sharp);
+        };
+        if orders.send(Order::Do(Box::new(order))).is_err() {
+            return;
         }
     }
 }
@@ -700,6 +808,18 @@ impl Studio {
         let gone: Vec<Place> = self.renderer.far_places().filter(|p| beyond(*p)).collect();
         for place in gone {
             self.renderer.drop_far(place);
+        }
+        shared.drapes.retain(|place, _| !beyond(*place));
+        let drapes = self.renderer.drapes();
+        let gone: Vec<Place> = drapes.places().filter(|p| beyond(*p)).collect();
+        for place in gone {
+            drapes.drop(place);
+        }
+        // Tam boyu yakındakine kaptıran karo yeniden istenebilsin.
+        for (place, sharp) in &mut shared.drapes {
+            if *sharp && drapes.lost_sharp(*place) {
+                *sharp = false;
+            }
         }
         let gone: Vec<Place> = self.renderer.places().filter(|p| far(*p)).collect();
         for place in gone {
