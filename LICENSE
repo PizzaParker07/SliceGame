@@ -1,0 +1,33 @@
+SliceGame
+Telif hakkı (c) 2026 PizzaParker07 (https://github.com/PizzaParker07). Tüm hakları saklıdır.
+
+Bu deponun içeriği (kaynak kodu, tasarımlar, belgeler, görseller ve sesler) telif hakkı
+sahibine aittir. Kodun herkese açık olarak görülebilmesi, kullanım izni vermez.
+
+Telif hakkı sahibinin önceden verilmiş yazılı izni olmadan bu içeriğin tamamını ya da bir
+bölümünü kopyalamak, değiştirmek, dağıtmak, satmak, başka bir üründe kullanmak ya da bundan
+türemiş bir çalışma yayımlamak yasaktır. GitHub Hizmet Koşulları'nın GitHub kullanıcılarına
+tanıdığı haklar (GitHub üzerinde görüntüleme ve çatallama) saklıdır.
+
+Üçüncü tarafların parçaları kendi lisanslarına tabidir ve bu koşulların dışındadır:
+crates/slice-seed/LICENSE-cubiomes, crates/slice-app/assets/icons/LICENSE,
+crates/slice-app/assets/fonts/Geist-OFL.txt ve paketteki LISANSLAR.txt.
+
+Yazılım "olduğu gibi" sunulur; hiçbir garanti verilmez.
+
+--------------------------------------------------------------------------------------------
+
+Copyright (c) 2026 PizzaParker07 (https://github.com/PizzaParker07). All rights reserved.
+
+The contents of this repository (source code, designs, documents, images and sounds) belong to
+the copyright holder. Public visibility of the code grants no licence to use it.
+
+Copying, modifying, distributing, selling, using in another product, or publishing derivative
+works of all or any part of this content is prohibited without the prior written permission of
+the copyright holder. The rights that the GitHub Terms of Service grant to GitHub users
+(viewing and forking on GitHub) are unaffected.
+
+Third-party parts are covered by their own licences, as listed in the files named above, and
+are not subject to these terms.
+
+The software is provided "as is", without warranty of any kind.

@@ -1,6 +1,6 @@
 # SliceGame
 
-Açık kaynak oyun sunucusu yöneticisi. Önce Minecraft, sonra Rust. Tamamı Rust dili, arayüz GPUI.
+Oyun sunucusu yöneticisi. Kod herkese açık görülür ama tüm hakları saklıdır (bkz. `LICENSE`). Önce Minecraft, sonra Rust. Tamamı Rust dili, arayüz GPUI.
 
 - Önce `docs/mimari.md` dosyasını oku. Crate sınırlarına uy.
 - Kod adları İngilizce; yorumlar, belgeler ve kullanıcıya görünen yazılar Türkçe.

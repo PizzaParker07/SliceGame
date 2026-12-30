@@ -1,8 +1,8 @@
 # SliceGame
 
-Birden fazla oyunu destekleyecek, açık kaynak oyun sunucusu yöneticisi. Önce Minecraft, sonra Rust. Arayüz native Rust ile, [GPUI](https://gpui.rs) üzerinde.
+Birden fazla oyunu destekleyen oyun sunucusu yöneticisi. Minecraft çalışıyor, Rust yapılıyor. Arayüz native Rust ile, [GPUI](https://gpui.rs) üzerinde.
 
-> **Durum:** Bu, sahte verilerle çalışan bir arayüz örneği. Henüz gerçek bir sunucu kurmaz veya yönetmez.
+> **Durum:** Geliştiriliyor. Minecraft sunucusu kurar, yönetir ve haritasını gösterir. Rust desteği henüz yok.
 
 ![Harita](docs/gorseller/harita.png)
 
@@ -34,6 +34,10 @@ Alttaki dock ile gezilir. Haritada sürükle ve tekerlekle yakınlaş; yüze tı
 - `crates/slice-proto`: Arayüz ile servisin ortak dili.
 - `crates/slice-map`, `tools/harita`: Rust oyunu için ilk denemeler. Uygulama kullanmaz.
 - `docs`: Mimari, görsel dil, tasarım taslakları ve kararlar.
+
+## Lisans
+
+Tüm hakları saklıdır; bkz. [LICENSE](LICENSE). Kod görülebilir ama izinsiz kullanılamaz, kopyalanamaz ve dağıtılamaz.
 
 ## Üçüncü taraf
 
