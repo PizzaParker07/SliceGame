@@ -47,3 +47,5 @@ NeoForge 1.20.1'den. Liste kaynaktan gelir; açılamayacağı bilinen sürüm g�
 `crates/slice-seed/tests/veri/<sürüm>.csv`: gerçek sunucuların ürettiği dünyalardan örneklenmiş
 hücreler (4 blokluk x, y, z ve biyom adı; 1.16.5'te sayısal kimlik). İlk satırda tohum. 1.21.1 NeoForge,
 1.20.1 Paper, 26.3 Paper, 26.4.1 ve 26.1.2 Vanilla, 1.16.5 Forge dünyasıdır.
+
+1.12.2, 1.7.10 ve 1.2.5 dosyaları Vanilla dünyalarındandır ve biçimi farklıdır: blok x, z ve sayısal biyom.

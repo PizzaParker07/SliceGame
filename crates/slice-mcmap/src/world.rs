@@ -18,6 +18,7 @@ use crate::blocks::{self, AIR};
 use crate::draw::{self, TILE};
 use crate::far;
 use crate::nbt::Broken;
+use crate::numbers::Registry;
 use crate::places::Places;
 use crate::png_file;
 use crate::region::{self, Header, ReadError, Region, Stamp};
@@ -26,9 +27,9 @@ use crate::surface::{self, Edit, Edits, Surface};
 use crate::{BlockChange, MAX_AREA, MAX_CHANGES, MAX_FRAMES, MAX_PIXELS, MAX_SCALE};
 
 /// Çizim değişince artır: eski önbellek geçersiz olur.
-const RENDER_VERSION: u64 = 5;
+const RENDER_VERSION: u64 = 6;
 /// 3B örme değişince artır: servisin sakladığı parçalar geçersiz olur.
-const SOLID_VERSION: u64 = 4;
+const SOLID_VERSION: u64 = 6;
 /// Bellekteki yüzey sayısı; biri yaklaşık 6 KB.
 const MAX_SURFACES: usize = 4096;
 /// Yakın karonun kenarı, blok.
@@ -62,6 +63,9 @@ struct State {
     levels: [HashMap<At, u64>; MAX_ZOOM as usize + 1],
     surfaces: HashMap<At, Kept>,
     clock: u64,
+    /// 1.12 ve öncesinde mod bloklarının numaraları; `level.dat` değişince yeniden okunur.
+    registry: Arc<Registry>,
+    level: Option<(Option<std::time::SystemTime>, u64)>,
 }
 
 pub struct Dimension {
@@ -274,6 +278,13 @@ impl Dimension {
 
     pub fn refresh(&self) -> Vec<(u8, At)> {
         let _one = lock(&self.refreshing);
+        let level = std::fs::metadata(self.world.join("level.dat")).ok();
+        let level = level.map(|meta| (meta.modified().ok(), meta.len()));
+        if lock(&self.state).level != level {
+            let registry = Arc::new(Registry::open(&self.world));
+            let mut state = lock(&self.state);
+            (state.registry, state.level) = (registry, level);
+        }
         let dir = region_dir(&self.world, self.kind);
         let (old_dir, stamps) = {
             let state = lock(&self.state);
@@ -536,12 +547,17 @@ impl Dimension {
         (found, whole)
     }
 
+    fn registry(&self) -> Arc<Registry> {
+        lock(&self.state).registry.clone()
+    }
+
     fn load(&self, region: &mut Region, chunk: At) -> Result<Option<Surface>, ReadError> {
+        let registry = self.registry();
         let Some(bytes) = region.chunk(chunk)? else {
             return Ok(None);
         };
         let read = || {
-            let chunk = surface::read(&bytes, chunk, self.kind)?;
+            let chunk = surface::read(&bytes, chunk, self.kind, &registry)?;
             chunk.map(|c| c.surface(&Edits::new())).transpose()
         };
         read().map_err(|_: Broken| ReadError::Broken)
@@ -587,6 +603,7 @@ impl Dimension {
         if !SOLID_AREA.contains(&x) || !SOLID_AREA.contains(&z) {
             return None;
         }
+        let registry = self.registry();
         let dir = region_dir(&self.world, self.kind);
         let corner = (x * 2 - 1, z * 2 - 1);
         let load = |region: &mut Region, at: At| {
@@ -597,7 +614,7 @@ impl Dimension {
             if bytes.len() > solid::MAX_CHUNK {
                 return Err(ReadError::Broken);
             }
-            let good = surface::read(&bytes, at, self.kind);
+            let good = surface::read(&bytes, at, self.kind, &registry);
             Ok(good
                 .map_err(|_| ReadError::Broken)?
                 .is_some()
@@ -612,7 +629,9 @@ impl Dimension {
         let mut chunks: [Option<surface::Chunk>; 16] = Default::default();
         for (at, _, bytes) in rows.iter().flatten() {
             let place = (at.1 - corner.1) * 4 + at.0 - corner.0;
-            chunks[place as usize] = surface::read(bytes, *at, self.kind).ok().flatten();
+            chunks[place as usize] = surface::read(bytes, *at, self.kind, &registry)
+                .ok()
+                .flatten();
         }
         solid::piece(&chunks, self.kind, atlas)
     }
@@ -664,6 +683,7 @@ impl Dimension {
             }
         }
 
+        let registry = self.registry();
         let chunks = down.flat_map(|z| across.clone().map(move |x| (x, z)));
         let dir = region_dir(&self.world, self.kind);
         // Chunk bir kez açılır; yüzeyi yalnızca değişikliği farklı olan kareler için hesaplanır.
@@ -672,7 +692,7 @@ impl Dimension {
                 return Ok(None);
             };
             let read = || {
-                let Some(chunk) = surface::read(&bytes, at, self.kind)? else {
+                let Some(chunk) = surface::read(&bytes, at, self.kind, &registry)? else {
                     return Ok(None);
                 };
                 let Some(edits) = edits.get(&at) else {
@@ -847,24 +867,36 @@ fn around(tile: At) -> impl Iterator<Item = At> {
 /// `from`'u yarıya küçültüp `to`'nun `(i, j)` çeyreğine yazar.
 fn shrink(from: &[u8], to: &mut [u8], (i, j): (usize, usize)) {
     const HALF: usize = TILE / 2;
-    for z in 0..HALF {
-        for x in 0..HALF {
+    let small = halve(from, TILE);
+    for (z, row) in small.as_chunks::<{ HALF * 4 }>().0.iter().enumerate() {
+        let at = ((j * HALF + z) * TILE + i * HALF) * 4;
+        to[at..at + row.len()].copy_from_slice(row);
+    }
+}
+
+/// Kare resmi yarı boyuta indirir; saydam pikseller rengi etkilemez.
+pub fn halve(from: &[u8], width: usize) -> Vec<u8> {
+    let half = width / 2;
+    let mut to = vec![0; half * half * 4];
+    for z in 0..half {
+        for x in 0..half {
             let mut sum = [0u32; 4];
             for (u, v) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let at = ((z * 2 + v) * TILE + x * 2 + u) * 4;
+                let at = ((z * 2 + v) * width + x * 2 + u) * 4;
                 let alpha = from[at + 3] as u32;
                 for (sum, value) in sum.iter_mut().zip(&from[at..at + 3]) {
                     *sum += *value as u32 * alpha;
                 }
                 sum[3] += alpha;
             }
-            let at = ((j * HALF + z) * TILE + i * HALF + x) * 4;
+            let at = (z * half + x) * 4;
             for c in 0..3 {
                 to[at + c] = sum[c].checked_div(sum[3]).unwrap_or(0) as u8;
             }
             to[at + 3] = (sum[3] / 4) as u8;
         }
     }
+    to
 }
 
 /// En yakın komşuyla `times` kat büyütür: pikseller keskin kalır.

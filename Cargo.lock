@@ -5435,6 +5435,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "slice-seed"
+version = "0.1.1"
+dependencies = [
+ "serde_json",
+ "slice-proto",
+ "zip",
+]
+
+[[package]]
 name = "slice-service"
 version = "0.1.1"
 dependencies = [
