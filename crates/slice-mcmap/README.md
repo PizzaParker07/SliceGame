@@ -121,6 +121,25 @@ Atlas özgünse 2B harita da dokuludur:
 - Önbellek hangi dokuyla çizildiğini bilir; `set_atlas` sonrası karolar kendiliğinden yenilenir ama
   `refresh` bunu bildirmez.
 
+## Tohum karosu
+
+```rust
+impl Guess for Tohum { /* surface(x0, z0, step, n) -> Vec<GuessColumn> */ }
+let png = guess_tile(&tohum, &map.atlas(), World::Overworld, 0, -1, 0); // Option<Vec<u8>>
+```
+
+Gezilmemiş yerlerin, tohumdan hesaplanan yüzeyden çizilmiş karosu. Zoom ızgarası ve boyut `tile` ile
+aynıdır. Hesabı `Guess`'i uygulayan yapar; `slice-mcmap` yalnızca çizer.
+
+- `GuessColumn`: yüzey biyomu, en üst katı bloğun yüksekliği (su altındaysa dibi; `VOID` boşluk) ve
+  varsa en üst sıvı bloğu. Nether'da sıvı lav sayılır.
+- `step` hep 4'ün katıdır, köşeler ona hizalıdır. Zoom 0'da kenarlıklarla 48×48, 1'de 80×80, uzakta
+  132×132 nokta istenir (zoom 2'de aralık 4 blok, 8'de 256).
+- Zoom 0 ve 1 gerçek karoların çizim kodundan geçer: aynı gölge, renk, su, özgün doku. Uzak zoom'lar
+  örnek başına tek renkle, aynı ortalamaya ayarlanmıştır.
+- Ağaç, çiçek ve otların yeri tahmin değildir; konuma bağlı dokudur. Yapılar çizilmez.
+- Karo diske saklanmaz.
+
 ## Komut satırı örnekleri
 
 ```sh
@@ -129,6 +148,7 @@ cargo run --release -p slice-mcmap --example harita -- /tmp/dunya cikti.png  # b
 cargo run --release -p slice-mcmap --example harita -- /tmp/dunya nether.png --dunya nether --alan -120 -75 240 150
 cargo run --release -p slice-mcmap --example hiz -- /tmp/dunya               # süre ölçer
 cargo run --release -p slice-mcmap --example sahne -- /tmp/kareler           # yıkılan ev, 12 kare
+cargo run --release -p slice-mcmap --example tohum -- tohum.png 0            # tahmin + gerçek yan yana
 cargo run --release -p slice-mcmap --example parca -- /tmp/dunya parca.png [--dokular KLASÖR] [--uzak 3] [--denetle] [--dokum]  # 3B parçaların basit görüntüsü
 ```
 

@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use slice_mcmap::{Atlas, BlockChange, Error, MAX_ZOOM, Map, Piece, Place, World};
+use slice_mcmap::{
+    Atlas, BlockChange, Error, Guess, GuessColumn, MAX_ZOOM, Map, Piece, Place, VOID, World,
+    guess_tile,
+};
 use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
 
@@ -2008,4 +2011,133 @@ fn old_texture_folders() {
         });
     }
     check(&folder, folder.0.join("eski"));
+}
+
+// ---- Tohum karosu ----
+
+/// Her yerde aynı sütun.
+struct Same(&'static str, i16, Option<i16>);
+
+impl Guess for Same {
+    fn surface(&self, x0: i32, z0: i32, step: u32, n: u32) -> Vec<GuessColumn<'_>> {
+        // Sözleşme: 4'ün katı aralık ve ona hizalı köşe.
+        assert!(step.is_multiple_of(4));
+        assert_eq!((x0 % step as i32, z0 % step as i32), (0, 0));
+        let column = GuessColumn {
+            biome: self.0,
+            ground: self.1,
+            water: self.2,
+        };
+        vec![column; (n * n) as usize]
+    }
+}
+
+fn guessed(guess: &dyn Guess, world: World, zoom: u8, x: i32, z: i32) -> Image {
+    Image::open(&guess_tile(guess, &Atlas::plain(), world, zoom, x, z).unwrap())
+}
+
+/// Resmin 8×8 bölmelerinin ortalama renkleri.
+fn blurred(image: &Image) -> Vec<[f32; 3]> {
+    let mut cells = vec![[0.0; 3]; 64];
+    for (i, pixel) in image.0.as_chunks::<4>().0.iter().enumerate() {
+        let cell = (i / 512 / 64) * 8 + i % 512 / 64;
+        (0..3).for_each(|c| cells[cell][c] += pixel[c] as f32 / 4096.0);
+    }
+    cells
+}
+
+#[test]
+fn guesses_look_like_the_real_world() {
+    let folder = Folder::new();
+    synth::overworld().write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    // Köyün olmadığı karolar: dere, orman, dağ.
+    for (x, z) in [(-2, -1), (-2, 0), (1, -1), (1, 0)] {
+        let real = blurred(&tile(&map, 0, x, z));
+        let guess = blurred(&guessed(&synth::Seed, World::Overworld, 0, x, z));
+        // Dünya x ±192'de biter: karonun gerçek yarısına bak.
+        let inside = |cell: usize| if x < 0 { cell % 8 >= 4 } else { cell % 8 < 4 };
+        let far = |cell: usize| {
+            let change = |c: usize| (real[cell][c] - guess[cell][c]).abs();
+            (change(0) + change(1) + change(2)) / 3.0
+        };
+        let all: Vec<f32> = (0..64).filter(|cell| inside(*cell)).map(far).collect();
+        let mean = all.iter().sum::<f32>() / all.len() as f32;
+        assert!(mean < 16.0, "{x} {z}: {mean}");
+    }
+}
+
+#[test]
+fn guess_tiles_meet_without_seams() {
+    // Zoom 1 tek parça çizilir; dört zoom 0 karosunun küçülmüşüyle aynıysa arada dikiş yoktur.
+    let up = guessed(&synth::Seed, World::Overworld, 1, -1, 0);
+    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let part = guessed(&synth::Seed, World::Overworld, 0, -2 + i, j);
+        for (x, z) in (0..256).flat_map(|z| (0..256).map(move |x| (x, z))) {
+            let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| part.at(x * 2 + a, z * 2 + b));
+            let mean = |c: usize| (four.iter().map(|p| p[c] as u32).sum::<u32>() / 4) as u8;
+            let at = up.at(x + i as usize * 256, z + j as usize * 256);
+            assert_eq!(at, [mean(0), mean(1), mean(2), 255]);
+        }
+    }
+    // Uzak karolar da komşusuyla sürer: sınırın iki yanındaki sütunlar birbirine yakındır.
+    let [west, east] = [4, 5].map(|x| guessed(&synth::Seed, World::Overworld, 3, x, 1));
+    let far = |a: [u8; 4], b: [u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c]) as u32).sum::<u32>();
+    let across: u32 = (0..512).map(|z| far(west.at(511, z), east.at(0, z))).sum();
+    let inside: u32 = (0..512)
+        .map(|z| far(west.at(300, z), west.at(301, z)))
+        .sum();
+    assert!(across < inside * 2 + 2000, "{across} {inside}");
+}
+
+#[test]
+fn guess_tiles_cover_every_world_and_zoom() {
+    let sea = Same("minecraft:ocean", 40, Some(62));
+    let nether = Same("minecraft:nether_wastes", 30, Some(31));
+    let void = Same("minecraft:the_end", VOID, None);
+    let island = Same("the_end", 60, None);
+    for zoom in 0..=MAX_ZOOM {
+        let water = guessed(&sea, World::Overworld, zoom, -3, 2).at(200, 200);
+        assert!(
+            water[2] > 100 && water[2] > water[0] + 50,
+            "{zoom} {water:?}"
+        );
+        let lava = guessed(&nether, World::Nether, zoom, 0, 0).at(200, 200);
+        assert!(lava[0] > 150 && lava[2] < 90, "{zoom} {lava:?}");
+        assert_eq!(guessed(&void, World::End, zoom, 0, 0).at(9, 9), [0; 4]);
+        assert_eq!(guessed(&island, World::End, zoom, 0, 0).at(9, 9)[3], 255);
+        // Aynı istek hep aynı resmi verir.
+        let again = |x| guess_tile(&synth::Seed, &Atlas::plain(), World::Overworld, zoom, x, 0);
+        assert!(again(1) == again(1) && again(1) != again(2));
+    }
+    // Bilinmeyen biyom da çizilir.
+    let odd = guessed(
+        &Same("mod:zorp_valley", 70, None),
+        World::Overworld,
+        0,
+        0,
+        0,
+    );
+    assert_eq!(odd.at(5, 5)[3], 255);
+}
+
+#[test]
+fn bad_guesses_are_refused() {
+    struct Short;
+    impl Guess for Short {
+        fn surface(&self, _: i32, _: i32, _: u32, _: u32) -> Vec<GuessColumn<'_>> {
+            Vec::new()
+        }
+    }
+    let atlas = Atlas::plain();
+    let ask = |guess: &dyn Guess, zoom, x| guess_tile(guess, &atlas, World::Overworld, zoom, x, 0);
+    assert!(ask(&Short, 0, 0).is_none() && ask(&Short, 4, 0).is_none());
+    let land = Same("plains", 70, None);
+    assert!(ask(&land, MAX_ZOOM + 1, 0).is_none());
+    assert!(ask(&land, 0, i32::MAX).is_none() && ask(&land, 8, i32::MIN).is_none());
+    // Uçlardaki yükseklikler taşmaz.
+    for height in [VOID + 1, -2048, 2048, i16::MAX] {
+        assert!(ask(&Same("forest", height, Some(i16::MAX)), 0, 0).is_some());
+        assert!(ask(&Same("badlands", height, Some(VOID)), 3, 0).is_some());
+    }
 }

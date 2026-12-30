@@ -20,6 +20,7 @@ mod biomes;
 mod blocks;
 mod draw;
 mod far;
+mod guess;
 mod model;
 mod nbt;
 mod numbers;
@@ -37,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 pub use atlas::Atlas;
+pub use guess::{Guess, GuessColumn, VOID, guess_tile};
 pub use slice_proto::solid::Piece;
 pub use slice_proto::{Place, World};
 
