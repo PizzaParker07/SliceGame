@@ -17,6 +17,8 @@ use crate::atlas::{Atlas, PIXELS};
 use crate::blocks::{self, AIR};
 use crate::draw::{self, TILE};
 use crate::far;
+use crate::guess::{self, Guess};
+use crate::guess_solid::Ground;
 use crate::nbt::Broken;
 use crate::numbers::Registry;
 use crate::places::Places;
@@ -576,6 +578,39 @@ impl Dimension {
         (!piece.solid.is_empty()).then_some(piece)
     }
 
+    /// Okunamayan ve olmayan chunk'ları tahminle tamamlar.
+    pub fn far_with(&self, atlas: &Atlas, at: At, guess: &dyn Guess) -> Option<Piece> {
+        let origin = guess::corner(at.0, at.1, draw::BLOCKS)?;
+        let (surfaces, _) = self.surfaces(around(at));
+        if self.kind != World::Overworld || around(at).all(|at| surfaces.contains_key(&at)) {
+            return self.far(atlas, at);
+        }
+        let terrain = guess::terrain(guess, self.kind, origin, draw::BLOCKS)?;
+        let piece = far::piece(at, atlas, |x, z| {
+            let real = surfaces.get(&(x, z)).map(|s| &**s);
+            real.or_else(|| terrain.get(&(x, z)))
+        });
+        (!piece.solid.is_empty()).then_some(piece)
+    }
+
+    /// Verilen chunk'lar için: biri kaydedilince değişir, hiçbiri olmasa da bir sayıdır.
+    fn stamp_of(&self, atlas: &Atlas, chunks: impl Iterator<Item = At>) -> u64 {
+        let state = lock(&self.state);
+        let start = blend(SOLID_VERSION, atlas.id);
+        chunks.fold(start, |hash, at| blend(hash, state.entry(at)))
+    }
+
+    pub fn far_stamp_with(&self, atlas: &Atlas, at: At) -> Option<u64> {
+        guess::corner(at.0, at.1, draw::BLOCKS)?;
+        Some(self.stamp_of(atlas, around(at)))
+    }
+
+    pub fn stamp_with(&self, atlas: &Atlas, x: i32, z: i32) -> Option<u64> {
+        guess::corner(x, z, slice_proto::solid::SIDE)?;
+        let chunks = (0..16).map(|i| (x * 2 - 1 + i % 4, z * 2 - 1 + i / 4));
+        Some(self.stamp_of(atlas, chunks))
+    }
+
     pub fn places(&self) -> Vec<Place> {
         lock(&self.places).read(&region_dir(&self.world, self.kind))
     }
@@ -599,7 +634,8 @@ impl Dimension {
         any.then_some(stamp)
     }
 
-    pub fn solid(&self, atlas: &Atlas, x: i32, z: i32) -> Option<Piece> {
+    /// `guess` verilirse olmayan chunk'lar onunla tamamlanır.
+    pub fn solid(&self, atlas: &Atlas, x: i32, z: i32, guess: Option<&dyn Guess>) -> Option<Piece> {
         if !SOLID_AREA.contains(&x) || !SOLID_AREA.contains(&z) {
             return None;
         }
@@ -632,6 +668,18 @@ impl Dimension {
             chunks[place as usize] = surface::read(bytes, *at, self.kind, &registry)
                 .ok()
                 .flatten();
+        }
+        let ground = match guess {
+            Some(guess) if chunks.iter().any(Option::is_none) => {
+                Ground::guess(guess, self.kind, x, z)
+            }
+            _ => None,
+        };
+        let blocks = ground.as_ref().map(Ground::palette);
+        if let (Some(ground), Some(blocks)) = (&ground, &blocks) {
+            for (i, chunk) in chunks.iter_mut().enumerate() {
+                chunk.get_or_insert_with(|| ground.chunk(i, blocks));
+            }
         }
         solid::piece(&chunks, self.kind, atlas)
     }

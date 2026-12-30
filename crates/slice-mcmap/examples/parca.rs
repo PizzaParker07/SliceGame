@@ -6,16 +6,18 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-#[path = "../tests/synth/rays.rs"]
-mod rays;
+#[path = "../tests/synth/mod.rs"]
+mod synth;
+use synth::rays;
 
 use slice_mcmap::{Atlas, Map, Piece, World};
 use slice_proto::solid::Vertex;
 
 const USAGE: &str = "Kullanım: parca <dünya klasörü> <çıktı.png> [--dunya overworld|nether|end]
              [--merkez X Z] [--yaricap PARÇA] [--uzaklik BLOK] [--don DERECE] [--egim DERECE]
-             [--dokular KLASÖR] [--uzak KARO]
+             [--dokular KLASÖR] [--uzak KARO] [--tohum]
 --uzak: çevreyi 128×128 blokluk kaba parçalarla doldurur.
+--tohum: `sentetik` dünyasının kaydedilmemiş yerlerini tohumdan tahminle tamamlar.
 --denetle: yukarıdan ve dört yandan 45° ışınlarla zeminde delik arar (yarıçap en az 3).
 --dokum: hangi doku kaç dörtgen tutuyor.";
 
@@ -32,7 +34,7 @@ fn main() -> Result<(), Failure> {
     let mut args = std::env::args().skip(1);
     let (world, target) = (args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?);
     let mut kind = World::Overworld;
-    let (mut check, mut count) = (false, false);
+    let (mut check, mut count, mut seed) = (false, false, false);
     let (mut textures, mut far) = (None, 0);
     let (mut centre, mut radius) = ([0i32, 0], 3);
     let (mut distance, mut turn, mut tilt) = (110.0f32, 35.0f32, 38.0f32);
@@ -53,6 +55,7 @@ fn main() -> Result<(), Failure> {
             "--don" => turn = value()?.parse()?,
             "--dokum" => count = true,
             "--denetle" => check = true,
+            "--tohum" => seed = true,
             "--uzak" => far = value()?.parse::<i32>()?.clamp(0, 32),
             "--dokular" => textures = Some(value()?),
             "--egim" => tilt = value()?.parse()?,
@@ -75,7 +78,11 @@ fn main() -> Result<(), Failure> {
     for z in pz - radius..=pz + radius {
         for x in px - radius..=px + radius {
             let start = Instant::now();
-            if let Some(piece) = map.solid(kind, x, z) {
+            let piece = match seed {
+                true => map.solid_with(&synth::Seed, kind, x, z),
+                false => map.solid(kind, x, z),
+            };
+            if let Some(piece) = piece {
                 times.push(start.elapsed());
                 sizes.push(piece.write().len());
                 pieces.push(([x * 32, z * 32], piece));
@@ -146,13 +153,19 @@ fn main() -> Result<(), Failure> {
     if far > 0 {
         let near: Vec<[i32; 2]> = pieces.iter().map(|(corner, _)| *corner).collect();
         let (tx, tz) = (centre[0].div_euclid(128), centre[1].div_euclid(128));
-        let (mut times, mut size) = (Vec::new(), 0);
+        let (mut times, mut size, mut most) = (Vec::new(), 0, 0);
         for z in tz - far..=tz + far {
             for x in tx - far..=tx + far {
                 let start = Instant::now();
-                if let Some(mut piece) = map.far(kind, x, z) {
+                let piece = match seed {
+                    true => map.far_with(&synth::Seed, kind, x, z),
+                    false => map.far(kind, x, z),
+                };
+                if let Some(mut piece) = piece {
                     times.push(start.elapsed());
-                    size += piece.write().len();
+                    let own = piece.write().len();
+                    size += own;
+                    most = most.max(own / 1024);
                     // Yakın parçası olan 32 blokluk karelerin kabası çizilmez.
                     let hide = |list: &mut Vec<Vertex>| {
                         let quads = list.as_chunks::<4>().0.iter();
@@ -178,7 +191,7 @@ fn main() -> Result<(), Failure> {
         if let (Some(middle), Some(worst)) = (times.get(times.len() / 2), times.last()) {
             let mean = size / times.len() / 1024;
             println!(
-                "{} uzak parça: ortanca {middle:.1?}, en kötü {worst:.1?}; ortalama {mean} KB",
+                "{} uzak parça: ortanca {middle:.1?}, en kötü {worst:.1?}; ortalama {mean} KB, en büyük {most} KB",
                 times.len()
             );
         }

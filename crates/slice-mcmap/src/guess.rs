@@ -57,14 +57,11 @@ pub fn guess_tile(
     x: i32,
     z: i32,
 ) -> Option<Vec<u8>> {
-    const FAR: i64 = 30_000_000;
-    let side = (BLOCKS as i64) << zoom.min(MAX_ZOOM);
-    let inside = |v: i32| (v as i64 * side).abs() <= FAR;
-    if zoom > MAX_ZOOM || !inside(x) || !inside(z) {
+    if zoom > MAX_ZOOM {
         return None;
     }
-    let side = side as i32;
-    let origin = (x * side, z * side);
+    let side = BLOCKS << zoom;
+    let origin = corner(x, z, side)?;
     let rgba = if zoom <= DETAILED {
         detailed(guess, atlas, world, origin, side)?
     } else {
@@ -73,8 +70,15 @@ pub fn guess_tile(
     png_file::encode(&rgba, TILE)
 }
 
+/// `side` blokluk ızgaradaki yerin köşesi; dünyanın dışındaysa `None`.
+pub(crate) fn corner(x: i32, z: i32, side: i32) -> Option<(i32, i32)> {
+    const FAR: i32 = 30_000_000;
+    let at = |v: i32| v.checked_mul(side).filter(|v| (-FAR..=FAR).contains(v));
+    Some((at(x)?, at(z)?))
+}
+
 /// Kare bir alanın örnekleri ve aralarının doldurulması.
-struct Samples<'a> {
+pub(crate) struct Samples<'a> {
     all: Vec<GuessColumn<'a>>,
     origin: (i32, i32),
     step: i32,
@@ -101,7 +105,7 @@ impl<'a> Samples<'a> {
     }
 
     /// Bloğun ait olduğu örnek. Sınırlar 4 blokluk kareler hâlinde durmasın diye biraz dalgalanır.
-    fn nearest(&self, x: i32, z: i32) -> &GuessColumn<'a> {
+    pub fn nearest(&self, x: i32, z: i32) -> &GuessColumn<'a> {
         &self.all[self.nearest_index(x, z)]
     }
 
@@ -119,7 +123,7 @@ impl<'a> Samples<'a> {
     }
 
     /// Dört örnek arasında doğrusal yükseklik. Boşluk komşuluğu kullanılmaz.
-    fn height(&self, x: f32, z: f32) -> f32 {
+    pub fn height(&self, x: f32, z: f32) -> f32 {
         let (u, v) = (
             (x - self.origin.0 as f32) / self.step as f32,
             (z - self.origin.1 as f32) / self.step as f32,
@@ -148,11 +152,11 @@ impl<'a> Samples<'a> {
 
 /// Ağaç: seyreklik (5×5 blokluk hücrede olasılık), yaprak, taç yarıçapı, gövde boyu.
 #[derive(Clone, Copy)]
-struct Tree {
+pub(crate) struct Tree {
     chance: f32,
-    leaves: &'static str,
+    pub leaves: &'static str,
     radius: i32,
-    trunk: i32,
+    pub trunk: i32,
 }
 
 const RED_CAP: &str =
@@ -239,6 +243,19 @@ fn tree(biome: &str) -> Option<Tree> {
     })
 }
 
+/// Çorak arazinin yatay renk kuşakları.
+pub(crate) fn band(height: i32) -> &'static str {
+    [
+        "terracotta",
+        "orange_terracotta",
+        "terracotta",
+        "yellow_terracotta",
+        "red_terracotta",
+        "orange_terracotta",
+        "white_terracotta",
+    ][height.rem_euclid(7) as usize]
+}
+
 /// Yüzey bloğu. `steep`: komşu bloğa göre yükseklik farkı; `r`: konuma bağlı 0..1.
 fn cover(world: World, biome: &str, height: i32, wet: bool, steep: f32, r: f32) -> &'static str {
     let name = short(biome);
@@ -295,15 +312,7 @@ fn cover(world: World, biome: &str, height: i32, wet: bool, steep: f32, r: f32) 
         _ if has("badlands") => {
             // Yatay renk kuşakları.
             if height > 78 || steep > 0.9 {
-                [
-                    "terracotta",
-                    "orange_terracotta",
-                    "terracotta",
-                    "yellow_terracotta",
-                    "red_terracotta",
-                    "orange_terracotta",
-                    "white_terracotta",
-                ][height.rem_euclid(7) as usize]
+                band(height)
             } else if has("wooded") && height > 72 {
                 if r > 0.5 {
                     "coarse_dirt"
@@ -362,13 +371,13 @@ fn plant(biome: &str, r: f32) -> Option<&'static str> {
 
 /// Aynı blok adını bir kez çözer; `Surface::looks` yerine bütün alanın ortak listesi.
 #[derive(Default)]
-struct Looks {
-    names: Vec<String>,
+pub(crate) struct Looks {
+    pub names: Vec<String>,
     known: HashMap<&'static str, (Style, u32)>,
 }
 
 impl Looks {
-    fn get(&mut self, name: &'static str) -> (Style, u32) {
+    pub fn get(&mut self, name: &'static str) -> (Style, u32) {
         *self.known.entry(name).or_insert_with(|| {
             let full = format!("minecraft:{name}");
             let style = blocks::parse(&full);
@@ -378,28 +387,33 @@ impl Looks {
     }
 }
 
-fn detailed(
+/// Tahminden kurulmuş yüzeyler, chunk konumuyla.
+pub(crate) type Terrain = HashMap<(i32, i32), Surface>;
+
+/// `origin`'den başlayan `side` blokluk alanın ve `draw::BORDER` blokluk çevresinin yüzeyi.
+pub(crate) fn terrain(
     guess: &dyn Guess,
-    atlas: &Atlas,
     world: World,
     origin: (i32, i32),
     side: i32,
-) -> Option<Vec<u8>> {
-    let from = (origin.0 - EDGE, origin.1 - EDGE);
-    let wide = side + 2 * EDGE;
-    let samples = Samples::take(guess, from, wide, STEP)?;
-    let mut looks = Looks::default();
-    let mut columns: Vec<Column> = Vec::with_capacity((wide * wide) as usize);
-    for z in from.1..from.1 + wide {
-        for x in from.0..from.0 + wide {
-            let r = draw::hash(x, z, 81);
-            columns.push(column(&samples, &mut looks, world, (x, z), r));
-        }
-    }
+) -> Option<Terrain> {
+    let area = Area::take(
+        guess,
+        world,
+        (origin.0 - EDGE, origin.1 - EDGE),
+        side + 2 * EDGE,
+    )?;
+    let Area {
+        samples,
+        mut looks,
+        mut columns,
+        from,
+        wide,
+    } = area;
     plant_trees(&samples, &mut looks, &mut columns, from, wide);
 
     // Çizen kod chunk ister: alanı 16'lık parçalara böl.
-    let mut chunks: HashMap<(i32, i32), Surface> = HashMap::new();
+    let mut chunks = Terrain::new();
     let first = [origin.0, origin.1].map(|v| (v - draw::BORDER) >> 4);
     let count = (side + 2 * draw::BORDER) / 16;
     for (i, j) in (0..count * count).map(|k| (k % count, k / count)) {
@@ -415,10 +429,50 @@ fn detailed(
         };
         chunks.insert((cx, cz), surface);
     }
+    Some(chunks)
+}
+
+/// Ağaçsız, blok blok bir alan.
+pub(crate) struct Area<'a> {
+    pub samples: Samples<'a>,
+    pub looks: Looks,
+    pub columns: Vec<Column>,
+    pub from: (i32, i32),
+    pub wide: i32,
+}
+
+impl<'a> Area<'a> {
+    pub fn take(guess: &'a dyn Guess, world: World, from: (i32, i32), wide: i32) -> Option<Self> {
+        let samples = Samples::take(guess, from, wide, STEP)?;
+        let mut looks = Looks::default();
+        let mut columns: Vec<Column> = Vec::with_capacity((wide * wide) as usize);
+        for z in from.1..from.1 + wide {
+            for x in from.0..from.0 + wide {
+                let r = draw::hash(x, z, 81);
+                columns.push(column(&samples, &mut looks, world, (x, z), r));
+            }
+        }
+        Some(Self {
+            samples,
+            looks,
+            columns,
+            from,
+            wide,
+        })
+    }
+}
+
+fn detailed(
+    guess: &dyn Guess,
+    atlas: &Atlas,
+    world: World,
+    origin: (i32, i32),
+    side: i32,
+) -> Option<Vec<u8>> {
+    let chunks = terrain(guess, world, origin, side)?;
     let find = |x, z| chunks.get(&(x, z));
-    let rgba = draw::area(origin, (side, side), atlas, draw::SCALE, find);
+    let mut rgba = draw::area(origin, (side, side), atlas, draw::SCALE, find);
     let mut width = side as usize * draw::SCALE;
-    let mut rgba = rgba;
     while width > TILE {
         rgba = world::halve(&rgba, width);
         width /= 2;
@@ -488,7 +542,7 @@ fn column(
 const GRID: i32 = 5;
 
 /// `from`'dan başlayan `wide` blokluk alanın ağaçları: gövdenin yeri ve ağaç.
-fn each_tree<'a>(
+pub(crate) fn each_tree<'a>(
     from: (i32, i32),
     wide: i32,
     biome: impl Fn(i32, i32) -> &'a str,
@@ -510,13 +564,19 @@ fn each_tree<'a>(
 
 impl Tree {
     /// Tacın blokları: yeri ve gövdenin dibinden yüksekliği. Ortası yüksek, kenarı alçaktır.
-    fn crown(&self, x: i32, z: i32, mut block: impl FnMut(i32, i32, i32)) {
+    pub fn crown(&self, x: i32, z: i32, mut block: impl FnMut(i32, i32, i32)) {
         let r = self.radius;
+        // Mantar şapkası düzdür: kahverengi tek kat, kırmızının ortası bir blok yüksek.
+        let rise = match self.leaves {
+            BROWN_CAP => 0,
+            RED_CAP => 1,
+            _ => 2,
+        };
         for (a, b) in (-r..=r).flat_map(|b| (-r..=r).map(move |a| (a, b))) {
             let corner = a.abs() == r && b.abs() == r;
             if !corner || draw::hash(x + a, z + b, 95) <= 0.35 {
                 let far = a.abs().max(b.abs());
-                block(x + a, z + b, self.trunk + (r - far).min(2));
+                block(x + a, z + b, self.trunk + (r - far).min(rise));
             }
         }
     }

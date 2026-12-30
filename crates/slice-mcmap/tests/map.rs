@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use slice_mcmap::{
     Atlas, BlockChange, Error, Guess, GuessColumn, MAX_ZOOM, Map, Piece, Place, VOID, World,
-    guess_tile,
+    guess_far, guess_near, guess_tile,
 };
 use slice_proto::solid::Vertex;
 use synth::{Format, Synth};
@@ -1746,19 +1746,21 @@ fn mod_folders_come_after_the_game() {
     );
 }
 
+fn plain_picture(atlas: &Atlas) -> synth::rays::Picture {
+    let (width, _, rgba) = sized(&atlas.png());
+    synth::rays::Picture {
+        width: width as usize,
+        rgba,
+    }
+}
+
 /// Hiçbir açıdan zeminin içinden gök görünmemeli.
 #[test]
 fn no_look_goes_through_the_ground() {
     let folder = Folder::new();
     synth::wilds().write(&folder.region("overworld"), Format::New);
     let map = folder.open();
-    let atlas = {
-        let (width, _, rgba) = sized(&map.atlas().png());
-        synth::rays::Picture {
-            width: width as usize,
-            rgba,
-        }
-    };
+    let atlas = plain_picture(&map.atlas());
     let mut pieces = Vec::new();
     for (x, z) in (-3..3).flat_map(|x| (-3..3).map(move |z| (x, z))) {
         let piece = map.solid(World::Overworld, x, z).unwrap();
@@ -2140,4 +2142,152 @@ fn bad_guesses_are_refused() {
         assert!(ask(&Same("forest", height, Some(i16::MAX)), 0, 0).is_some());
         assert!(ask(&Same("badlands", height, Some(VOID)), 3, 0).is_some());
     }
+}
+
+fn biggest(pieces: &[Piece]) -> usize {
+    pieces.iter().map(|p| p.write().len()).max().unwrap_or(0)
+}
+
+#[test]
+fn guessed_far_pieces_match_the_real_grid() {
+    let atlas = Atlas::plain();
+    let far = |guess: &dyn Guess, x, z| guess_far(guess, &atlas, World::Overworld, x, z);
+    // Düz su: tek tek 32 blokluk kareler.
+    let sea = far(&Same("ocean", 40, Some(62)), 3, -2).unwrap();
+    assert_eq!(faces(&sea.clear)[3], 128.0 * 128.0);
+    assert!(
+        sea.clear
+            .iter()
+            .all(|v| v.spare == 1 && v.at[1] == 63 * 16 - 2)
+    );
+    let plain = far(&Same("desert", 70, None), 0, 0).unwrap();
+    assert_eq!(faces(&plain.solid)[3], 128.0 * 128.0);
+    assert!(plain.solid.iter().all(|v| v.at[1] <= 71 * 16));
+
+    // Orman düz tepe gibi durmaz: taçlar zeminden yükselir, hepsi aynı boyda değildir.
+    let forests = ["forest", "dark_forest", "birch_forest", "taiga", "jungle"];
+    let forests: Vec<Piece> = forests
+        .into_iter()
+        .map(|name| far(&Same(name, 70, None), 0, 0).unwrap())
+        .collect();
+    for piece in &forests {
+        let tops = quads(&piece.solid).filter(|q| q[0].face & 7 == 3);
+        let heights: HashSet<i16> = tops.map(|q| q[0].at[1] / 16).collect();
+        assert!(heights.len() > 4 && heights.iter().any(|y| *y > 74));
+    }
+    let size = biggest(&forests);
+    assert!(size < 200 << 10, "{size}");
+    assert_eq!(Piece::read(&forests[0].write()).as_ref(), Some(&forests[0]));
+
+    for (world, x) in [
+        (World::Nether, 0),
+        (World::End, 0),
+        (World::Overworld, i32::MAX),
+        (World::Overworld, i32::MIN),
+    ] {
+        let land = Same("plains", 70, None);
+        assert!(guess_far(&land, &atlas, world, x, 0).is_none());
+        assert!(guess_near(&land, &atlas, world, x, 0).is_none());
+    }
+    assert!(far(&Same("plains", VOID, None), 0, 0).is_none());
+}
+
+#[test]
+fn guessed_near_pieces_are_made_of_blocks() {
+    let atlas = Atlas::plain();
+    let near = |guess: &dyn Guess| guess_near(guess, &atlas, World::Overworld, -4, 7);
+    let sand = near(&Same("desert", 70, None)).unwrap();
+    assert_eq!(faces(&sand.solid)[3], 1024.0);
+    // Komşusu da tahmindir: düz yerde yan yüz yoktur.
+    assert_eq!(faces(&sand.solid)[0], 0.0);
+    let sea = near(&Same("ocean", 50, Some(62))).unwrap();
+    assert_eq!(faces(&sea.clear)[3], 1024.0);
+    assert!(sea.clear.iter().all(|v| v.spare == 1));
+    // Dip de örülür.
+    assert_eq!(faces(&sea.solid)[3], 1024.0);
+
+    // Ağacın gövdesi yanlarda, tacı yukarıdadır.
+    let wood = near(&Same("forest", 70, None)).unwrap();
+    let names: HashSet<&str> = quads(&wood.solid)
+        .map(|q| {
+            let low = |i: usize| q.iter().map(|v| v.uv[i]).min().unwrap();
+            atlas.texture_at(low(0), low(1))
+        })
+        .collect();
+    assert!(names.iter().any(|n| *n == "Leaves"), "{names:?}");
+    assert!(names.iter().any(|n| *n == "Bark"), "{names:?}");
+
+    assert!(near(&Same("plains", VOID, None)).is_none());
+    // Uçlardaki yükseklikler taşmaz, belleği doldurmaz.
+    for height in [VOID + 1, -2048, 2048, i16::MAX] {
+        let _ = near(&Same("forest", height, Some(i16::MAX)));
+        let _ = near(&Same("badlands", height, Some(VOID)));
+        let _ = near(&Same("frozen_ocean", height, Some(height)));
+        let _ = guess_far(
+            &Same("jungle", height, None),
+            &atlas,
+            World::Overworld,
+            0,
+            0,
+        );
+    }
+}
+
+#[test]
+fn guesses_fill_the_edge_of_the_real_world() {
+    let folder = Folder::new();
+    let mut w = synth::overworld();
+    w.write(&folder.region("overworld"), Format::New);
+    let map = folder.open();
+    let (seed, world) = (&synth::Seed, World::Overworld);
+    // Dünya x 192'de biter: 128..256 karosunun yarısı gerçektir.
+    let half = map.far(world, 1, 0).unwrap();
+    assert_eq!(faces(&half.solid)[3] + faces(&half.clear)[3], 64.0 * 128.0);
+    let full = map.far_with(seed, world, 1, 0).unwrap();
+    let covered = |p: &Piece| {
+        let beds = quads(&p.clear).filter(|q| q[0].spare == 1).map(area);
+        faces(&p.solid)[3] - beds.sum::<f32>() + faces(&p.clear)[3]
+    };
+    assert_eq!(covered(&full), 128.0 * 128.0);
+    // Her yer kayıtlıysa tahmin kullanılmaz, hiçbir yer değilse yalnızca o vardır.
+    let atlas = map.atlas();
+    assert!(map.solid_with(seed, world, 2, 1) == map.solid(world, 2, 1));
+    assert!(map.solid_with(seed, world, 20, 20) == guess_near(seed, &atlas, world, 20, 20));
+    assert!(map.far_with(seed, world, 9, 9) == guess_far(seed, &atlas, world, 9, 9));
+    assert!(map.far_with(seed, World::Nether, 0, 0).is_none());
+    assert!(map.far_with(seed, world, i32::MAX, i32::MIN).is_none());
+    assert!(map.solid_with(seed, world, i32::MAX, i32::MIN).is_none());
+    assert!(map.stamp_with(world, i32::MAX, 0).is_none());
+
+    // Sınırın iki yanından bakınca arada delik yoktur. Dağlar yüksek: ışın yandan girmesin.
+    let pieces: Vec<_> = (0..81)
+        .map(|i| (2 + i % 9, -4 + i / 9))
+        .map(|(x, z)| {
+            let piece = map.solid_with(seed, world, x, z).unwrap();
+            ([x * 32, z * 32], piece)
+        })
+        .collect();
+    let picture = plain_picture(&atlas);
+    for look in synth::rays::LOOKS {
+        let holes = synth::rays::holes(&pieces, &picture, [192, 0], 64.0, look);
+        assert!(holes.is_empty(), "{look:?}: {} {:?}", holes.len(), holes[0]);
+    }
+
+    // Komşuya ilk chunk gelince kimlik değişir, uzaktakininki değişmez.
+    let stamps = |map: &Map| {
+        [
+            map.stamp_with(world, 6, 0),
+            map.far_stamp_with(world, 1, 0),
+            map.stamp_with(world, 20, 20),
+        ]
+    };
+    let before = stamps(&map);
+    assert!(before.iter().all(Option::is_some));
+    assert!(map.stamp(world, 6, 0).is_none());
+    w.set(190, 90, 1, "red_wool");
+    w.save(11, 0);
+    w.write(&folder.region("overworld"), Format::New);
+    map.refresh();
+    let after = stamps(&map);
+    assert!(before[0] != after[0] && before[1] != after[1] && before[2] == after[2]);
 }

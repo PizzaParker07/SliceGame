@@ -89,6 +89,18 @@ impl<'a> Block<'a> {
         (self.name, self.raw, self.listed.as_ptr())
     }
 
+    pub fn from_state(state: &'a numbers::State) -> Self {
+        let mut block = Self {
+            name: &state.name,
+            listed: &state.props,
+            ..Self::default()
+        };
+        for (key, value) in &state.props {
+            block.props.set(key, value);
+        }
+        block
+    }
+
     /// Eski dünyalarda çit ve cam levhanın bağlantısı kayıtlı değildir; komşudan bulunur.
     pub fn is_numeric(&self) -> bool {
         self.numeric
@@ -403,6 +415,49 @@ pub fn read<'a>(
         byte_biomes,
         world,
     }))
+}
+
+/// Dosyadan okunmayan, hesaplanmış bölüm; hücre sırası `y * 256 + z * 16 + x`.
+pub struct Made {
+    pub y: i32,
+    /// Paletteki yerleri, 4096 tane.
+    pub blocks: Vec<u16>,
+}
+
+impl<'a> Chunk<'a> {
+    /// `biomes`: sütun başına (`z * 16 + x`) biyom; bütün yüksekliklerde geçerlidir.
+    pub fn made(
+        sections: Vec<Made>,
+        palette: &[Block<'a>],
+        biomes: &[u8; 256],
+        world: World,
+    ) -> Self {
+        let mut sections: Vec<Section> = sections
+            .into_iter()
+            .map(|made| Section {
+                y: made.y,
+                blocks: Paletted {
+                    palette: palette.to_vec(),
+                    flat: made.blocks,
+                    ..Paletted::default()
+                },
+                biomes: Paletted {
+                    palette: (0..=u8::MAX).collect(),
+                    flat: biomes.repeat(16).into_iter().map(u16::from).collect(),
+                    ..Paletted::default()
+                },
+                block_light: &[],
+                sky_light: &[],
+            })
+            .collect();
+        sections.sort_by_key(|s| std::cmp::Reverse(s.y));
+        Self {
+            sections,
+            biomes: &[],
+            byte_biomes: &[],
+            world,
+        }
+    }
 }
 
 impl Chunk<'_> {
