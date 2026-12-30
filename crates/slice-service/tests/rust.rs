@@ -1060,10 +1060,12 @@ async fn updating_needs_every_server_closed_and_backed_up() {
     };
     assert!(b.service.answer(chosen).await.is_err());
 
+    assert_eq!(b.view(&first).outdated, None, "henüz bakılmadı");
     // Zaten güncel: ne yedek ne indirme.
     b.service.answer(update.clone()).await.unwrap();
     assert_eq!(b.work_done(&first).await, None);
     b.line(&first, "zaten güncel").await;
+    assert_eq!(b.view(&second).outdated, Some(false));
     assert_eq!(b.installs(), 1);
     assert!(b.backups(&first).await.is_empty());
 
@@ -1077,6 +1079,7 @@ async fn updating_needs_every_server_closed_and_backed_up() {
         "güncellenirken açıldı"
     );
     assert_eq!(b.work_done(&first).await, None);
+    assert_eq!(b.view(&second).outdated, Some(true));
     let states = b.until(&first, settled).await;
     assert_eq!(states.last(), Some(&State::Stopped), "{states:?}");
     assert_eq!(b.installs(), 2);
@@ -1085,6 +1088,7 @@ async fn updating_needs_every_server_closed_and_backed_up() {
         assert_eq!(backups.len(), 1);
         assert_eq!(backups[0].reason, BackupReason::BeforeUpdate);
         assert_eq!(b.view(id).version, "Rust", "eski sürüm yazıyor");
+        assert_eq!(b.view(id).outdated, Some(false));
         // Güncelleme kaydı geçersiz kıldıysa söylenir.
         fs::write(b.folder(id).join("sahte.txt"), "eski-kayit").unwrap();
         assert!(matches!(b.start(id).await, State::Running { .. }));

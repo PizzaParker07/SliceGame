@@ -88,7 +88,7 @@ Portlar:
 
 - Steam'deki en yeni yapı `+app_info_update 1 +app_info_print 258550` ile öğrenilir (`branches` → `public` → `buildid`), 4 saniye sürer. Valve'ın `UpToDateCheck` adresi işe yaramıyor: eski sürüme de "güncel" diyor.
 - `Update` bütün Rust sunucuları kapalıyken çalışır, önce her birinin yedeğini alır, biri alınamazsa güncellemez.
-- Altı saatte bir bakılır, yeni sürüm varsa bütün Rust sunucularının konsoluna uyarı yazılır. Kendiliğinden güncellenmez.
+- Saatte bir bakılır (ilki servis açıldıktan 15 saniye sonra). Yeni sürüm varsa `Server.outdated` yanar ve bütün Rust sunucularının konsoluna bir kez uyarı yazılır. Kendiliğinden güncellenmez.
 - **Güncelleme dünyayı sıfırlayabilir.** 2636'dan 2638'e geçerken kayıt biçiminin numarası 290'dan 291'e çıktı; oyun `...290.sav`'ı açmadı, yeni dünya kurdu. Dosya ve yedek duruyor ama yeni sürüm onları açamaz. Olunca konsola uyarı yazılır; öncesinden bilinemiyor.
 
 ## Sıfırlama (wipe)

@@ -158,6 +158,10 @@ pub struct Server {
     /// Sıradaki planlı sıfırlama. Geçmişte kalmışsa yapılmayı bekliyordur.
     #[serde(default)]
     pub wipe_at_ms: Option<u64>,
+    /// Rust: Steam'de daha yeni sürüm var; oyunu güncellenen oyuncular bu sunucuya giremez.
+    /// `None`: henüz bakılamadı.
+    #[serde(default)]
+    pub outdated: Option<bool>,
     #[serde(flatten)]
     pub state: State,
 }
@@ -1018,6 +1022,7 @@ mod tests {
             world_size: None,
             wipe: None,
             wipe_at_ms: None,
+            outdated: None,
         };
         let event = ToClient::Event {
             event: Event::Server { server },
