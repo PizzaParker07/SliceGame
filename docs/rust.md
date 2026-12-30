@@ -108,7 +108,7 @@ Portlar:
 | Harita resmi | `world.rendermap` | `map_<boy>_<tohum>.png`, sunucu klasörüne. Metre başına 1 nokta, kenarda 500 metre deniz |
 | Kayıt / yedek | `server.save`, `server.backup` | |
 
-`entity.find_entity` hem oyuncuyu (`assets/prefabs/player/player`), hem dolabı (`cupboard.tool.deployed`), hem araçları buluyor. **Konumlar için eklenti gerekmez.** Denemede oyuncu varlığını konsoldan ürettik; gerçek oyuncu henüz denenmedi. Boş listede `find_entity` yalnız başlık satırı döner.
+`entity.find_entity` hem oyuncuyu (`assets/prefabs/player/player`), hem dolabı (`cupboard.tool.deployed`), hem araçları buluyor. **Konumlar için eklenti gerekmez.** Denemede oyuncu varlığını konsoldan ürettik; gerçek oyuncu henüz denenmedi. Boş listede `find_entity` yalnız başlık satırı döner. Süzgeçsiz yazılırsa bütün varlıkları döker (binlerce satır).
 
 ### Servisin sordukları
 
@@ -122,9 +122,26 @@ Portlar:
 
 - `server.playerlistpos` bağlı oyuncuları yerleriyle verir, varlıkları taramaz (`SteamID DisplayName POS ROT`). **Dolu hâli gerçek oyuncuyla görülmedi**; üç kez okunamazsa `status` + `find_entity` yoluna geçilir.
 - `playerlist` alanları yayımlanmış örneklerden: `SteamID`, `DisplayName`, `Ping`, `ConnectedSeconds`, `Health`, `Address`... Oyuncunun IP adresi alınmaz.
+- WebSocket `ping`'ine yanıt vermez; ping atan istemci 40 saniyede bir kopar. Biz atmayız.
 - Sohbet: `Channel` 0 herkes, 1 takım, 2 sunucu (`say`; `UserId` 0).
 - `banid <kimlik> "ad" "neden"` → `Banned User: ...` ya da `... is already banned`. `unban` → `Unbanned User` ya da `... isn't banned`. `kick` bulamazsa `Player not found`; bulunca ne dediği görülmedi.
 - Yasaklar `server/dunya/cfg/bans.cfg` dosyasına yalnızca `server.writecfg` ya da `quit` ile yazılır; biz her değişiklikten sonra yazdırırız.
+
+### Araçlar, helikopterler, dolaplar
+
+`src/rustthings.rs`, `Ask::Things`. Adlar gerçek sunucuda üretilerek görüldü.
+
+| Süzgeç | Gelenler |
+|---|---|
+| `content/vehicles` | `cargoshiptest` (kargo gemisi), `minicopter.entity`, `scraptransporthelicopter`, `attackhelicopter.entity`, `2module_car_spawned.entity` (3, 4), `rowboat`, `rhib`, `rhib.deepsea`, `kayak`, `tugboat`, `ptboat`, `ptboat.deepsea`, `submarinesolo.entity`, `submarineduo.entity`, `ridablehorse`, `pedalbike`, `pedaltrike`, `motorbike`, `motorbike_sidecar`, `snowmobile`, `workcart.entity`, `magnetcrane.entity`, `mlrs.entity`, `batteringram.entity`, `siegetower.entity`, `catapult.entity`, `ballista.entity` |
+| `"npc/patrol helicopter"` | `patrolhelicopter` |
+| `cupboard.tool` | `cupboard.tool.deployed`, `...retro.deployed`, `...shockbyte.deployed` |
+| `npc/ch47` | `ch47.entity`, `ch47scientists.entity` |
+| `bradleyapc`, `hotairballoon`, `travellingvendor` | aynı ad |
+
+- Aracın kendisinin `parent` sütunu 0'dır; koltuk, depo ve motor ona bağlıdır, alınmaz. Gemideki bot gibi bağlı araçlar adından tanınır. Enkaz (`shreddable_...`) ve duran vagon (`....static`) alınmaz.
+- Yalnızca son 20 saniyede `Things` istendiyse sorulur. İlk istek bütün listeyi bekler (yarım saniye kadar), sonrakiler eldekini hemen alır. 44 bin varlıkta araçlar ve helikopter yaklaşık 8 saniyede, ötekiler 40 saniyede bir yenilenir; varlık arttıkça seyrekleşir.
+- 3000 metrede sorular açıkken ve kapalıyken ortalama kare hızı aynı kaldı (227 – 238), en düşüğü 235'ten 222'ye indi. Oyuncusuz sunucuda ölçüldü.
 
 ## Harita
 
@@ -138,4 +155,4 @@ Portlar:
 2. **Harita** (`claude/rust-map`, yeni crate `slice-rustmap`): `.map` okuyucu, 2B karo, sonra 3B arazi.
 3. **Arayüz**: ana sohbet.
 
-Sonraki adımlar: temizlik (wipe) ve takvimi, yedek, yasaklar ve ihbarlar, uMod/Carbon eklentileri, ayarlar.
+Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, uMod/Carbon eklentileri, ayarlar, Rust+ portunu isteyene açmak. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.

@@ -805,11 +805,7 @@ impl Service {
             } => self.ban(&server, &player, reason.as_deref()).await,
             Ask::Unban { server, player } => self.unban(&server, &player).await,
             Ask::Bans { server } => self.bans(&server).await,
-            // Rust servisi yazılana kadar boş.
-            Ask::Things { server } => {
-                self.instance(&server)?;
-                Ok(Reply::Things { things: Vec::new() })
-            }
+            Ask::Things { server } => self.things(&server).await,
             Ask::Places {
                 server,
                 world,

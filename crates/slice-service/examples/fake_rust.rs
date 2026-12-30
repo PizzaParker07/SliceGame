@@ -90,6 +90,15 @@ impl Game {
             "entity.find_entity player/player" => {
                 real(include_str!("../tests/veri-rust/find_player.jsonl"))
             }
+            "entity.find_entity content/vehicles" => {
+                real(include_str!("../tests/veri-rust/find_cargo.jsonl"))
+            }
+            "entity.find_entity cupboard.tool" => {
+                real(include_str!("../tests/veri-rust/find_cupboard.jsonl"))
+            }
+            _ if command.starts_with("entity.find_entity") => {
+                real(include_str!("../tests/veri-rust/find_heli.jsonl"))
+            }
             "world.monuments" => real(include_str!("../tests/veri-rust/monuments.jsonl")),
             "serverinfo" => real(include_str!("../tests/veri-rust/serverinfo.jsonl")),
             "server.writecfg" => {
