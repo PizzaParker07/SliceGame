@@ -32,6 +32,8 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 
 - `put_drape(x, z, resim)`: 128 metrelik zemin karosu (`slice-rustmap`'in `ground`'ı), adresi `put_far` ile aynı. `spare = 3` yüzlere serilir, yakın parçada da. `wanted_drapes()` eksikleri söyler; yaklaşılan yeri tam boy için yeniden isteyebilir.
 - Bellek sabittir: 256 yarı boy ve 48 tam boy karo, ~157 MB ekran kartı belleği. İlk karoya kadar ayrılmaz.
+- Düz renkli yüzün (`spare` 0) malzemesi `uv[0]`'dadır: 2 kaya (üç eksenli taş, yosun ve kar geçişi), 4 yaprak, ötekiler düz. Yalnızca içinde giydirilen yüz olan parçada okunur.
+- Parçadan taşan yol şeridi de 3 olabilir; karonun dışındaki piksel kendi `tint`'iyle çizilir.
 - Yakında karonun rengine göre ot, kum, kar ve taş dokusu üretilir; pikselden küçülen desen söner.
 
 ![Kıyı](ornekler/kiyi.jpg)

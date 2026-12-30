@@ -44,7 +44,7 @@ pub enum Status {
     Old,
 }
 
-enum Wait {
+pub enum Wait {
     History,
     Players,
     Inventory(SharedString),
@@ -58,6 +58,9 @@ enum Wait {
     Game,
     Textures,
     Things,
+    Framework,
+    PluginFile,
+    PluginSettings(String),
     Places(usize),
     Find(String, u32),
     Offer,
@@ -82,6 +85,8 @@ pub struct Live {
     /// Rust: araçlar, helikopterler, dolaplar.
     pub things: Vec<Thing>,
     pub show_things: bool,
+    /// Rust eklentileri.
+    pub mods: crate::carbon::Mods,
     /// Tohum haritası için kalan sorma hakkı (üç boyut birlikte).
     patience: u32,
     /// Yapıların en son sorulduğu alan.
@@ -193,6 +198,7 @@ impl Live {
             show_ban: false,
             things: Vec::new(),
             show_things: true,
+            mods: Default::default(),
             patience: PATIENCE,
             asked_places: [[0; 4]; 3],
             backups: Backups::default(),
@@ -231,7 +237,7 @@ impl Live {
             .find(|s| Some(&s.id) == self.current.as_ref())
     }
 
-    fn ask(&mut self, ask: Ask, wait: Wait) {
+    pub fn ask(&mut self, ask: Ask, wait: Wait) {
         let id = self.link.ask(ask);
         self.waits.insert(id, wait);
     }
@@ -671,6 +677,20 @@ impl Shell {
             }
             (Reply::Places { places }, Some(Wait::Places(dim))) => live.places[dim] = places,
             (Reply::Things { things }, Some(Wait::Things)) => live.things = things,
+            (Reply::Framework { framework }, Some(Wait::Framework)) => {
+                live.mods.framework = Some(framework);
+            }
+            (
+                Reply::PluginFile {
+                    plugin,
+                    replaces,
+                    sha256,
+                },
+                Some(Wait::PluginFile),
+            ) => live.mods.offered(plugin, replaces, sha256),
+            (Reply::PluginSettings { text, stamp }, Some(Wait::PluginSettings(file))) => {
+                live.mods.opened(file, &text, stamp);
+            }
             (Reply::Textures { textures }, Some(Wait::Textures)) => live.textures = Some(textures),
             (Reply::Allowed { names }, Some(Wait::Allowed)) => live.allowed = names,
             (Reply::Harms { recorder, harms }, Some(Wait::Harms)) => {
@@ -791,9 +811,14 @@ impl Shell {
                 work,
                 error,
             } if mine(&server) => {
+                let done = work.is_none();
                 live.plugins.work = work;
                 if let Some(error) = error {
                     self.tell(error);
+                }
+                // Kurulan ya da kaldırılan Carbon'un son hâli.
+                if done && self.on_rust() {
+                    self.ask_mods();
                 }
             }
             Event::Backups {
@@ -875,6 +900,7 @@ impl Shell {
             live.seed.clear();
             live.ban.clear();
             live.things.clear();
+            live.mods = Default::default();
             live.patience = PATIENCE;
             live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
@@ -909,6 +935,7 @@ impl Shell {
         self.picker = false;
         self.erasing = false;
         self.refreshing = false;
+        self.wipe_draft = Default::default();
         let Some(live) = &mut self.live else { return };
         live.current = Some(id.clone());
         live.setup = false;
@@ -958,6 +985,7 @@ impl Shell {
         (0..if rust { 1 } else { 3 }).for_each(|dim| live.ask_map(dim));
         if rust {
             self.dim = 0;
+            self.ask_mods();
             if !for_rust(self.page) {
                 self.page = Page::Map;
             }

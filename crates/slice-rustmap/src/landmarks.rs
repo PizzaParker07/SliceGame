@@ -10,7 +10,7 @@ use slice_proto::solid::{UNIT, Vertex};
 
 use crate::draw::{Rgb, dim};
 use crate::file::{Prefab, prefab_id};
-use crate::models::{facet, unit};
+use crate::models::{WHITE as WHITE_SKIN, facet, unit};
 
 type Point = [f32; 3];
 /// Eksen boyunca yer ve yarıçap.
@@ -146,7 +146,12 @@ impl Pen {
         let quad = quad.map(|p| self.place(p));
         // Parçanın sayıları 16 bittir: ±2047 metre, hep içeride.
         let inner = self.place(inner);
-        facet(&mut self.out, quad.map(|p| (p, colour)), Some(inner));
+        facet(
+            &mut self.out,
+            quad.map(|p| (p, colour)),
+            Some(inner),
+            WHITE_SKIN,
+        );
     }
 
     /// Eksen çevresinde dönel biçim. Dört kenarlısı kare kiriştir.

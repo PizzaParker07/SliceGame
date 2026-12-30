@@ -107,7 +107,7 @@ jobs:
       || contains(github.event.head_commit.message, '[paket]')
       || contains(github.event.head_commit.message, '[paket mac]') }}
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,37 +173,52 @@ jobs:
           path: target/goruntu
           if-no-files-found: ignore
           retention-days: 7
-      # Protokol 2 konuşan, /v1/retire'ı bilmeyen eski servis.
-      - name: Eski servisi derle
+      # Paket yukarıda yüklendi: bu düşerse de iner, ama iş kırmızı olur. Oyun Steam'den iner.
+      - name: Gerçek Rust sunucusu
         if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          git worktree add --detach target/eski-kaynak 65f891a2a69130272d8ad8f6078e871fa9c0b8f2
-          cargo build --locked -p slice-service --manifest-path target/eski-kaynak/Cargo.toml --target-dir target/eski
-      - name: Eski sürümden geçiş
-        if: ${{ !cancelled() }}
+        timeout-minutes: 20
         shell: pwsh
-        run: python tools/paket/gecis.py target/eski/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
-      # Yayımlanan 0.1.1 paketinin kaynağı. Artifact'ı indirmek ek yetki isterdi.
-      - name: 0.1.1 servisini derle
-        if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
-        shell: bash
-        run: |
-          git worktree add --detach target/011-kaynak bca53d414d3b3993c977dd1a28b83f48217ff13b
-          cargo build --locked -p slice-service --bins --examples --manifest-path target/011-kaynak/Cargo.toml --target-dir target/011
-      - name: 0.1.1'den geçiş
-        if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
-        shell: pwsh
-        run: python tools/paket/gecis.py target/011/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
-      # `fake_paper` bizim sahte sunucumuzdur, içinde Minecraft yoktur.
-      - name: Sunucu açıkken 0.1.1'den geçiş
-        if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
-        shell: pwsh
-        run: python tools/paket/gecis.py target/011/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe target/011/debug/examples/fake_paper.exe target/gecis/eski-surum.png
+        run: python tools/paket/rust_deneme.py target/deneme/SliceGame/slice-service.exe target/rust-gunluk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: goruntu-gecis-windows
+          name: gunluk-rust-windows
+          path: target/rust-gunluk
+          if-no-files-found: ignore
+          retention-days: 7
+      # Harita karosu serilmiş arazi, DX12 ile. Makinede ekran kartı yok, Windows'un yazılım
+      # çizicisi (WARP) çizer. Çizemezse düşer.
+      - name: 3B arazi
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: bash
+        env:
+          ADLAR: yakin
+          SIZE: 960x600
+        run: |
+          mkdir -p target/gecis
+          cargo run --release --locked -p slice-3d --example arazi -- target/gecis | tee target/gecis/arazi.txt
+          grep -q 'backend: "dx12"' target/gecis/arazi.txt
+      # Bir önceki sürümün (0.1.2) kaynağı: geçiş, sunucu kapalıyken ve açıkken. `fake_paper` bizim
+      # sahte sunucumuzdur, içinde Minecraft yoktur.
+      - name: Önceki sürümü derle
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          git worktree add --detach target/onceki-kaynak 10ab035a9dff5efcc85fdbbfaaed4b97453880db
+          cargo build --locked -p slice-service --bins --examples --manifest-path target/onceki-kaynak/Cargo.toml --target-dir target/onceki
+      - name: Önceki sürümden geçiş
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tools/paket/gecis.py target/onceki/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
+      - name: Sunucu açıkken önceki sürümden geçiş
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: python tools/paket/gecis.py target/onceki/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe target/onceki/debug/examples/fake_paper.exe target/gecis/eski-surum.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: goruntu-deneme-windows
           path: target/gecis
           if-no-files-found: ignore
           retention-days: 7

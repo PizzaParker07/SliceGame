@@ -374,12 +374,10 @@ impl Field {
                 let (from, to) = (edge(part), edge(part + 1.0));
                 for s in 0..2 {
                     let quad = [from[s], from[s + 1], to[s + 1], to[s]];
-                    // Yolun çizgileri de karodadır. Parçadan taşan şerit kendi renginde kalır.
-                    let whole = quad.iter().all(|p| self.inside(p[0], p[2]));
-                    let dress = if whole { DRESSED } else { 0 };
+                    // Yolun çizgileri de karodadır. Karodan taşan yeri çizen kendi rengiyle tamamlar.
                     piece
                         .solid
-                        .extend(quad.map(|p| vertex(p, colour, UP, WHITE, dress)));
+                        .extend(quad.map(|p| vertex(p, colour, UP, WHITE, DRESSED)));
                 }
             }
         }

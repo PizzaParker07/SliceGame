@@ -192,6 +192,8 @@ impl Plugins {
                         project: None,
                         newer: None,
                         waits,
+                        trouble: None,
+                        settings: false,
                     },
                     sha512: info.sha512,
                     queued: false,

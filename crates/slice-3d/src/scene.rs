@@ -44,12 +44,13 @@ pub struct Prepared {
 /// Bir dörtgenin köşeleri. Örücü eş yüzleri birleştirdiği için büyük yüzün kenarına küçüklerin
 /// köşesi denk gelir; oradaki yuvarlama farkından arka görünmesin diye gölgelendirici her köşeyi
 /// kıl payı dışarı iter. İtilecek yön `spare`'in üst altı bitinde taşınır.
-fn pack_quad(quad: &[Vertex; 4]) -> [Packed; 4] {
+///
+/// `draped`: Rust arazisi. Orada yüzler köşe paylaşır, itmek boşluk kapatmaz, açar.
+fn pack_quad(quad: &[Vertex; 4], draped: bool) -> [Packed; 4] {
     // Eğik üst yüz (arazi, akan su) komşusuyla köşe paylaşır, arada zaten boşluk yoktur; itilirse
-    // iki kenar başka yükseklikte kalır ve asıl delik o zaman açılır. Giydirilen arazinin düz
-    // dörtgeni de eğik komşusuna uysun.
+    // iki kenar başka yükseklikte kalır ve asıl delik o zaman açılır.
     let sloped = quad.iter().any(|v| v.at[1] != quad[0].at[1]);
-    if quad[0].spare == DRAPED || matches!(quad[0].face & 7, 2 | 3) && sloped {
+    if draped || matches!(quad[0].face & 7, 2 | 3) && sloped {
         return quad.map(|v| pack(&v));
     }
     let sum = [0, 1, 2].map(|axis| quad.iter().map(|v| i32::from(v.at[axis])).sum::<i32>());
@@ -83,6 +84,7 @@ impl Prepared {
         let solid = piece.solid.as_chunks::<4>().0;
         let clear = piece.clear.as_chunks::<4>().0;
         let mut cells = Cells::new(piece);
+        let draped = is_draped(piece);
         // Öbek anahtarı: karanlık, yön, 32 blokluk kat.
         let key = |quad: &[Vertex; 4]| {
             let low = quad.iter().map(|v| v.at[1]).min().unwrap_or(0);
@@ -126,12 +128,12 @@ impl Prepared {
             if !key.0 {
                 lit_quads = at + 1;
             }
-            vertices.extend(pack_quad(quad));
+            vertices.extend(pack_quad(quad, draped));
             cells.mark(quad, false);
         }
         let mut middles = Vec::with_capacity(clear.len());
         for quad in clear {
-            vertices.extend(pack_quad(quad));
+            vertices.extend(pack_quad(quad, draped));
             cells.mark(quad, true);
             let sum: Vec3 = quad.iter().map(|v| Vec3::from(v.at.map(f32::from))).sum();
             middles.push(sum / (4.0 * f32::from(UNIT)));
@@ -146,7 +148,7 @@ impl Prepared {
             low: low as f32,
             high: high as f32,
             cells,
-            draped: is_draped(piece),
+            draped,
         }
     }
 }
@@ -314,6 +316,7 @@ pub struct Distant {
 
 impl Distant {
     pub fn new(piece: &Piece) -> Self {
+        let draped = is_draped(piece);
         let mut vertices = Vec::with_capacity(piece.solid.len() + piece.clear.len());
         let mut zones: [[Range<u32>; 2]; (ZONES * ZONES) as usize] = Default::default();
         let cells = FAR_SIDE / CELL;
@@ -332,7 +335,7 @@ impl Distant {
             }
             for (_, i) in order {
                 let quad = &quads[i];
-                vertices.extend(pack_quad(quad));
+                vertices.extend(pack_quad(quad, draped));
                 if quad[0].face & 7 == 3 {
                     raise_heights(&mut heights, quad);
                 }
@@ -347,7 +350,7 @@ impl Distant {
             high: high as f32,
             heights: Heights {
                 tops: heights,
-                draped: is_draped(piece),
+                draped,
             },
         }
     }
@@ -622,7 +625,7 @@ mod tests {
     #[test]
     fn corners_point_away_from_the_middle() {
         let top = quad([[3, 65, 5], [3, 65, 6], [4, 65, 6], [4, 65, 5]], 3, 0xF0);
-        let ways = pack_quad(&top).map(|v| v[3] >> 26);
+        let ways = pack_quad(&top, false).map(|v| v[3] >> 26);
         // x, y, z ikişer bit: 1 artı, 2 eksi, 0 yok.
         assert_eq!(ways, [0b10_00_10, 0b01_00_10, 0b01_00_01, 0b10_00_01]);
     }

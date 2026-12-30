@@ -762,7 +762,14 @@ impl Service {
             | Ask::InstallPlugin { server, .. }
             | Ask::SwitchPlugin { server, .. }
             | Ask::UpdatePlugin { server, .. }
-            | Ask::DeletePlugin { server, .. } => self.instance(server).ok(),
+            | Ask::DeletePlugin { server, .. }
+            | Ask::Framework { server }
+            | Ask::InstallFramework { server, .. }
+            | Ask::RemoveFramework { server }
+            | Ask::ReadPlugin { server, .. }
+            | Ask::AddPlugin { server, .. }
+            | Ask::PluginSettings { server, .. }
+            | Ask::SavePluginSettings { server, .. } => self.instance(server).ok(),
             _ => None,
         };
         let result = self.carry_out(ask).await;
@@ -826,6 +833,13 @@ impl Service {
             Ask::SwitchPlugin { server, file, on } => self.switch_plugin(&server, file, on).await,
             Ask::UpdatePlugin { server, file } => self.update_plugin(&server, file),
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
+            Ask::Framework { .. }
+            | Ask::InstallFramework { .. }
+            | Ask::RemoveFramework { .. }
+            | Ask::ReadPlugin { .. }
+            | Ask::AddPlugin { .. }
+            | Ask::PluginSettings { .. }
+            | Ask::SavePluginSettings { .. } => Err("Rust eklentileri henüz hazır değil.".into()),
             Ask::DeleteBackup { server, backup } => self.delete_backup(&server, &backup),
             Ask::PlanBackups { server, plan } => self.plan_backups(&server, &plan),
             Ask::Kick {

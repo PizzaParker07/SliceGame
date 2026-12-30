@@ -9,7 +9,6 @@ mod synth;
 use std::time::{Duration, Instant};
 
 use slice_3d::{DVec3, Pose, Quality, Size, Viewer};
-use slice_proto::solid::{Piece, Vertex};
 use slice_rustmap::RustMap;
 use synth::{bytes, float, number, step, vector};
 
@@ -105,19 +104,32 @@ fn island() -> Vec<u8> {
     }
     number(16, 1, &mut road);
     bytes(4, &road, &mut out);
-    synth::wrap(&out)
-}
-
-/// Yakın parçanın 2 metrelik ızgaraya oturan arazisini giydirilecek diye işaretler; örücü işareti
-/// kendisi yazıyorsa bir şey değişmez.
-fn marked(mut piece: Piece) -> Piece {
-    for quad in piece.solid.as_chunks_mut::<4>().0 {
-        let land = |v: &Vertex| v.face & 7 == 3 && v.at[0] % 32 == 0 && v.at[2] % 32 == 0;
-        if quad.iter().all(land) {
-            quad.iter_mut().for_each(|v| v.spare = 3);
+    // Kayalar: karda karlı, kıyıda ve tepelerde gri.
+    for i in 0..420 {
+        let (x, z) = (
+            (hash(i, 1, 5) - 0.5) * METRES,
+            (hash(i, 2, 5) - 0.5) * METRES,
+        );
+        let y = height(x, z);
+        if y < 1.0 {
+            continue;
         }
+        let (folder, name) = match (z > 330.0, i % 3) {
+            (true, _) => ("coastal_rocks_large_arctic", "coastal_rocks_large_a"),
+            (_, 0) => ("v3_rock_formations_large", "rock_formation_a"),
+            (_, 1) => ("v3_rock_formations", "rock_formation_medium_b"),
+            _ => ("v3_rock_formations_small", "rock_formation_small_c"),
+        };
+        let path = format!("assets/bundled/prefabs/autospawn/decor/{folder}/{name}.prefab");
+        let mut one = Vec::new();
+        bytes(1, b"Decor", &mut one);
+        number(2, slice_rustmap::prefab_id(&path).into(), &mut one);
+        bytes(3, &vector([x, y, z]), &mut one);
+        bytes(4, &vector([0.0, hash(i, 3, 5) * 360.0, 0.0]), &mut one);
+        bytes(5, &vector([1.0, 1.0, 1.0]), &mut one);
+        bytes(3, &one, &mut out);
     }
-    piece
+    synth::wrap(&out)
 }
 
 fn main() {
@@ -151,7 +163,10 @@ fn main() {
         ("genis", 40.0, 60.0, 420.0, 0.5, 0.5, 0.42),
         ("orta", 40.0, 60.0, 130.0, 0.5, 0.5, 0.42),
         ("yakin", 60.0, 76.0, 22.0, 0.9, 0.35, 0.42),
-        ("yol", -40.0, 70.0, 45.0, 1.2, 0.4, 0.40),
+        ("yol", 100.0, 19.0, 60.0, 1.3, 0.7, 0.40),
+        // Uzaklığı eksi: en yakın büyük kaya.
+        ("kaya", 0.0, 300.0, -24.0, 0.6, 0.35, 0.42),
+        ("karlikaya", 0.0, -480.0, -24.0, 0.8, 0.4, 0.42),
         ("kar", 0.0, -520.0, 60.0, 0.3, 0.4, 0.42),
         // Güneyi verilmeyen: o boylamın güney kıyısı.
         ("kiyi", 0.0, f64::NAN, 42.0, 1.2, 0.42, 0.40),
@@ -169,6 +184,20 @@ fn main() {
             f64::from((0..1000).find(wet).expect("kıyı"))
         } else {
             south
+        };
+        let (x, south, distance) = if distance < 0.0 {
+            let rock = (0..420)
+                .map(|i| (hash(i, 1, 5) - 0.5, 0.5 - hash(i, 2, 5), i))
+                .map(|(x, z, i)| (f64::from(x * METRES), f64::from(z * METRES), i))
+                .filter(|(x, z, i)| height(*x as f32, -*z as f32) > 1.0 && i % 3 == 0)
+                .min_by(|a, b| {
+                    let away = |r: &(f64, f64, i32)| (r.0 - x).hypot(r.1 - south);
+                    away(a).total_cmp(&away(b))
+                })
+                .expect("kaya");
+            (rock.0, rock.1, -distance)
+        } else {
+            (x, south, distance)
         };
         viewer.set_quality(Quality::Low);
         viewer.set_hour(hour);
@@ -202,7 +231,7 @@ fn main() {
                 }
                 let near = viewer.wanted();
                 for (x, z) in &near {
-                    viewer.put(*x, *z, marked(map.solid(*x, *z).unwrap_or_default()));
+                    viewer.put(*x, *z, map.solid(*x, *z).unwrap_or_default());
                 }
                 let drapes = if sheets {
                     viewer.wanted_drapes()

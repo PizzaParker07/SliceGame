@@ -82,15 +82,17 @@ let zemin = map.ground(-1, 0);         // uzak parçaya giydirilecek karo: ağa�
 let doku = slice_rustmap::atlas();     // 32×16 PNG, bütün haritalarda aynı
 ```
 
-![slice-3d ile çizilmiş orman ve kar](../../docs/gorseller/rustmap-3b.jpg)
+![slice-3d ile çizilmiş, zemin karosu serili hâli](../../docs/gorseller/rustmap-3b.jpg)
 
 ![Önemli yerlerin siluetleri](../../docs/gorseller/rustmap-siluet.jpg)
 
 - Biçim `slice_proto::solid`; bir metre bir bloktur (1/16 birim).
 - Arazi eğik dörtgenlerdir (uzakta 4, yakında 2 metre), köşeleri gerçek yüksekliktedir. Yamacın ışığı
   köşe rengine pişirilir, güneş dönünce dönmez.
-- `spare` 3: bu yüze `ground` karosu serilir. Yakın ve uzak parçanın arazisinde ve parçadan taşmayan
-  yollarında vardır. Karo gelene kadar `tint` görünür.
+- `spare` 3: bu yüze `ground` karosu serilir. Yakın ve uzak parçanın arazisinde ve yollarında vardır.
+  Karo gelene kadar ve karonun dışına taşan yerde `tint` görünür.
+- `uv` malzemeyi söyler: `[2, 8]` kaya, `[4, 8]` yaprak ve çalı, `[8, 8]` ötekiler. Üçü de atlasta
+  beyazdır; dokuyu çizen taraf katar.
 - Yol ve ray ayrı şerittir; düğümü zeminden yüksekse köprü olur.
 - Ağaç, kaya ve buz `src/models.rs` içinde sayılardan üretilir, oyunun modeli değildir. Türü biyom
   seçer: çam, yapraklı, huş, yağmur ormanı ağacı, palmiye, kaktüs, çalı. Yerleri ve yarıçapları 2B
