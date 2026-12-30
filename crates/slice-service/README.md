@@ -72,34 +72,9 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - `/v1/servers/{server}/worlds/{world}/close/{x}/{z}.png`: 32×32 blokluk yakın karo, 512×512 PNG. Özgün dokular inmemişse 404. Zoom 0 karosu değişince içindeki 4×4 yakın karo da eskir.
 - `Ask::Places` ilk soruda bütün dünyayı okur, bağlantıdaki öteki istekleri bekletmez.
 
-### Arazi üretimi
+### Neden `save-all`?
 
-`src/explore.rs`. Araziyi oyun üretir: chunk'lar `forceload` ile yüklenir, bitince bırakılır. Gerekçe: [`docs/kesif.md`](../../docs/kesif.md).
-
-**Oyunu bekletme kuralı.** Bir adımı 60 saniye sürerse Vanilla kendini kapatır. Bu gerçekten yaşandı, şunlar bu yüzden böyledir (26.3'ün kodundan doğrulandı):
-
-- `forceload add`, hazır olmayan chunk'ı ana iş parçacığında bekler; iki chunk çevresi (5×5) arka planda üretilir. Bu yüzden her seferinde tek chunk, o da önceki adımda bitmiş ve hâlâ yüklü olanlardan zorlanır. Bekleten yalnızca en baştaki chunk'tır.
-- Konsolda biriken komutlar tek adımda çalışır. Yanıtı gelmeden ikinci `forceload add` yazılmaz.
-- `execute if block` da üretilmekte olan chunk'ı bekler, kullanılmaz. Bittiği `save-all` sonrası bölge dosyasından anlaşılır (`src/region.rs`).
-- `forceload` ve `save-all` yanıtı ölçülür: 1 sn'yi geçince genişlik yarıya iner ve iki katı kadar beklenir, 5 sn'yi geçince tek chunk'a inilir, 20 sn'yi geçince üretim durur ve nedeni konsola yazılır.
-- Üretim sürerken sunucu çöktüyse sonraki açılışta kendiliğinden sürmez.
-- Yavaşlık yüzünden durdurulduktan sonraki bir dakika içinde gelen `Explore`, nedeni söylenerek reddedilir.
-
-Hız:
-
-- Kimse yokken aynı anda en çok 16 chunk'ın çevresi üretilir, saniyede bir kaydedilir.
-- Oyuncu varken en çok 4, kayıt 5 saniyede bir. Oyunun adım süresi art arda on `seed` sorusuyla ölçülür (sağlıklısı 50 ms): 58 ms'yi geçince 1 chunk ve 10 sn, 100 ms'yi geçince 15 sn. Oyunun söylediği TPS dakikalık ortalama olduğu için kullanılmaz.
-- Zaten üretilmiş yerler atlanır.
-
-- Kullanıcının kendi `forceload`'ları baştan sorulur ve kaldırılmaz. Üretim sürerken eklenenler bilinmez; aynı yere denk gelirse kaldırılabilir.
-- Bizimkiler `slice-uretim.json`'da durur. Sunucu kapanırken `stop`'tan önce bırakılır, çökmüşse sonraki açılışta temizlenir.
-- Yeni dünyada doğuş çevresinin 128 bloku kendiliğinden üretilir; doğuş noktası `level.dat`'tan okunur. Yedek yüzünden yarıda kalırsa sonraki açılışta sürer.
-- Bu özellikten önce kurulmuş sunucuda ilk açılışta bir kez bakılır: doğuş çevresindeki chunk'ların yarısından azı bitmişse çevre yine üretilir.
-- Yedek üretimi durdurur ve üretim kendiliğinden devam etmez.
-- Chunk başına 16 KB boş yer aranır, yarıçap en çok 2048 bloktur.
-- Komutlar bizim konsolda görünmez, ama oyundaki yetkililerin sohbetine düşer (`sendCommandFeedback` açıksa) ve `logs/latest.log`'a yazılır.
-
-**Neden `save-all`?** Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir diske yazar, harita da o kadar geride kalırdı. Bu yüzden iki dakikada bir `save-all` yollanır. Kayıt ana iş parçacığını kısa süre meşgul ettiği için şu koşulların hepsi aranır:
+Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir diske yazar, harita da o kadar geride kalırdı. Bu yüzden iki dakikada bir `save-all` yollanır. Kayıt ana iş parçacığını kısa süre meşgul ettiği için şu koşulların hepsi aranır:
 
 - son beş dakikada haritaya bakılmış ve arayüz hâlâ bağlı,
 - en az bir oyuncu var (yoksa dünya pek değişmez),
@@ -112,6 +87,7 @@ Hız:
 
 - `NewServer.seed` sunucu kurulurken `server.properties` içindeki `level-seed` satırına yazılır. Oyun bunu yalnızca dünyayı kurarken okur; metin de olabilir (en çok 100 karakter).
 - `Server.seed` dünyanın gerçek tohumudur. Sunucu açılınca konsola `seed` yazılarak öğrenilir, `slice.json` içinde saklanır. Sunucu kapalıyken dünya dosyasından okunur: 26.x'te `data/minecraft/world_gen_settings.dat`, daha eskilerde `level.dat`.
+- SliceGame 0.1'in arazi üretiminden kalan `slice-uretim.json` varsa, içindeki chunk'lar sunucu açılınca `forceload remove` ile bırakılır ve dosya silinir (`src/leftover.rs`). Araziyi artık oyuna ürettirmeyiz, gerekçesi [`docs/tohum.md`](../../docs/tohum.md).
 - Dünya yokken `None`'dır; dünya silinip yeniden kurulursa yeniden öğrenilir.
 
 ## Sunucu türleri

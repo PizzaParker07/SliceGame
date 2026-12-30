@@ -337,8 +337,6 @@ impl Service {
         })
         .await?;
 
-        // Üretim sürerken dünya hiç durulmaz.
-        self.quiet_world(instance).await;
         let (input, version, players) = {
             let data = instance.lock();
             let open = open_for_backup(&data)?;

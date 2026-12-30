@@ -304,6 +304,7 @@ impl Maps {
         MapInfo {
             max_zoom: MAX_ZOOM,
             area: area.flatten(),
+            seeded: false,
             spawn: (world == World::Overworld)
                 .then(|| level::spawn(&world_folder(folder)?))
                 .flatten(),
@@ -383,10 +384,19 @@ impl Maps {
     }
 
     /// Dünya yoksa boş. İlk çağrı büyük dünyada uzun sürebilir.
-    pub fn places(&self, server: &ServerId, folder: &Path, world: World) -> Vec<Place> {
+    /// `area`: blok, `[x0, z0, x1, z1)`.
+    pub fn places(
+        &self,
+        server: &ServerId,
+        folder: &Path,
+        world: World,
+        [x0, z0, x1, z1]: [i32; 4],
+    ) -> Vec<Place> {
         let slot = self.slot(server);
         let found = slot.work(|| Some(self.open(server, &slot, folder)?.places(world)));
-        found.flatten().unwrap_or_default()
+        let mut found = found.flatten().unwrap_or_default();
+        found.retain(|place| (x0..x1).contains(&place.x) && (z0..z1).contains(&place.z));
+        found
     }
 
     /// Yakından uzağa bütün karoları önbelleğe çizer; uzak zoom istendiğinde altı hazır

@@ -254,14 +254,6 @@ pub async fn supervise(
                     if let Some(command) = watch.hold.take().and_then(Hold::stop) {
                         watch.send(command);
                     }
-                    // Zorla yüklenen chunk'lar dünyayla birlikte kaydedilmesin.
-                    for command in instance.explorer.farewell(instance.folder()) {
-                        watch.send(&command);
-                        // Yanıtı kimse beklemiyor, yalnızca konsolda görünmesin.
-                        let until = Instant::now() + stop_after;
-                        let (nobody, _) = oneshot::channel();
-                        watch.dialog.ask(rules::Expect::Forced, false, nobody, until);
-                    }
                     // Yer yoksa süre dolunca zorla kapatılır.
                     let _ = stdin.try_send("stop".into());
                     deadline = Some(Instant::now() + stop_after);
@@ -353,9 +345,6 @@ pub async fn supervise(
     })
     .await;
     instance.mark_saving_off(false);
-    if deadline.is_some() && !killed {
-        instance.explorer.after_stop(instance.folder());
-    }
     instance.set_players(Vec::new());
     end_state(&watch, status.ok(), deadline.is_some())
 }
