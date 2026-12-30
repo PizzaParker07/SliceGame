@@ -35,6 +35,9 @@ const PACKAGE: &str = if cfg!(windows) {
 /// GitHub anahtarsız saatte 60 soruya izin verir.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
+/// Ekran ağı bundan çok beklemez; ağ yokken kurulu sürüm yine görünsün.
+const PATIENCE: Duration = Duration::from_secs(3);
+
 /// Kurulabilecek paket. Kullanıcıya sürümü gösterilir, kurulurken özeti tutmalıdır.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
@@ -236,7 +239,7 @@ impl Service {
                 })
             }
             Ask::Framework { .. } => {
-                let latest = self.web().carbon().await.ok();
+                let latest = self.carbon_offer().await;
                 Ok(Reply::Framework {
                     framework: Framework {
                         name: NAME.into(),
@@ -369,6 +372,19 @@ impl Service {
                     .into(),
             ),
         }
+    }
+
+    /// Ekranda gösterilecek sürüm. Yanıt gecikirse son bilinen; soru arkada sürer, sonraki
+    /// açılışa yetişir. Kurarken yeniden sorulduğu için eski bilgi yanlış paket kurdurmaz.
+    async fn carbon_offer(&self) -> Option<Offer> {
+        let service = self.clone();
+        let asked = tokio::spawn(async move { service.web().carbon().await });
+        if let Ok(Ok(Ok(offer))) = tokio::time::timeout(PATIENCE, asked).await {
+            return Some(offer);
+        }
+        let kept = self.web().carbon.lock();
+        let kept = kept.unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref().map(|(_, offer)| offer.clone())
     }
 
     async fn install_carbon(&self, job: &Arc<Job>, version: &str) -> Result<()> {
