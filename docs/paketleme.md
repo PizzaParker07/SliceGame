@@ -1,6 +1,15 @@
 # Paketleme
 
-Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. `claude/slice-paket` dalına her gönderimde ya da Actions sayfasından elle çalışır. Paketler çalışmanın (run) sayfasındaki "Artifacts" bölümündedir ve GitHub'a girmiş olmayı ister.
+Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. Depo gizli olduğu için dakikalar kotadan düşer; bu yüzden yalnız `claude/slice-paket` dalına gönderilen son commit'in iletisi isteyince çalışır:
+
+| İletide | Ne çalışır |
+|---|---|
+| `[paket]` | Windows paketi |
+| `[paket mac]` | Windows ve iki Mac paketi |
+| `[test]` | Uzun testler, Windows'ta |
+| `[test mac]` | Uzun testler, Windows'ta ve iki Mac'te |
+
+İkisi birlikte yazılabilir. Yeni istek süreni iptal eder. Paketler çalışmanın (run) sayfasındaki "Artifacts" bölümünde 7 gün durur; indirmek depoya erişim ister.
 
 | Paket | Kime |
 |---|---|

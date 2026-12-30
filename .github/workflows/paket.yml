@@ -1,12 +1,38 @@
 name: Paket
 
+# Depo gizli: dakikalar kotadan düşer, Mac dakikası Linux'unkinin on katıdır. Bu yüzden iş yalnız
+# commit iletisi isteyince başlar:
+#   [paket]      Windows paketi
+#   [paket mac]  Windows ve iki Mac paketi
+#   [test]       uzun testler, Windows'ta
+#   [test mac]   uzun testler, Windows'ta ve iki Mac'te
 on:
   push:
     branches: [claude/slice-paket]
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Mac'te de
+        type: boolean
+        default: false
+      test:
+        description: Uzun testler de
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+# Yeni istek süreni iptal eder. İsteksiz gönderim kendi grubundadır, süren paketi iptal etmez.
+concurrency:
+  group: >-
+    paket-${{ (github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[paket]')
+      || contains(github.event.head_commit.message, '[paket mac]')
+      || contains(github.event.head_commit.message, '[test]')
+      || contains(github.event.head_commit.message, '[test mac]'))
+      && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: never
@@ -14,6 +40,7 @@ env:
 jobs:
   mac:
     name: macOS (${{ matrix.name }})
+    if: ${{ inputs.mac || contains(github.event.head_commit.message, '[paket mac]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,21 +91,30 @@ jobs:
           name: SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}
           path: target/paket/*.zip
           if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: goruntu-mac-${{ matrix.name }}
           path: target/goruntu
           if-no-files-found: ignore
+          retention-days: 7
 
   windows:
     name: Windows
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[paket]')
+      || contains(github.event.head_commit.message, '[paket mac]') }}
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Geçiş denemeleri eski sürümleri derler. Kimlik sonraki adımlara bırakılmadığı ve depo
+          # gizli olduğu için sonradan `git fetch` olmaz; geçmiş burada gelir.
+          fetch-depth: 0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -129,19 +165,20 @@ jobs:
           name: SliceGame-${{ env.SURUM }}-windows-x64
           path: target/paket/*.zip
           if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: goruntu-windows
           path: target/goruntu
           if-no-files-found: ignore
+          retention-days: 7
       # Protokol 2 konuşan, /v1/retire'ı bilmeyen eski servis.
       - name: Eski servisi derle
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          git fetch --depth 1 origin 65f891a2a69130272d8ad8f6078e871fa9c0b8f2
-          git worktree add --detach target/eski-kaynak FETCH_HEAD
+          git worktree add --detach target/eski-kaynak 65f891a2a69130272d8ad8f6078e871fa9c0b8f2
           cargo build --locked -p slice-service --manifest-path target/eski-kaynak/Cargo.toml --target-dir target/eski
       - name: Eski sürümden geçiş
         if: ${{ !cancelled() }}
@@ -152,8 +189,7 @@ jobs:
         if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
         shell: bash
         run: |
-          git fetch --depth 1 origin bca53d414d3b3993c977dd1a28b83f48217ff13b
-          git worktree add --detach target/011-kaynak FETCH_HEAD
+          git worktree add --detach target/011-kaynak bca53d414d3b3993c977dd1a28b83f48217ff13b
           cargo build --locked -p slice-service --bins --examples --manifest-path target/011-kaynak/Cargo.toml --target-dir target/011
       - name: 0.1.1'den geçiş
         if: ${{ !cancelled() && env.SURUM != '0.1.1' }}
@@ -170,14 +206,21 @@ jobs:
           name: goruntu-gecis-windows
           path: target/gecis
           if-no-files-found: ignore
+          retention-days: 7
 
   # Paketi bekletmesin diye ayrı iş; hata ayıklama derlemesi zaten başka bir derlemedir.
   test:
     name: Test (${{ matrix.runner }})
+    if: >-
+      ${{ inputs.test
+      || contains(github.event.head_commit.message, '[test]')
+      || contains(github.event.head_commit.message, '[test mac]') }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel, windows-2025]
+        runner: >-
+          ${{ fromJSON((inputs.mac || contains(github.event.head_commit.message, '[test mac]'))
+          && '["windows-2025", "macos-15", "macos-15-intel"]' || '["windows-2025"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -210,3 +253,4 @@ jobs:
           name: goruntu-3b-${{ matrix.runner }}
           path: goruntu-3b
           if-no-files-found: ignore
+          retention-days: 7
