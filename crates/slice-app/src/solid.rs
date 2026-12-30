@@ -453,6 +453,7 @@ impl Shell {
                 keys(this, &e.keystroke.key, false);
                 keys(this, "shift", e.keystroke.modifiers.shift);
             }))
+            .children(self.thing_pins())
             .children(self.place_pins(cx))
             .children(self.markers(cx))
             .children(self.party(cx))

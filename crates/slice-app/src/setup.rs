@@ -814,15 +814,41 @@ impl Shell {
                 .child(note(
                     "Rust güncellenince oyuncular eski sunucuya giremez. Bütün Rust sunucuların kapalı olmalı; önce hepsinin yedeği alınır.",
                 ))
-                .child(
-                    calm("refresh", "Steam'den güncelle").on_click(cx.listener(|this, _, _, cx| {
-                        this.order(|server| Ask::Update {
-                            server,
-                            version: None,
-                        });
-                        cx.notify();
-                    })),
-                )
+                .when(!self.refreshing, |d| {
+                    d.child(calm("refresh", "Steam'den güncelle").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.refreshing = true;
+                            cx.notify();
+                        },
+                    )))
+                })
+                .when(self.refreshing, |d| {
+                    d.child(
+                        bold(
+                            15.5,
+                            "Bazı güncellemeler dünyayı sıfırlar: evler ve eşyalar gider, eski yedek de yeni sürümde açılmaz. Bunu önceden bilemiyoruz.",
+                        )
+                        .text_color(c(AMBER)),
+                    )
+                    .child(
+                        pill("refresh-now", "Anladım, güncelle", c(RED), gpui::white())
+                            .relative()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refreshing = false;
+                                this.order(|server| Ask::Update {
+                                    server,
+                                    version: None,
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(calm("refresh-not", "Vazgeç").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.refreshing = false;
+                            cx.notify();
+                        },
+                    )))
+                })
         });
         let typed = self.text(Field::Erase) == server.name;
         let erase = self

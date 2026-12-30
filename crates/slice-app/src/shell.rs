@@ -153,6 +153,8 @@ pub struct Shell {
     islands: Rc<Islands>,
     stage: Stage,
     pub erasing: bool,
+    /// Rust güncellemesi onay bekliyor.
+    pub refreshing: bool,
     pub notice: Option<(SharedString, u32)>,
     /// 3B görünümün tuş odağı.
     pub wings: FocusHandle,
@@ -270,6 +272,7 @@ impl Shell {
             islands: Islands::new(),
             stage: Stage::default(),
             erasing: false,
+            refreshing: false,
             notice: None,
             wings: cx.focus_handle(),
             turn: 0,

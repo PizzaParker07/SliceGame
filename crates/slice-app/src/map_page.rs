@@ -53,6 +53,7 @@ impl Shell {
             }))
             .children(self.grid_lines())
             .child(self.trail())
+            .children(self.thing_pins())
             .children(self.place_pins(cx))
             .children(self.markers(cx))
             .children(self.party(cx))
@@ -435,6 +436,18 @@ impl Shell {
                     |s| {
                         if let Some(live) = &mut s.live {
                             live.show_places ^= true;
+                        }
+                    },
+                    cx,
+                ))
+            })
+            .when(self.on_rust(), |d| {
+                d.child(press(
+                    "steering-wheel",
+                    "Araçlar, helikopterler ve dolaplar",
+                    |s| {
+                        if let Some(live) = &mut s.live {
+                            live.show_things ^= true;
                         }
                     },
                     cx,

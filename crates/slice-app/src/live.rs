@@ -6,7 +6,7 @@ use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Cause, Change, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
     LineKind as Kind, MapInfo, NewServer, Place, Player, Recorder, Reply, Server, ServerId,
-    Software, State, Stats, Textures, Tile, ToClient, World,
+    Software, State, Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -57,6 +57,7 @@ enum Wait {
     Versions(Software),
     Game,
     Textures,
+    Things,
     Places(usize),
     Find(String, u32),
     Offer,
@@ -78,6 +79,9 @@ pub struct Live {
     /// Rust: ev kurulamayan yerler.
     pub ban: Tiles,
     pub show_ban: bool,
+    /// Rust: araçlar, helikopterler, dolaplar.
+    pub things: Vec<Thing>,
+    pub show_things: bool,
     /// Tohum haritası için kalan sorma hakkı (üç boyut birlikte).
     patience: u32,
     /// Yapıların en son sorulduğu alan.
@@ -187,6 +191,8 @@ impl Live {
             seed: Tiles::distant(),
             ban: Tiles::distant(),
             show_ban: false,
+            things: Vec::new(),
+            show_things: true,
             patience: PATIENCE,
             asked_places: [[0; 4]; 3],
             backups: Backups::default(),
@@ -389,6 +395,7 @@ impl Shell {
             }
         }
         let items = self.unseen_items();
+        let mapped = self.page == Page::Map;
         let text = self.text(Field::Plugin).to_owned();
         let Some(live) = &mut self.live else { return };
         if live.status == Status::Online && live.current.is_some() {
@@ -429,6 +436,18 @@ impl Shell {
                 }
                 if live.show_places {
                     live.ask_places(dim, &view, area);
+                }
+                // Servis yalnızca biri bakarken sorar; sunucuya yük olmasın diye seyrek.
+                let open = matches!(live.server().map(|s| &s.state), Some(State::Running { .. }));
+                if rust
+                    && mapped
+                    && live.show_things
+                    && open
+                    && frame.is_multiple_of(300)
+                    && !live.waits.values().any(|w| matches!(w, Wait::Things))
+                    && let Some(server) = live.current.clone()
+                {
+                    live.ask(Ask::Things { server }, Wait::Things);
                 }
             }
             items.into_iter().for_each(|name| live.link.item(name));
@@ -651,6 +670,7 @@ impl Shell {
                 live.game_restart = restart;
             }
             (Reply::Places { places }, Some(Wait::Places(dim))) => live.places[dim] = places,
+            (Reply::Things { things }, Some(Wait::Things)) => live.things = things,
             (Reply::Textures { textures }, Some(Wait::Textures)) => live.textures = Some(textures),
             (Reply::Allowed { names }, Some(Wait::Allowed)) => live.allowed = names,
             (Reply::Harms { recorder, harms }, Some(Wait::Harms)) => {
@@ -699,6 +719,7 @@ impl Shell {
                 let stopped = !matches!(server.state, State::Running { .. });
                 if mine(&server.id) && stopped {
                     live.stats = None;
+                    live.things.clear();
                     self.seat(Vec::new());
                 }
                 self.put_server(server);
@@ -853,6 +874,7 @@ impl Shell {
             live.tiles.clear();
             live.seed.clear();
             live.ban.clear();
+            live.things.clear();
             live.patience = PATIENCE;
             live.asked_places = [[0; 4]; 3];
             let shots = std::mem::take(&mut live.backups).shots;
@@ -886,6 +908,7 @@ impl Shell {
         self.wipe();
         self.picker = false;
         self.erasing = false;
+        self.refreshing = false;
         let Some(live) = &mut self.live else { return };
         live.current = Some(id.clone());
         live.setup = false;

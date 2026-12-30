@@ -1,11 +1,14 @@
 //! Rust oyununa özgü harita parçaları: önemli yerlerin simgesi ve oyundaki ızgara.
 
-use gpui::{IntoElement, canvas, div, fill, point, prelude::*, px, size};
+use gpui::{AnyElement, IntoElement, canvas, div, fill, point, prelude::*, px, size};
+
+use slice_proto::Thing;
 
 use crate::{
+    icons::icon,
     map::Spot,
     shell::Shell,
-    ui::{bold, white},
+    ui::{bold, c, tip, white},
 };
 
 /// Prefab adında geçen söz, simge, renk. Önce yazılan kazanır ve sıkışınca o kalır. Mağara,
@@ -38,6 +41,34 @@ pub const MONUMENTS: [(&str, &str, u32); 27] = [
     ("mining_quarry", "shovel", 0x7A6248),
     ("supermarket", "storefront", 0x7A8188),
     ("gas_station", "gas-pump", 0x7A8188),
+];
+
+/// Prefab adında geçen söz, Türkçe adı, simge, renk. Önce yazılan kazanır ve üstte durur.
+const THINGS: [(&str, &str, &str, u32); 24] = [
+    ("patrolhelicopter", "Devriye helikopteri", "fan", 0xCE2B2B),
+    ("cargoship", "Kargo gemisi", "boat", 0xCE6A2B),
+    ("ch47", "Chinook", "fan", 0xCE6A2B),
+    ("bradleyapc", "Bradley", "shield-warning", 0xCE2B2B),
+    ("travellingvendor", "Gezgin satıcı", "truck", 0x3E8E5A),
+    ("attackhelicopter", "Saldırı helikopteri", "fan", 0x4F7FBF),
+    ("scraptransport", "Nakliye helikopteri", "fan", 0x4F7FBF),
+    ("minicopter", "Minikopter", "fan", 0x4F7FBF),
+    ("hotairballoon", "Balon", "balloon", 0x4F7FBF),
+    ("mlrs", "MLRS", "rocket-launch", 0x7A8188),
+    ("submarine", "Denizaltı", "anchor", 0x2C6FA8),
+    ("tugboat", "Römorkör", "boat", 0x2C6FA8),
+    ("boat", "Tekne", "sailboat", 0x2C6FA8),
+    ("rhib", "Bot", "sailboat", 0x2C6FA8),
+    ("kayak", "Kano", "sailboat", 0x2C6FA8),
+    ("car_spawned", "Araba", "car", 0x7A6248),
+    ("horse", "At", "horse", 0x8A6242),
+    ("motorbike", "Motosiklet", "moped", 0x7A6248),
+    ("bike", "Bisiklet", "moped", 0x7A6248),
+    ("trike", "Bisiklet", "moped", 0x7A6248),
+    ("snowmobile", "Kar motosikleti", "moped", 0x5E9CC4),
+    ("workcart", "Vagon", "train-simple", 0x7A6248),
+    ("crane", "Vinç", "truck", 0xC9A227),
+    ("cupboard.tool", "Alet dolabı", "toolbox", 0xA8743A),
 ];
 
 /// Oyundaki harita ızgarası; kuralı docs/rust.md'de.
@@ -83,6 +114,65 @@ impl Shell {
     pub fn grid(&self) -> Option<Grid> {
         let server = self.live.as_ref()?.server()?;
         Grid::new(server.world_size.filter(|_| self.on_rust())?)
+    }
+
+    /// Araçlar, helikopterler ve oyuncuların dolapları; önemli yerlerden küçük durur.
+    pub fn thing_pins(&self) -> Vec<AnyElement> {
+        let Some(live) = self.live.as_ref().filter(|l| l.show_things) else {
+            return Vec::new();
+        };
+        let (area, grid) = (self.area, self.grid());
+        let deep = self.deep().is_some_and(|d| d.picture.is_some());
+        let near = deep || grid.is_none_or(|g| g.side * self.view().scale > 90.0);
+        let mut seen: Vec<_> = live
+            .things
+            .iter()
+            .filter_map(|thing| {
+                let rank = THINGS.iter().position(|t| thing.kind.contains(t.0))?;
+                // Uzaktan yalnızca olaylar, helikopterler ve dolaplar; arabalar yaklaşınca.
+                let always = rank < 8 || rank == THINGS.len() - 1;
+                always.then_some(()).or(near.then_some(()))?;
+                let at = self.spot_of((thing.x, thing.z), thing.y)?;
+                let inside =
+                    (-20.0..area.0 + 20.0).contains(&at.0) && (-20.0..area.1).contains(&at.1);
+                inside.then_some((rank, at, thing))
+            })
+            .collect();
+        seen.sort_by_key(|(rank, _, thing)| (*rank, thing.id));
+        let mut kept: Vec<(usize, Spot, &Thing)> = Vec::new();
+        for new in seen {
+            let far = |o: &(usize, Spot, &Thing)| (o.1.0 - new.1.0).hypot(o.1.1 - new.1.1) > 20.0;
+            if kept.len() < 160 && kept.iter().all(far) {
+                kept.push(new);
+            }
+        }
+        // Önemliler en son çizilir, üstte kalır.
+        kept.into_iter()
+            .rev()
+            .map(|(rank, (x, y), thing)| {
+                let (_, name, glyph, color) = THINGS[rank];
+                let cell = grid.and_then(|g| g.name((thing.x, thing.z)));
+                let about = cell.map_or(name.into(), |cell| format!("{name}, {cell}"));
+                let side = if rank < 5 { 32.0 } else { 23.0 };
+                div()
+                    .id(("thing", thing.id as usize))
+                    .absolute()
+                    .left(px(x - side / 2.0))
+                    .top(px(y - side / 2.0))
+                    .size(px(side))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(c(color))
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.85))
+                    .shadow_md()
+                    .tooltip(tip(about))
+                    .child(icon(glyph, side * 0.58, gpui::white()))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// Haritanın üstünde ince çizgiler ve köşelerde hücre adları.
