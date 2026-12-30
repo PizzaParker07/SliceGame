@@ -163,6 +163,7 @@ impl Game {
 async fn game(args: Vec<String>) {
     fs::write("args.txt", args.join("\n")).unwrap();
     assert!(Path::new("Bundles/Bundles").is_file());
+    assert!(Path::new("cfg/ai/bot").is_file());
     let order = fs::read_to_string("sahte.txt").unwrap_or_default();
     let order = order.trim().to_owned();
     println!("[UnityMemory] motorun ayrıntısı");
@@ -253,7 +254,13 @@ async fn client(game: Arc<Game>, socket: tokio::net::TcpStream, password: String
                     }
                 }
                 if command == "quit" {
-                    exit(0);
+                    // Gerçeği de kendini böyle öldürüyor.
+                    println!("[Raknet] Server Shutting Down (quit)");
+                    let me = sysinfo::Pid::from_u32(std::process::id());
+                    let mut system = sysinfo::System::new().unwrap();
+                    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[me]), true);
+                    system.process(me).unwrap().kill();
+                    exit(1);
                 }
             }
             _ = ready.changed() => {}
@@ -314,6 +321,8 @@ fn steam(args: &[String]) {
     fs::create_dir_all(folder.join("Bundles")).unwrap();
     fs::create_dir_all(folder.join("steamapps")).unwrap();
     fs::write(folder.join("Bundles/Bundles"), "sahte").unwrap();
+    fs::create_dir_all(folder.join("cfg/ai")).unwrap();
+    fs::write(folder.join("cfg/ai/bot"), "sahte").unwrap();
     // Güncellerken eskisinin yerine geçer.
     let _ = fs::remove_file(folder.join(GAME));
     fs::copy(std::env::current_exe().unwrap(), folder.join(GAME)).unwrap();

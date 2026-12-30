@@ -1,8 +1,8 @@
 //! Rust oyununun sunucusu: kurulum, ortak dosyalar ve bu oyunda henüz olmayan istekler.
 //!
 //! Oyun dosyaları tek kopyadır ([`steam::game_folder`]). Sunucu kendi klasöründe çalışır, verisini
-//! `server/dunya/` altına yazar. Çalışma dizininden okuduğu tek oyun dosyası `Bundles`'tır; o
-//! yüzden klasöre yalnızca ona giden bir bağ konur. Gerekçesi ve denenenler docs/rust.md'de.
+//! `server/dunya/` altına yazar. Çalışma dizininden okuduğu oyun dosyaları `Bundles` ve `cfg/ai`'dir;
+//! klasöre yalnızca onlara giden bağlar konur. Gerekçesi ve denenenler docs/rust.md'de.
 
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
@@ -22,6 +22,7 @@ use crate::{
 
 const PLACES: &str = "slice-yerler.json";
 const SHARED: &str = "Bundles";
+const DESIGNS: &str = "cfg/ai";
 const SIZES: std::ops::RangeInclusive<u32> = 1000..=6000;
 const USUAL_SIZE: u32 = 3000;
 
@@ -44,9 +45,20 @@ pub fn land(seed: Option<&str>, size: Option<u32>) -> Result<(i32, u32)> {
     Ok((seed, size))
 }
 
-/// Sunucu klasöründeki bağı kurar; veri klasörü taşındıysa yeniler.
+/// Sunucu klasöründeki bağları kurar; veri klasörü taşındıysa yeniler.
 pub fn link(folder: &Path, game: &Path) -> Result<()> {
-    let (from, to) = (folder.join(SHARED), game.join(SHARED));
+    link_one(folder, game, SHARED)?;
+    // Botların davranışı. Oyunun sonraki sürümünde olmayabilir, o zaman bağ da gerekmez.
+    if game.join(DESIGNS).is_dir() {
+        // `cfg`'nin kendisi bağlanmaz: içine sunucunun dosyası yazılabilir.
+        fs::create_dir_all(folder.join("cfg")).map_err(|e| format!("cfg açılamadı: {e}"))?;
+        link_one(folder, game, DESIGNS)?;
+    }
+    Ok(())
+}
+
+fn link_one(folder: &Path, game: &Path, name: &str) -> Result<()> {
+    let (from, to) = (folder.join(name), game.join(name));
     let target = fs::canonicalize(&to).map_err(|_| "Rust sunucusunun dosyaları eksik.")?;
     if let Ok(kind) = fs::symlink_metadata(&from).map(|data| data.file_type()) {
         // Windows'ta klasör kavşağı da burada bağ sayılır.
@@ -66,7 +78,7 @@ pub fn link(folder: &Path, game: &Path) -> Result<()> {
         };
         removed.map_err(|e| format!("Eski bağ kaldırılamadı: {e}"))?;
     }
-    connect(folder, &to)?;
+    connect(folder, name, &to)?;
     // `mklink` hatayı yalnızca yazıyla söyleyebilir.
     if fs::canonicalize(&from).is_ok_and(|now| now == target) {
         return Ok(());
@@ -75,18 +87,21 @@ pub fn link(folder: &Path, game: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn connect(folder: &Path, to: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(to, folder.join(SHARED))
+fn connect(folder: &Path, name: &str, to: &Path) -> Result<()> {
+    std::os::unix::fs::symlink(to, folder.join(name))
         .map_err(|e| format!("Oyun dosyalarına bağ kurulamadı: {e}"))
 }
 
 /// Klasör kavşağı: sembolik bağın tersine yönetici izni istemez. Yol, `%` ve `&` gibi işaretler
 /// komut sanılmasın diye ortam değişkeniyle verilir.
 #[cfg(windows)]
-fn connect(folder: &Path, to: &Path) -> Result<()> {
+fn connect(folder: &Path, name: &str, to: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
     std::process::Command::new("cmd")
-        .raw_arg(format!("/d /c mklink /J {SHARED} \"%SLICE_HEDEF%\""))
+        .raw_arg(format!(
+            "/d /c mklink /J {} \"%SLICE_HEDEF%\"",
+            name.replace('/', "\\")
+        ))
         .env("SLICE_HEDEF", to)
         .current_dir(folder)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
@@ -229,7 +244,7 @@ impl Service {
     }
 
     /// Komutun ilk yanıtı.
-    async fn ask_rust(&self, server: &ServerId, command: String) -> Result<String> {
+    pub(crate) async fn ask_rust(&self, server: &ServerId, command: String) -> Result<String> {
         let (reply, answer) = oneshot::channel();
         self.input(server)?
             .try_send(Input::Ask { command, reply })
@@ -410,14 +425,19 @@ mod tests {
             let game = root.0.join(game);
             fs::create_dir_all(game.join(SHARED)).unwrap();
             fs::write(game.join(SHARED).join("a"), game.to_str().unwrap()).unwrap();
+            fs::create_dir_all(game.join(DESIGNS)).unwrap();
+            fs::write(game.join(DESIGNS).join("bot"), game.to_str().unwrap()).unwrap();
             for _ in 0..2 {
                 link(&server, &game).unwrap();
             }
             let read = fs::read_to_string(server.join(SHARED).join("a")).unwrap();
             assert_eq!(read, game.to_str().unwrap());
+            let read = fs::read_to_string(server.join(DESIGNS).join("bot")).unwrap();
+            assert_eq!(read, game.to_str().unwrap());
         }
         fs::remove_dir_all(&server).unwrap();
         assert!(root.0.join("yeni").join(SHARED).join("a").is_file());
+        assert!(root.0.join("yeni").join(DESIGNS).join("bot").is_file());
 
         // Kullanıcının gerçek klasörüne dokunulmaz.
         fs::create_dir_all(server.join(SHARED)).unwrap();

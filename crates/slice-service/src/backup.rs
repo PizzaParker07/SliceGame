@@ -50,6 +50,8 @@ fn skipped(parts: &[&str]) -> bool {
     let root = REMADE.contains(&parts[0]) || OWN.contains(&parts[0]) || is_runtime(parts[0]);
     // `session.lock` Windows'ta okunamaz; `.paper-remapped` eklentilerin üretilen kopyasıdır.
     root || *last == "session.lock"
+        // Rust: ortak dosyalara giden öteki bağ.
+        || matches!(parts, ["cfg", "ai", ..])
         || parts.contains(&".paper-remapped")
         || last.ends_with(".yeni")
         || last.ends_with(".indiriliyor")

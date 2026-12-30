@@ -116,6 +116,7 @@ fn why(reason: BackupReason) -> &'static str {
         BackupReason::Scheduled => "Otomatik",
         BackupReason::BeforeUpdate => "Güncelleme öncesi",
         BackupReason::BeforeRestore => "Geri dönüş öncesi",
+        BackupReason::BeforeWipe => "Sıfırlama öncesi",
     }
 }
 
