@@ -288,6 +288,15 @@ impl Maps {
         }
     }
 
+    /// Karoların çizildiği doku klasörleri ve atlası. Dünya henüz yoksa da vardır.
+    pub fn look(&self, server: &ServerId, folder: &Path) -> (Vec<PathBuf>, Arc<Atlas>) {
+        let slot = self.slot(server);
+        let open = slot.work(|| self.open(server, &slot, folder)).flatten();
+        let look = slot.look();
+        let atlas = open.map_or_else(|| self.load_atlas(&look), |map| map.atlas());
+        (look, atlas)
+    }
+
     pub fn info(&self, server: &ServerId, folder: &Path, world: World) -> MapInfo {
         let slot = self.slot(server);
         let area = slot.work(|| {

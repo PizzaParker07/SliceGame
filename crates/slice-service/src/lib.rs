@@ -24,6 +24,7 @@ mod plugwork;
 mod process;
 pub mod replace;
 pub mod rules;
+mod seedmap;
 mod service;
 pub mod snbt;
 pub mod software;

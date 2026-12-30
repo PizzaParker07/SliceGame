@@ -27,6 +27,8 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
   dokular/<sürüm>/               kullanıcı isterse inen blok dokuları, silinebilir
+  kurallar/<sürüm>/              tohum haritası için dünya kuralları, silinebilir
+  tohum/                         tohumdan çizilmiş karolar, silinebilir
   yuzler/                        oyuncu yüzleri, silinebilir
   esyalar/                       eşya simgeleri, silinebilir
   modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
@@ -71,6 +73,15 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - `/v1/servers/{server}/worlds/{world}/far/{x}/{z}.bin`: ufuk için 128×128 blokluk kaba parça, biçimi aynı. `x` ve `z` zoom 0 karosununki; o karo değişince bu da eskir. Aynı sırayı ve belleği kullanır.
 - `/v1/servers/{server}/worlds/{world}/close/{x}/{z}.png`: 32×32 blokluk yakın karo, 512×512 PNG. Özgün dokular inmemişse 404. Zoom 0 karosu değişince içindeki 4×4 yakın karo da eskir.
 - `Ask::Places` ilk soruda bütün dünyayı okur, bağlantıdaki öteki istekleri bekletmez.
+
+### Tohum haritası
+
+`src/seedmap.rs`, `/v1/servers/{server}/worlds/{world}/seed/{zoom}/{x}/{z}.png` (`Bearer`). Gezilmemiş yerler sürüm ve tohumdan hesaplanır, sunucu kapalıyken de. Gerekçe: [`docs/tohum.md`](../../docs/tohum.md).
+
+- `MapInfo.seeded` hazır olunca `true` olur. Şimdilik yalnızca 1.18 ve sonrası, ana dünya; `level-type` normal, geniş biyom ya da amplified. Hiç açılmamış sunucuda `level-seed` yazılıysa o kullanılır.
+- **Kurallar:** ilk `Ask::Map`'te, oyunun veri üreticisi (`net.minecraft.data.Main`) en düşük öncelikle bir kez çalıştırılır; sunucu açılmaz, EULA gerekmez. Mojang'ın jar'ı bir sunucuda varsa ondan alınır, yoksa iner ve sonra silinir. Kalan `kurallar/<sürüm>/` 4–9 MB'tır. Burada yaklaşık 20 sn sürdü. Olmazsa on dakika yeniden denenmez.
+- **Karolar** yalnızca istenince, en düşük öncelikli en çok iki iş parçacığında çizilir (burada 0,06–0,15 sn). İstek kesilirse çizim de durur. `tohum/` altında saklanır, 256 MB aşılınca en eskiler silinir. Sürümümüz, tohum ya da dokular değişince yeniden çizilir.
+- Mod ve veri paketinin değiştirdiği arazi hesaba katılmaz.
 
 ### Neden `save-all`?
 
