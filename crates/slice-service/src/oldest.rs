@@ -31,9 +31,10 @@ pub fn numbered_properties(version: Option<&str>) -> bool {
     before(version, [1, 14, 0])
 }
 
-/// `save-all flush` 1.5'te geldi; öncesinde bütün komut tanınmaz.
+/// `save-all flush` 1.5'te geldi, Paper 1.8.8'de ise uzayıp gider. 1.12'ye kadar düz `save-all`
+/// yazılır; bölge dosyalarının durulması zaten ayrıca beklenir.
 pub fn no_flush(version: Option<&str>) -> bool {
-    before(version, [1, 5, 0])
+    is_old(version)
 }
 
 /// 1.2.5 yalnızca bunu tanır, sonrakiler ikisini de.
@@ -60,6 +61,16 @@ pub fn modern(text: &str) -> Cow<'_, str> {
         "Saving..." | "Forcing save.." | "Flushing all saves" | "Flushing completed" => {
             "Saving the game"
         }
+        // Paper 1.8.8 bazı metinleri çevirmeden, anahtarıyla yazar.
+        "commands.save.start" | "commands.save.flushStart" | "commands.save.flushEnd" => {
+            "Saving the game"
+        }
+        "commands.save.success" => "Saved the game",
+        "commands.save.disabled" => "Automatic saving is now disabled",
+        "commands.save.enabled" => "Automatic saving is now enabled",
+        "commands.save-off.alreadyOff" => "Saving is already turned off",
+        "commands.save-on.alreadyOn" => "Saving is already turned on",
+        "commands.gamerule.success" => "Game rule has been updated",
         "Saved the world" | "Save complete." => "Saved the game",
         "Turned on the whitelist" | "Turned on white-listing" => "Whitelist is now turned on",
         "Turned off the whitelist" | "Turned off white-listing" => "Whitelist is now turned off",
@@ -81,6 +92,9 @@ fn longer(text: &str) -> Option<String> {
     }
     if within("Could not remove ", " from the whitelist").is_some() {
         return Some("Player is not whitelisted".into());
+    }
+    if text.starts_with("commands.save.failed") {
+        return Some("Unable to save the game".into());
     }
     if let Some(why) = text.strip_prefix("Saving failed: ") {
         return Some(format!("Unable to save the game: {why}"));
@@ -188,6 +202,8 @@ mod tests {
             ),
             ("a b = c", "a b = c"),
             ("Seed: 5", "Seed: 5"),
+            ("commands.save.flushEnd", "Saving the game"),
+            ("commands.save.success", "Saved the game"),
             // Paper 1.8.8
             (
                 "Disabled level saving..",
@@ -210,7 +226,7 @@ mod tests {
     fn each_version_has_its_own_ways() {
         assert!(is_old(Some("1.12.2")) && !is_old(Some("1.13")) && !is_old(None));
         assert!(plain_whitelist(Some("1.7.5")) && !plain_whitelist(Some("1.7.6")));
-        assert!(no_flush(Some("1.4.7")) && !no_flush(Some("1.5")));
+        assert!(no_flush(Some("1.8.8")) && !no_flush(Some("1.13")));
         assert_eq!((java("1.6.4"), java("1.17")), (Some(8), None));
         let config = |software, version| {
             log_config(software, version, "x").map(|config| match config {

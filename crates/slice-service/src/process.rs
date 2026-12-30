@@ -307,7 +307,7 @@ pub async fn supervise(
                     let users = watch.tracker.is_saving_off();
                     // Servis bu arada çökerse yenisi kaydın kapalı kaldığını bilsin.
                     instance.mark_saving_off(true);
-                    watch.hold = Some(Hold::new(asker, users, Instant::now()));
+                    watch.hold = Some(Hold::new(asker, users, Instant::now(), !watch.no_flush));
                     watch.send("save-off");
                 }
                 Input::Inventory { player, reply } => {
