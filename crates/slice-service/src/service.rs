@@ -35,6 +35,7 @@ use crate::{
     plugins::{Loaded, Plugins},
     process::{self, Input, Running},
     rules::Rules,
+    seedmap::SeedMaps,
     software::{self, Release},
     textures,
     work::{self, Busy, not_busy},
@@ -93,7 +94,7 @@ pub struct Record {
     pub played_ms: Option<u64>,
     /// Dünyanın tohumu; dünya kurulunca öğrenilir.
     #[serde(default)]
-    seed: Option<String>,
+    pub seed: Option<String>,
 }
 
 fn paper() -> Software {
@@ -389,6 +390,7 @@ struct Inner {
     items: Items,
     faces: Faces,
     textures: textures::Shelf,
+    seed_maps: SeedMaps,
 }
 
 #[derive(Clone)]
@@ -437,6 +439,7 @@ impl Service {
                 &config.home,
             )?,
             textures: textures::Shelf::new(&config.home),
+            seed_maps: SeedMaps::new(&config.home),
             modrinth: Modrinth::new(
                 &config.sources.modrinth,
                 &config.sources.modrinth_files,
@@ -525,6 +528,10 @@ impl Service {
         &self.0.config
     }
 
+    pub(crate) fn seed_maps(&self) -> &SeedMaps {
+        &self.0.seed_maps
+    }
+
     pub(crate) fn texture_shelf(&self) -> &textures::Shelf {
         &self.0.textures
     }
@@ -570,6 +577,7 @@ impl Service {
         let folder = self.map_folder(&id).ok_or("Böyle bir sunucu yok.")?;
         let maps = self.maps();
         let (drawer, server, place) = (maps.clone(), id.clone(), folder.clone());
+        let seeded = self.seeded(&self.instance(&id)?, world);
         let info = tokio::task::spawn_blocking(move || maps.info(&id, &folder, world))
             .await
             .map_err(|_| "Harita okunamadı.")?;
@@ -580,7 +588,7 @@ impl Service {
                 drawer.prepare(&server, &place, world);
             });
         }
-        Ok(info)
+        Ok(MapInfo { seeded, ..info })
     }
 
     /// Arayüz bağlıyken açık sunucuların haritasını tazeler. Kapanan sunucuya bir kez
@@ -593,6 +601,7 @@ impl Service {
             tick.tick().await;
             if self.0.events.receiver_count() == 0 {
                 self.0.maps.rest();
+                self.0.seed_maps.rest();
                 continue;
             }
             for instance in self.all() {

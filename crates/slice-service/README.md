@@ -27,6 +27,8 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
     <yedek>.zip, .json, .png     yedek, bilgisi, resmi
     plan.json                    otomatik yedek planı
   dokular/<sürüm>/               kullanıcı isterse inen blok dokuları, silinebilir
+  kurallar/<sürüm>/              tohum haritası için dünya kuralları, silinebilir
+  tohum/                         tohumdan çizilmiş karolar, silinebilir
   yuzler/                        oyuncu yüzleri, silinebilir
   esyalar/                       eşya simgeleri, silinebilir
   modrinth/                      tanınan dosyalar ve küçültülmüş simgeler, silinebilir
@@ -71,6 +73,15 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - `/v1/servers/{server}/worlds/{world}/far/{x}/{z}.bin`: ufuk için 128×128 blokluk kaba parça, biçimi aynı. `x` ve `z` zoom 0 karosununki; o karo değişince bu da eskir. Aynı sırayı ve belleği kullanır.
 - `/v1/servers/{server}/worlds/{world}/close/{x}/{z}.png`: 32×32 blokluk yakın karo, 512×512 PNG. Özgün dokular inmemişse 404. Zoom 0 karosu değişince içindeki 4×4 yakın karo da eskir.
 - `Ask::Places` ilk soruda bütün dünyayı okur, bağlantıdaki öteki istekleri bekletmez.
+
+### Tohum haritası
+
+`src/seedmap.rs`, `/v1/servers/{server}/worlds/{world}/seed/{zoom}/{x}/{z}.png` (`Bearer`). Gezilmemiş yerler sürüm ve tohumdan hesaplanır, sunucu kapalıyken de. Gerekçe: [`docs/tohum.md`](../../docs/tohum.md).
+
+- `MapInfo.seeded` hazır olunca `true` olur. Şimdilik yalnızca 1.18 ve sonrası, ana dünya; `level-type` normal, geniş biyom ya da amplified. Hiç açılmamış sunucuda `level-seed` yazılıysa o kullanılır.
+- **Kurallar:** ilk `Ask::Map`'te, oyunun veri üreticisi (`net.minecraft.data.Main`) en düşük öncelikle bir kez çalıştırılır; sunucu açılmaz, EULA gerekmez. Mojang'ın jar'ı bir sunucuda varsa ondan alınır, yoksa iner ve sonra silinir. Kalan `kurallar/<sürüm>/` 4–9 MB'tır. Burada yaklaşık 20 sn sürdü. Olmazsa on dakika yeniden denenmez.
+- **Karolar** yalnızca istenince, en düşük öncelikli en çok iki iş parçacığında çizilir (burada 0,06–0,15 sn). İstek kesilirse çizim de durur. `tohum/` altında saklanır, 256 MB aşılınca en eskiler silinir. Sürümümüz, tohum ya da dokular değişince yeniden çizilir.
+- Mod ve veri paketinin değiştirdiği arazi hesaba katılmaz.
 
 ### Neden `save-all`?
 
@@ -185,7 +196,7 @@ Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plu
 `src/textures.rs`. Yalnızca `Ask::GetTextures` gelince iner; dokular Mojang'ındır, hiçbir yere yüklenmez.
 
 - Sunucunun sürümüne ait `client.jar` Mojang'dan iner (26.3'te 41 MB), boyutu ve SHA-1'i doğrulanır, gerekenler çıkarılınca silinir.
-- Çıkarılanlar: `assets/minecraft/` altında `textures/block`, `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
+- Çıkarılanlar: `assets/minecraft/` altında `textures/block` (1.12 ve öncesinde `blocks`), `textures/colormap`, `models/block`, `blockstates` (26.3'te yaklaşık 3 MB). 1.5'te jar'ın kökünden `textures/blocks` ve `misc/grasscolor.png`, `misc/foliagecolor.png`. 1.5'ten önce dokular tek resimdedir, kullanılamaz: `Textures` her zaman nedenini söyleyen `Failed` döner. Alt klasör ve beklenmeyen ad atlanır; dosya başına 1 MB, toplam 64 MB sınırı vardır.
 - Yeri: `<veri klasörü>/dokular/<sürüm>/`. Aynı sürümdeki sunucular paylaşır, haber hepsine gider. Yarıda kesilen indirme servis açılırken silinir.
 - Dokular inince 2B karolar, 3B parçalar ve `atlas.png` onlarla çizilir. Önce bütün karolar `Event::Tiles` ile duyurulur, sonra `Textures::Ready` gelir. Eldeki 3B parçalar eski atlasa göredir; atlas ve parçalar birlikte yeniden istenmelidir. Sürüm değişince yeni sürümün dokuları yoksa düz renklere dönülür.
 

@@ -3614,3 +3614,95 @@ async fn vulnerable_versions_do_not_start_unprotected() {
         .await;
     assert!(reason.contains("güvenlik ayarı"), "{reason}");
 }
+
+/// Tohum haritası sunucu kapalıyken de çizilir. Kurallar bizim uydurmamızdır.
+#[tokio::test]
+async fn unexplored_land_is_drawn_from_the_seed() {
+    let mut w = world().await;
+    let c = &mut w.client;
+    let server = NewServer {
+        seed: Some("köy".into()),
+        ..new_server()
+    };
+    let Ok(Reply::Created { server }) = c.ask(Ask::Create { server }).await else {
+        panic!()
+    };
+    let id = server.id;
+    c.states(|s| *s == State::NeedsEula).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/servers/{}/worlds", w.address, id.0);
+    let get = async |path: &str, token: &str| {
+        let ask = client.get(format!("{base}/{path}")).bearer_auth(token);
+        ask.send().await.unwrap()
+    };
+    let near = "overworld/seed/0/0/0.png";
+    let seeded = async |c: &mut Client, world| {
+        let server = id.clone();
+        match c.ask(Ask::Map { server, world }).await {
+            Ok(Reply::Map { map }) => map.seeded,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(get(near, "yanlis").await.status(), 401);
+    assert_eq!(get(near, TOKEN).await.status(), 404);
+    // Sahte oyun dosyasından kural çıkmaz; iz bırakmaz ve üst üste denenmez.
+    assert!(!seeded(c, World::Overworld).await);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let shelf = w.home.0.join("kurallar");
+    assert_eq!(names(&shelf), [""; 0]);
+    assert!(!seeded(c, World::Overworld).await);
+
+    let rules = shelf.join("26.3");
+    let reports = rules.join("reports/biome_parameters/minecraft");
+    fs::create_dir_all(&reports).unwrap();
+    let span = serde_json::json!([-2.0, 2.0]);
+    let list = serde_json::json!({"biomes": [{"biome": "minecraft:plains", "parameters": {
+        "temperature": span, "humidity": span, "continentalness": span, "erosion": span,
+        "depth": span, "weirdness": span, "offset": 0.0}}]});
+    fs::write(reports.join("overworld.json"), list.to_string()).unwrap();
+    let ground = serde_json::json!({"type": "minecraft:y_clamped_gradient",
+        "from_y": -64, "to_y": 320, "from_value": 1.0, "to_value": -1.0});
+    let settings = serde_json::json!({
+        "sea_level": 63,
+        "noise": {"min_y": -64, "height": 384, "size_horizontal": 1, "size_vertical": 2},
+        "noise_router": {"temperature": 0.0, "vegetation": 0.0, "continents": 0.0,
+            "erosion": 0.0, "depth": ground, "ridges": 0.0, "final_density": ground}});
+    let mut zip = zip::ZipWriter::new(fs::File::create(rules.join("kurallar.jar")).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    let name = "data/minecraft/worldgen/noise_settings/overworld.json";
+    zip.start_file(name, options).unwrap();
+    zip.write_all(settings.to_string().as_bytes()).unwrap();
+    zip.finish().unwrap();
+
+    assert!(seeded(c, World::Overworld).await);
+    assert!(!seeded(c, World::Nether).await);
+    let tile = get(near, TOKEN).await;
+    assert_eq!(tile.status(), 200);
+    let tile = tile.bytes().await.unwrap();
+    let image = image::load_from_memory(&tile).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), (512, 512));
+    let [r, g, b, a] = image.get_pixel(100, 100).0;
+    assert!(g > r && g > b && a == 255, "ova yeşildir");
+    let mut kept = 0;
+    for entry in fs::read_dir(w.home.0.join("tohum")).unwrap().flatten() {
+        kept += usize::from(entry.path().join("0/0.0.png").is_file());
+    }
+    assert_eq!(kept, 1);
+    for none in [
+        "overworld/seed/9/0/0.png",
+        "overworld/seed/0/0/0.jpg",
+        "nether/seed/0/0/0.png",
+    ] {
+        assert_eq!(get(none, TOKEN).await.status(), 404, "{none}");
+    }
+    // Düz dünya tohumdan hesaplanmaz.
+    let properties = w
+        .home
+        .0
+        .join("servers")
+        .join(&id.0)
+        .join("server.properties");
+    let text = fs::read_to_string(&properties).unwrap();
+    fs::write(&properties, format!("{text}level-type=minecraft\\:flat\n")).unwrap();
+    assert!(!seeded(c, World::Overworld).await);
+}
