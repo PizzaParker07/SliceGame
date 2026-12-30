@@ -90,8 +90,8 @@ impl Shell {
         let grid = self.grid().filter(|_| self.charted())?;
         let (view, area) = (self.view(), self.area);
         let side = grid.side * view.scale;
-        // Uzaktan bakınca adlar birbirine girer.
-        if side < 34.0 {
+        // Uzaktan bakınca çizgiler, biraz yaklaşana kadar da adlar haritayı kapatır.
+        if side < 26.0 {
             return None;
         }
         let half = grid.size / 2.0;
@@ -102,17 +102,20 @@ impl Shell {
         let count = (grid.size / grid.side).ceil() as i32;
         let line = move |i: i32, from: f32| from + (i as f32 * side);
         let names = (0..count).flat_map(move |row| (0..count).map(move |column| (column, row)));
-        let names = names.filter_map(move |(column, row)| {
-            let (x, y) = (line(column, low.0), line(row, low.1));
-            let seen = x > -side && y > -side && x < area.0 && y < area.1;
-            seen.then(|| {
-                div()
-                    .absolute()
-                    .left(px(x + 6.))
-                    .top(px(y + 4.))
-                    .child(bold(12.5, format!("{}{row}", letters(column))).opacity(0.62))
-            })
-        });
+        let named = side > 58.0;
+        let names = names
+            .filter(move |_| named)
+            .filter_map(move |(column, row)| {
+                let (x, y) = (line(column, low.0), line(row, low.1));
+                let seen = x > -side && y > -side && x < area.0 && y < area.1;
+                seen.then(|| {
+                    div()
+                        .absolute()
+                        .left(px(x + 6.))
+                        .top(px(y + 4.))
+                        .child(bold(12.5, format!("{}{row}", letters(column))).opacity(0.62))
+                })
+            });
         let lines = canvas(
             |_, _, _| (),
             move |_, _, window, _| {

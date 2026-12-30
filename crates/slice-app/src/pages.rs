@@ -108,9 +108,16 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .child(bold(17., person.name.clone()))
-                        .child(soft(14., person.mode.map_or("", |m| MODES[m]))),
+                        .child(soft(
+                            14.,
+                            match (person.mode, person.ping) {
+                                (Some(mode), _) => MODES[mode].to_string(),
+                                (_, Some(ping)) => format!("{ping} ms"),
+                                _ => String::new(),
+                            },
+                        )),
                 )
-                .child(soft(15., if person.placed { DIMS[person.dim] } else { "" }))
+                .child(soft(15., self.whereabouts(p)))
                 .child(soft(15., span(person.minutes)).w(px(88.)).text_right())
         });
         let person = &self.people[i];
@@ -187,54 +194,60 @@ impl Shell {
             .as_ref()
             .and_then(|l| l.server())
             .is_some_and(|s| older(&s.minecraft, 13));
-        let detail = self
-            .glass(26.)
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .p(px(28.))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(24.))
-                    .child(head(&self.art.faces[i], 104.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(big(48., person.name.clone()))
-                            .child(
-                                soft(
-                                    17.,
-                                    person.level.map_or(DIMS[person.dim].into(), |l| {
-                                        format!("Seviye {l}, {}", DIMS[person.dim])
-                                    }),
-                                )
-                                .mt(px(6.)),
-                            ),
-                    )
-                    .when(!mute, |d| {
-                        d.child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
+        let detail =
+            self.glass(26.)
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .p(px(28.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(24.))
+                        .child(head(&self.art.faces[i], 104.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(big(48., person.name.clone()))
+                                .child(
+                                    soft(
+                                        17.,
+                                        person.level.map_or(self.whereabouts(i), |l| {
+                                            format!("Seviye {l}, {}", DIMS[person.dim])
+                                        }),
+                                    )
+                                    .mt(px(6.)),
+                                ),
+                        )
+                        .when(!mute && person.placed, |d| {
+                            d.child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.show(i);
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(round("out", "sign-out", "Sunucudan at", c(RED)).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.show(i);
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(
-                        round("out", "sign-out", "Sunucudan at", c(RED)).on_click(cx.listener(
-                            move |this, _, _, cx| {
                                 this.kick(i);
                                 cx.notify();
-                            },
+                            }),
                         )),
-                    ),
-            )
+                );
+        if self.on_rust() {
+            let detail = detail.child(self.facts(i, cx));
+            return on_stage(
+                1368.,
+                vec![list.into_any_element(), detail.into_any_element()],
+            );
+        }
+        let detail = detail
             .child(
                 div()
                     .relative()
@@ -291,6 +304,79 @@ impl Shell {
             1368.,
             vec![list.into_any_element(), detail.into_any_element()],
         )
+    }
+
+    /// Oyuncunun yeri: Minecraft'ta boyut, Rust'ta ızgaradaki hücre.
+    fn whereabouts(&self, i: usize) -> String {
+        let person = &self.people[i];
+        if !person.placed {
+            return String::new();
+        }
+        match self.grid() {
+            Some(grid) => grid.name(self.walkers[i].at).unwrap_or("Açık deniz".into()),
+            None => DIMS[person.dim].into(),
+        }
+    }
+
+    /// Rust oyuncusunun bilinenleri ve yasaklama.
+    fn facts(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let person = &self.people[i];
+        let steam = person.steam.clone().unwrap_or_default();
+        let copy = steam.clone();
+        let fact = |label: &'static str, value: String| {
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .p(px(20.))
+                .rounded(px(22.))
+                .bg(white(0.1))
+                .child(soft(14., label))
+                .child(bold(22., value).mt(px(4.)).truncate())
+        };
+        let row = || div().relative().flex().gap(px(12.));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .mt(px(26.))
+            .child(
+                row()
+                    .child(fact(
+                        "Can",
+                        person.hearts.map_or("?".into(), |h| format!("%{}", h * 10)),
+                    ))
+                    .child(fact(
+                        "Gecikme",
+                        person.ping.map_or("?".into(), |p| format!("{p} ms")),
+                    ))
+                    .child(fact("Oyunda", span(person.minutes))),
+            )
+            .child(
+                row()
+                    .child(
+                        fact("SteamID", steam)
+                            .id("steam")
+                            .cursor_pointer()
+                            .taps()
+                            .hover(|s| s.bg(white(0.16)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let text = gpui::ClipboardItem::new_string(copy.clone());
+                                cx.write_to_clipboard(text);
+                                this.tell("SteamID kopyalandı");
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill("ban-player", "Yasakla", c(RED), gpui::white())
+                            .relative()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ban(i);
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     pub fn chat_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

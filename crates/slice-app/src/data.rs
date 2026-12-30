@@ -63,6 +63,9 @@ pub struct Person {
     pub progress: f32,
     pub mode: Option<usize>,
     pub minutes: u32,
+    /// Rust: SteamID64 ve gecikme (ms).
+    pub steam: Option<String>,
+    pub ping: Option<u32>,
     pub hotbar: [Option<Stack>; 9],
     pub bag: Vec<Option<Stack>>,
     /// Baştan ayağa.
@@ -83,6 +86,8 @@ impl Person {
             progress: 0.0,
             mode: None,
             minutes: 0,
+            steam: None,
+            ping: None,
             hotbar: Default::default(),
             bag: vec![None; 27],
             armour: Default::default(),

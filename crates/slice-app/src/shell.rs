@@ -485,12 +485,31 @@ impl Shell {
     }
     /// Oyuncuyu atar. Gerçek sunucuda listeden çıkması servisten gelir.
     pub fn kick(&mut self, player: usize) {
-        if self.live.is_some() {
+        let steam = self.people[player].steam.clone();
+        if let Some(player) = steam.filter(|_| self.on_rust()) {
+            self.order(|server| Ask::Kick {
+                server,
+                player,
+                reason: None,
+            });
+        } else if self.live.is_some() {
             self.run(&format!("kick {}", self.people[player].name));
         } else {
             self.remove(player, "sunucudan atıldı");
         }
     }
+    /// Yalnızca Rust.
+    pub fn ban(&mut self, player: usize) {
+        let Some(player) = self.people[player].steam.clone() else {
+            return;
+        };
+        self.order(|server| Ask::Ban {
+            server,
+            player,
+            reason: None,
+        });
+    }
+
     pub fn remove(&mut self, player: usize, how: &str) {
         self.gone.push(player);
         if self.selected == Some(player) {
@@ -730,8 +749,14 @@ impl Shell {
                 .into_iter()
                 .collect(),
         };
+        let ban = self.live.as_ref().filter(|l| l.show_ban && self.on_rust());
+        let ban = ban.map(|l| {
+            l.ban
+                .layers(self.dim, &self.view(), self.area, l.most(self.dim))
+        });
         parts
             .into_iter()
+            .chain(ban.into_iter().flatten())
             .map(|(p, room)| (p, self.on_screen(room)))
             .collect()
     }

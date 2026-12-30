@@ -40,6 +40,27 @@ pub fn hash(a: i32, b: i32, seed: i32) -> f32 {
     ((h ^ (h >> 15)) & 0xFFFF) as f32 / 65535.0
 }
 
+/// Rust oyuncusunun rozeti: adından çıkan, iki yanı eş bir desen.
+pub fn badge(i: usize) -> Picture {
+    const COLORS: [(u32, u32); 8] = [
+        (0xCE422B, 0xFFD9C2),
+        (0x2C6FA8, 0xD6ECFF),
+        (0x3E8E5A, 0xDCF7DF),
+        (0xC9A227, 0xFFF4CC),
+        (0x7B4FB5, 0xEBDCFF),
+        (0x2C8FB0, 0xD3F5FF),
+        (0xB5542B, 0xFFE3D1),
+        (0x5B6B8C, 0xE4EAF7),
+    ];
+    let (ground, mark) = COLORS[i % 8];
+    let grid = RgbaImage::from_fn(9, 9, |x, y| {
+        let edge = !(1..8).contains(&x) || !(1..8).contains(&y);
+        let on = !edge && hash(x.min(8 - x) as i32, y as i32, i as i32) > 0.52;
+        rgba(if on { mark } else { ground })
+    });
+    crisp(&grid, 14)
+}
+
 /// 8×8 oyuncu yüzü.
 pub fn face(i: usize) -> Picture {
     const SKIN: [u32; 5] = [0xF0C39A, 0xD9A077, 0xB9784F, 0x8A5636, 0xF7D5B5];

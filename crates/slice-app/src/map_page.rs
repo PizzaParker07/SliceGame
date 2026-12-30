@@ -334,7 +334,10 @@ impl Shell {
                 let stats = live.stats?;
                 [
                     // Eski Vanilla TPS'ini söylemez; o zaman hiç yazılmaz.
-                    stats.tps.map(|v| (comma(v), "TPS")),
+                    stats
+                        .tps
+                        .map(|v| (comma(v), "TPS"))
+                        .or(stats.fps.map(|v| (format!("{v:.0}"), "Kare/sn"))),
                     Some((
                         format!("{} GB", comma(stats.memory_mb as f32 / 1024.0)),
                         "Bellek",
@@ -432,6 +435,18 @@ impl Shell {
                     |s| {
                         if let Some(live) = &mut s.live {
                             live.show_places ^= true;
+                        }
+                    },
+                    cx,
+                ))
+            })
+            .when(self.live.as_ref().is_some_and(|l| l.bans_builds()), |d| {
+                d.child(press(
+                    "wall",
+                    "Ev kurulamayan yerler",
+                    |s| {
+                        if let Some(live) = &mut s.live {
+                            live.show_ban ^= true;
                         }
                     },
                     cx,

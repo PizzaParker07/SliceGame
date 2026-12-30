@@ -46,6 +46,8 @@ struct Pin {
     /// Tohumdan hesaplandı.
     guess: bool,
     name: SharedString,
+    /// Üstüne gelince yazan.
+    about: SharedString,
     glyph: &'static str,
     color: u32,
 }
@@ -57,7 +59,8 @@ fn pin(place: &Place, at: Spot) -> Option<Pin> {
         let rank = MONUMENTS.iter().position(|m| id.contains(m.0))?;
         let (_, glyph, color) = MONUMENTS[rank];
         // Oyuncular bu yerleri oyundaki adıyla bilir.
-        (rank, place.name.clone()?.into(), glyph, color)
+        let name: SharedString = place.name.clone()?.into();
+        (rank, name, glyph, color)
     } else {
         let rank = KINDS.iter().position(|k| id.contains(k.0))?;
         let (_, name, glyph, color) = KINDS[rank];
@@ -67,6 +70,7 @@ fn pin(place: &Place, at: Spot) -> Option<Pin> {
         rank,
         at,
         guess: place.guess,
+        about: name.clone(),
         name,
         glyph,
         color,
@@ -105,7 +109,7 @@ impl Shell {
             let mut pin = pin(place, at).filter(|_| inside)?;
             let cell = grid.and_then(|g| g.name((place.x as f32, place.z as f32)));
             if let Some(cell) = cell {
-                pin.name = format!("{}, {cell}", pin.name).into();
+                pin.about = format!("{}, {cell}", pin.name).into();
             }
             Some(pin)
         });
@@ -118,6 +122,7 @@ impl Shell {
                     at: (x, y),
                     guess,
                     name,
+                    about,
                     glyph,
                     color,
                     ..
@@ -143,13 +148,14 @@ impl Shell {
                             .border_color(gpui::white().opacity(if guess { 0.45 } else { 1.0 }))
                             .bg(c(color))
                             .shadow_md()
-                            .tooltip(tip(name.clone()))
+                            .tooltip(tip(about))
                             .child(icon(glyph, 18., gpui::white())),
                     )
                     .when(named, |d| {
                         d.child(
                             bold(12.5, name)
                                 .px(px(7.))
+                                .whitespace_nowrap()
                                 .rounded(px(7.))
                                 .bg(gpui::black().opacity(0.45)),
                         )
