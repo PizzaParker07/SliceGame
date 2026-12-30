@@ -191,9 +191,8 @@ impl Bench {
     async fn start(&mut self, id: &ServerId) -> State {
         let start = Ask::Start { server: id.clone() };
         self.service.answer(start).await.unwrap();
-        let states = self
-            .until(id, |s| !matches!(s, State::Starting { .. }))
-            .await;
+        let ended = |s: &State| matches!(s, State::Running { .. } | State::Crashed { .. });
+        let states = self.until(id, ended).await;
         states.last().unwrap().clone()
     }
 
@@ -1234,4 +1233,171 @@ async fn a_wipe_without_a_backup_touches_nothing() {
     assert!(map.exists());
     assert!(matches!(b.view(&id).state, State::Running { .. }));
     assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+fn plan(every: WipeEvery) -> WipePlan {
+    WipePlan {
+        every,
+        day: 4,
+        hour: 19,
+        minute: 0,
+        seed: WipeSeed::List {
+            seeds: vec!["11".into(), "22".into()],
+        },
+        blueprints_every: Some(2),
+    }
+}
+
+#[tokio::test]
+async fn a_planned_wipe_is_announced_and_done_once() {
+    const HOUR: u64 = 3_600_000;
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let set = |plan| Ask::PlanWipe {
+        server: id.clone(),
+        plan,
+    };
+    let bad = WipePlan {
+        day: 9,
+        ..plan(WipeEvery::Weekly)
+    };
+    assert!(b.service.answer(set(Some(bad))).await.is_err());
+    b.service
+        .answer(set(Some(plan(WipeEvery::Weekly))))
+        .await
+        .unwrap();
+    let at = b.view(&id).wipe_at_ms.unwrap();
+    assert!(at > files::now_ms() && at <= files::now_ms() + 8 * 24 * HOUR);
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let args = b.read(&id, "args.txt");
+    let timer = format!("+wipetimer.wipeunixtimestampoverride\n{}", at / 1000);
+    assert!(
+        args.contains(&timer) && args.contains("+server.tags\nweekly"),
+        "{args}"
+    );
+
+    fs::create_dir_all(b.folder(&id).join("server/dunya")).unwrap();
+    // Her eşik bir kez duyurulur.
+    b.service.wipe_due(at - 30 * HOUR).await;
+    for _ in 0..3 {
+        b.service.wipe_due(at - 24 * HOUR).await;
+        b.service.wipe_due(at - 23 * HOUR).await;
+    }
+    b.service.wipe_due(at - HOUR / 2).await;
+    b.line(&id, "30 dakika sonra").await;
+    let said = b.lines(&id).await;
+    let said: Vec<_> = said
+        .iter()
+        .filter(|line| line.kind == LineKind::Chat)
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+
+    // Zamanı gelince bir kez sıfırlanır; geç kalınmış olması önemsizdir.
+    for _ in 0..3 {
+        b.service.wipe_due(at + 50 * HOUR).await;
+    }
+    assert_eq!(b.work_done(&id).await, None);
+    b.until(&id, |s| matches!(s, State::Running { .. })).await;
+    let view = b.view(&id);
+    assert_eq!(view.seed.as_deref(), Some("11"));
+    let next = view.wipe_at_ms.unwrap();
+    assert!(next > at);
+    assert_eq!(b.stop(&id).await, State::Stopped);
+
+    // Eski yedeğe dönmek takvimi geri almaz: dönülen dünya hemen sıfırlanmasın.
+    let restore = Ask::Restore {
+        server: id.clone(),
+        backup: b.backups(&id).await[0].id.clone(),
+    };
+    b.service.answer(restore).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(b.view(&id).seed.as_deref(), Some("12345"));
+    assert_eq!(b.view(&id).wipe_at_ms, Some(next));
+
+    // Kapalıyken de yapılır; ikinci tohum, ve bu kez planlar da.
+    let prints = b.folder(&id).join("server/dunya/player.blueprints.20.db");
+    fs::write(&prints, "").unwrap();
+    b.service.wipe_due(next).await;
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(b.view(&id).seed.as_deref(), Some("22"));
+    assert_eq!(b.view(&id).state, State::Stopped);
+    assert!(!prints.exists());
+
+    b.service.answer(set(None)).await.unwrap();
+    assert_eq!((b.view(&id).wipe, b.view(&id).wipe_at_ms), (None, None));
+}
+
+#[tokio::test]
+async fn the_forced_wipe_waits_for_the_update() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let other = b.installed("Öteki", "").await;
+    let set = Ask::PlanWipe {
+        server: id.clone(),
+        plan: Some(plan(WipeEvery::Forced)),
+    };
+    b.service.answer(set).await.unwrap();
+    let at = b.view(&id).wipe_at_ms.unwrap();
+    for one in [&id, &other] {
+        assert!(matches!(b.start(one).await, State::Running { .. }));
+    }
+    // Güncelleme henüz çıkmadı.
+    b.service.wipe_due(at + 1000).await;
+    assert!(matches!(b.view(&id).state, State::Running { .. }));
+    assert!(b.backups(&id).await.is_empty());
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+
+    // Çıktı ama öteki sunucu açık: kullanıcının yerine kapatılmaz.
+    fs::write(b.home.0.join("guncel.txt"), "27600000").unwrap();
+    fs::write(b.home.0.join("yayim.txt"), (at / 1000).to_string()).unwrap();
+    let late = at + 7 * 3_600_000;
+    b.service.wipe_due(late).await;
+    b.line(&id, "\"Öteki\"").await;
+    b.service.wipe_due(late).await;
+    let said = b.lines(&id).await;
+    let said = said.iter().filter(|line| line.text.contains("Öteki"));
+    assert_eq!(said.count(), 1, "her turda söylenmemeli");
+    assert_eq!(b.installs(), 1);
+    assert_eq!(b.stop(&other).await, State::Stopped);
+
+    // Kapatır, günceller, sıfırlar, yeniden açar.
+    for _ in 0..200 {
+        b.service.wipe_due(late).await;
+        if b.view(&id).seed.as_deref() == Some("11") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(b.installs(), 2);
+    for _ in 0..100 {
+        if matches!(b.view(&id).state, State::Running { .. }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let view = b.view(&id);
+    assert_eq!(view.seed.as_deref(), Some("11"));
+    assert!(
+        matches!(view.state, State::Running { .. }),
+        "{:?}",
+        view.state
+    );
+    assert!(view.wipe_at_ms.unwrap() > at);
+    let reasons: Vec<_> = b
+        .backups(&id)
+        .await
+        .iter()
+        .map(|backup| backup.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [BackupReason::BeforeUpdate, BackupReason::BeforeWipe]
+    );
+    assert_eq!(
+        b.view(&other).seed.as_deref(),
+        Some("12345"),
+        "öteki sıfırlanmamalı"
+    );
+    b.service.shutdown().await;
 }

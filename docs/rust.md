@@ -107,6 +107,17 @@ Portlar:
 - 1000 metrede, sunucu açıkken istenip yeniden açılması 100 saniye sürdü.
 - Rust `quit` sonrasında kendini SIGKILL ile kapatır. Kapanışın olağan olduğu `Server Shutting Down (quit)` satırından anlaşılır.
 
+### Takvim
+
+`src/wipeplan.rs`, `Ask::PlanWipe`. Sıradaki an `Server.wipe_at_ms`'tedir, servis on saniyede bir bakar.
+
+- Haftalık, iki haftalık ve aylık planlarda gün ve saat servisin çalıştığı bilgisayarındır; yaz saatine geçişte saat yerinde kalır (`jiff`). İki haftalık, oyunun kendi sayacındaki gibi ayın birinci, üçüncü ve varsa beşinci haftasıdır.
+- `Forced`: ayın ilk perşembesi 19.00 Londra saati (<https://wiki.facepunch.com/rust/Server-Wipe-Timer>), Türkiye'de kışın 22.00, yazın 21.00. Güncelleme çıkınca önce o kurulur. Son bir gün içinde yayımlanmış yapı kuruluysa hemen, güncelleme çıkmadıysa en çok altı saat beklenip sıfırlanır. Öteki Rust sunucuları açıksa kapatılmaz, konsola yazılıp beklenir.
+- Sohbete 24 saat, 1 saat, 10 dakika ve 1 dakika kala yazılır; sunucu arada açıldıysa kalan gerçek süre söylenir.
+- Servis kapalıyken geçen sıfırlama, servis açılınca bir kez yapılır (sunucu kapalı da olsa). Yapılamazsa yarım saat sonra yeniden denenir.
+- Yedeğe dönmek takvimi değiştirmez: yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
+- Oyunun kendi sayacına da söylenir (`wipetimer.wipeunixtimestampoverride`, `server.tags`). Değeri alıyor ama `printwipe` "WipeTimer not found!" dedi; oyunda göründüğü doğrulanmadı.
+
 ## WebRCON
 
 `ws://127.0.0.1:<port>/<parola>`, `{"Identifier":n,"Message":"komut","Name":"SliceGame"}`.

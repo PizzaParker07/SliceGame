@@ -425,3 +425,58 @@ fn the_real_server_is_wiped_while_open() {
         assert_eq!(rows(&data, "player.deaths.20.db", "data"), Some(0));
     });
 }
+
+#[test]
+#[ignore = "gerçek sunucuyu açar, beş dakika sürer"]
+fn the_real_server_wipes_itself_on_time() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        start(&service, &mut events, &id).await;
+        let at = jiff::Zoned::now() + jiff::SignedDuration::from_secs(150);
+        let plan = WipePlan {
+            every: WipeEvery::Weekly,
+            day: at.weekday().to_monday_one_offset() as u8,
+            hour: at.hour() as u8,
+            minute: at.minute() as u8,
+            seed: WipeSeed::List {
+                seeds: vec!["777".into()],
+            },
+            blueprints_every: Some(1),
+        };
+        let ask = Ask::PlanWipe {
+            server: id.clone(),
+            plan: Some(plan),
+        };
+        service.answer(ask).await.unwrap();
+        let planned = service.servers()[0].wipe_at_ms.unwrap();
+        let timer = Ask::Console {
+            server: id.clone(),
+            line: "wipetimer.wipeunixtimestampoverride".into(),
+        };
+        service.answer(timer).await.unwrap();
+        println!("{at} → {planned}");
+        tokio::spawn(service.clone().keep_wipes());
+        let mut closed = None;
+        let running = until(&mut events, &id, |s| {
+            if matches!(s, State::Stopping) {
+                closed = Some(slice_service::files::now_ms());
+            }
+            closed.is_some() && matches!(s, State::Running { .. } | State::Crashed { .. })
+        });
+        assert!(matches!(running.await, State::Running { .. }));
+        let late = closed.unwrap() - planned;
+        println!("{late} ms sonra kapandı");
+        assert!(late < 60_000);
+        let server = service.servers().remove(0);
+        assert_eq!(server.seed.as_deref(), Some("777"));
+        assert!(server.wipe_at_ms.unwrap() > planned);
+        let end = Ask::PlanWipe {
+            server: id.clone(),
+            plan: None,
+        };
+        service.answer(end).await.unwrap();
+        stop(&service, &mut events, &id).await;
+    });
+}

@@ -105,6 +105,14 @@ pub struct Record {
     /// Rust haritasının kenarı, metre.
     #[serde(default)]
     pub world_size: Option<u32>,
+    #[serde(default)]
+    pub wipe_plan: Option<slice_proto::WipePlan>,
+    /// Sıradaki planlı sıfırlama, ms.
+    #[serde(default)]
+    pub wipe_at: Option<u64>,
+    /// Bu takvimle yapılmış sıfırlama sayısı.
+    #[serde(default)]
+    pub wipes: u32,
 }
 
 fn paper() -> Software {
@@ -141,6 +149,14 @@ pub struct Data {
     pub refresh: bool,
     /// Rust: sıfırlama için biz kapattık, bitince açılmalı.
     pub reopen: bool,
+    /// Sıfırlamaya ne kala duyurulduğu.
+    pub told: Option<u64>,
+    /// Planlı sıfırlamanın son denendiği an.
+    pub wipe_tried: Option<Instant>,
+    /// Zorunlu güncelleme için Steam'e son bakılan an.
+    pub looked: Option<Instant>,
+    /// Sıfırlamadan önceki güncelleme başlatıldı.
+    pub updating: bool,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -332,6 +348,8 @@ impl Instance {
             seed: record.seed.clone(),
             state: data.state.clone(),
             world_size: record.world_size,
+            wipe: record.wipe_plan.clone(),
+            wipe_at_ms: record.wipe_at,
         }
     }
 
@@ -816,6 +834,7 @@ impl Service {
                 seed,
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
+            Ask::PlanWipe { server, plan } => self.plan_wipe(&server, plan).await,
             Ask::Things { server } => self.things(&server).await,
             Ask::Places {
                 server,
@@ -906,6 +925,9 @@ impl Service {
             played_ms: None,
             seed: land.map(|(seed, _)| seed.to_string()),
             world_size: land.map(|(_, size)| size),
+            wipe_plan: None,
+            wipe_at: None,
+            wipes: 0,
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -995,6 +1017,8 @@ impl Service {
         record.played_ms = data.record.played_ms;
         record.seed.clone_from(&data.record.seed);
         record.world_size = data.record.world_size;
+        record.wipe_plan.clone_from(&data.record.wipe_plan);
+        (record.wipe_at, record.wipes) = (data.record.wipe_at, data.record.wipes);
         instance.save(&record)?;
         data.record = record;
         let state = data.state.clone();
@@ -1567,6 +1591,10 @@ impl Data {
             loaded: None,
             refresh: false,
             reopen: false,
+            told: None,
+            wipe_tried: None,
+            looked: None,
+            updating: false,
             invite_only: false,
             tps: None,
             restart: false,
