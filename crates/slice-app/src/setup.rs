@@ -10,16 +10,16 @@ use crate::{
     game::SOFTWARE,
     game::{install_step, newer, suggested},
     icons::icon,
-    live::{MEMORY, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status},
+    live::{MEMORY, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status, TRIAL},
     motion::{TIGHT, filled, rise},
     shell::{Field, Grab, Page, Shell},
     sound::Taps,
-    ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, tip, white},
+    ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, switch, tip, white},
 };
 
 const RUST_ABOUT: &str = "Hayatta kalma. Haritası kurduğun boyda, her sunucuda başka";
-const RUST_NEEDS: &str = if cfg!(target_os = "macos") {
-    "Rust sunucusunun Mac sürümü yok. Windows ya da Linux bilgisayar gerekir."
+const RUST_NEEDS: &str = if TRIAL {
+    "Deneysel: Mac'te eklenti ve özellik denemek içindir. Rust'ın Mac sunucusu olmadığından Windows sunucusu Wine adlı ayrı programla açılır. Yaklaşık 9 GB yer ister."
 } else {
     "Diskte yaklaşık 6 GB yer ve 12 GB boş bellek ister. Harita büyüdükçe bellek de artar."
 };
@@ -279,6 +279,35 @@ impl Shell {
             .child(row(3, name))
             .child(row(4, self.drafts(rust, true, cx)))
             .when(rust, |d| d.child(row(5, note(RUST_NEEDS))))
+            .when(rust && TRIAL, |d| {
+                let on = live.draft_wine;
+                let allow = div()
+                    .id("allow-wine")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .cursor_pointer()
+                    .taps()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            live.draft_wine = !on;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(bold(16., "Wine'ın inmesine izin veriyorum"))
+                            .child(soft(
+                                14.,
+                                "Gcenx'in GitHub'daki paketi. Apple'ın onayından geçmemiştir, SliceGame'in klasöründe durur.",
+                            )),
+                    )
+                    .child(switch(("allow-wine-on", 0_usize), on, c(LIME)));
+                d.child(row(6, div().child(allow)))
+            })
             .when(!rust, |d| {
                 d.child(row(
                     5,

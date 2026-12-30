@@ -147,7 +147,7 @@ impl Wine {
         if !self.given {
             let package = Package {
                 url: format!(
-                    "{}/{VERSION}/wine-stable-{VERSION}-osx64.tar.xz",
+                    "{}/{VERSION}/wine-stable-{VERSION}-macos-x64.tar.xz",
                     web.sources().wine
                 ),
                 sha256: SHA256.into(),
