@@ -54,6 +54,7 @@ impl Shell {
                 .size(px(48.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.power = (this.power != Some(power)).then_some(power);
+                    this.pulse = None;
                     cx.notify();
                 }))
         };
@@ -79,6 +80,7 @@ impl Shell {
         }
         let body = match self.power {
             Some(power) => self.power_ask(power, cx),
+            None if self.pulse.is_some() => return None,
             None => self.countdown(cx)?,
         };
         let place = div()

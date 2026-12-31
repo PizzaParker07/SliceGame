@@ -460,6 +460,7 @@ impl Shell {
             .children(self.party(cx))
             .children(self.numbers(cx))
             .children(self.power_card(cx))
+            .children(self.pulse_card(cx))
             .child(self.deep_tools(cx))
             .children(self.texture_card(cx))
             .children(self.state_card(cx))

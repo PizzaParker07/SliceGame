@@ -6,8 +6,8 @@ use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Ban, Cause, Change, Death, Deed, Event, Game, GameMode, GameSettings, GameVersion, Harm,
     Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Recorder,
-    Reply, Report, RustSettings, Server, ServerId, Software, Staff, State, Stats, Textures, Thing,
-    Tile, ToClient, World,
+    Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint, State, Stats,
+    Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -72,6 +72,7 @@ pub enum Wait {
     Reports,
     /// Yetki yazıldı; liste yeniden okunur.
     StaffSet,
+    StatsPast,
     Deeds,
     Bans,
     Items,
@@ -115,6 +116,9 @@ pub struct Live {
     /// Oyunculara yapılanlar, eskiden yeniye.
     pub deeds: Vec<Deed>,
     pub bans: Vec<Ban>,
+    pub stats_past: Option<Vec<StatPoint>>,
+    /// Eşiği aşılan ölçümler, `AlarmKind` sırasıyla.
+    pub alarmed: [bool; 2],
     /// Verilebilecek eşyalar; istenmediyse `None`.
     pub items: Option<Vec<ItemKind>>,
     /// Carbon'la gelen çarpanlar; Carbon yoksa bilinmez.
@@ -245,6 +249,8 @@ impl Live {
             staff: Vec::new(),
             deeds: Vec::new(),
             bans: Vec::new(),
+            stats_past: None,
+            alarmed: [false; 2],
             items: None,
             boosts: None,
             deaths: Vec::new(),
@@ -669,6 +675,9 @@ impl Shell {
                 if matches!(wait, Some(Wait::PluginFile)) {
                     live.mods.path = None;
                 }
+                if matches!(wait, Some(Wait::StatsPast)) {
+                    live.stats_past = Some(Vec::new());
+                }
                 if matches!(wait, Some(Wait::Items)) {
                     live.items = Some(Vec::new());
                 }
@@ -762,6 +771,7 @@ impl Shell {
             (Reply::Done, Some(Wait::StaffSet)) => self.ask_staff(),
             (Reply::Deeds { deeds }, Some(Wait::Deeds)) => live.deeds = deeds,
             (Reply::Bans { bans }, Some(Wait::Bans)) => live.bans = bans,
+            (Reply::StatsPast { points }, Some(Wait::StatsPast)) => live.stats_past = Some(points),
             (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),
             (Reply::Done, Some(Wait::Given(told))) => self.tell(told),
             (Reply::Modules { modules }, Some(Wait::Boosts)) => live.boosts = Some(modules),
@@ -874,6 +884,12 @@ impl Shell {
             {
                 live.boosts = Some(modules);
             }
+            Event::Alarm {
+                server,
+                kind,
+                on,
+                value,
+            } if mine(&server) => self.take_alarm(kind, on, value),
             Event::Deed { server, deed } if mine(&server) => self.take_deed(deed),
             Event::Death { server, death } if mine(&server) => self.take_death(death),
             Event::Report { server, report } if mine(&server) => self.take_report(report),
@@ -1035,6 +1051,7 @@ impl Shell {
         self.chat.clear();
         self.selected = None;
         self.power = None;
+        self.pulse = None;
         self.desk = None;
         self.follow = false;
         self.unread = 0;
@@ -1050,6 +1067,8 @@ impl Shell {
             live.staff.clear();
             live.deeds.clear();
             live.bans.clear();
+            live.stats_past = None;
+            live.alarmed = [false; 2];
             live.items = None;
             live.boosts = None;
             live.deaths.clear();

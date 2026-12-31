@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod again;
 mod art;
 mod backups;
 mod bring;
@@ -23,6 +24,7 @@ mod people;
 mod places;
 mod plugins;
 mod power;
+mod pulse;
 mod rustgame;
 mod setup;
 mod shell;

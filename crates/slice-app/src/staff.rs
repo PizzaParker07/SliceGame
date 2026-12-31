@@ -20,6 +20,14 @@ fn steam_id(text: &str) -> Option<String> {
     good.then(|| id.to_owned())
 }
 
+/// Minecraft oyuncu adı mı?
+fn player_name(text: &str) -> Option<String> {
+    let name = text.trim();
+    let good = (1..=16).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    good.then(|| name.to_owned())
+}
+
 impl Shell {
     pub fn ask_staff(&mut self) {
         let Some(live) = &mut self.live else { return };
@@ -43,8 +51,16 @@ impl Shell {
     }
 
     pub fn add_staff(&mut self) {
-        let Some(player) = steam_id(self.text(Field::Staff)) else {
-            self.tell("SteamID 17 haneli bir sayıdır ve 7656119 ile başlar");
+        let text = self.text(Field::Staff);
+        let (player, wrong) = if self.on_rust() {
+            let wrong = "SteamID 17 haneli bir sayıdır ve 7656119 ile başlar";
+            (steam_id(text), wrong)
+        } else {
+            let wrong = "Oyuncu adı harf, rakam ve alt çizgiden oluşur";
+            (player_name(text), wrong)
+        };
+        let Some(player) = player else {
+            self.tell(wrong);
             return;
         };
         self.take_text(Field::Staff);
@@ -82,7 +98,18 @@ impl Shell {
                             bold(16., person.name.clone().unwrap_or(person.player.clone()))
                                 .truncate(),
                         )
-                        .child(soft(14., format!("{role}, {}", person.player)).truncate()),
+                        .child(
+                            soft(
+                                14.,
+                                match &person.name {
+                                    Some(name) if *name != person.player => {
+                                        format!("{role}, {}", person.player)
+                                    }
+                                    _ => role.into(),
+                                },
+                            )
+                            .truncate(),
+                        ),
                 )
                 .child(
                     round(("staff-out", i), "x", "Yetkisini al", white(0.14))
@@ -128,7 +155,11 @@ impl Shell {
             .when(rows.is_empty(), |d| {
                 d.child(soft(
                     15.5,
-                    "Oyunda yönetici olmak için kendi SteamID'ni ekle. Steam'de profil adresinin sonundaki 17 haneli sayıdır.",
+                    if self.on_rust() {
+                        "Oyunda yönetici olmak için kendi SteamID'ni ekle. Steam'de profil adresinin sonundaki 17 haneli sayıdır."
+                    } else {
+                        "Yönetici bütün komutları kullanır. Moderatör oyuncuları atar ve yasaklar."
+                    },
                 ))
             })
             .children(rows)
@@ -141,7 +172,16 @@ impl Shell {
                     .bg(white(0.13))
                     .text_size(px(16.))
                     .overflow_hidden()
-                    .child(self.input(Field::Staff, "SteamID ya da profil adresi", window, cx)),
+                    .child(self.input(
+                        Field::Staff,
+                        if self.on_rust() {
+                            "SteamID ya da profil adresi"
+                        } else {
+                            "Oyuncunun adı"
+                        },
+                        window,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -178,6 +218,14 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_checked_too() {
+        assert_eq!(player_name(" Baran_07 ").as_deref(), Some("Baran_07"));
+        for bad in ["", "iki kelime", "çınar", "on_yedi_harfli_ad", "@a"] {
+            assert_eq!(player_name(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn only_real_steam_ids_get_power() {

@@ -192,6 +192,8 @@ pub struct Shell {
     pub selected: Option<usize>,
     /// Haritada onay bekleyen kapatma ya da yeniden başlatma.
     pub power: Option<Power>,
+    /// Haritada açık geçmiş penceresi.
+    pub pulse: Option<crate::pulse::Pulse>,
     pub tab: people::Tab,
     pub desk: Option<people::Desk>,
     pub follow: bool,
@@ -315,6 +317,7 @@ impl Shell {
             follow: false,
             gone: Vec::new(),
             power: None,
+            pulse: None,
             tab: Default::default(),
             desk: None,
             grab: None,
