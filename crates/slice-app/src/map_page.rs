@@ -157,6 +157,7 @@ impl Shell {
                             .taps()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = Some(i);
+                                this.visit(i);
                                 cx.notify();
                             }))
                             .child(

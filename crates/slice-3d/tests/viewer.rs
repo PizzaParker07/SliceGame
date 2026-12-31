@@ -426,6 +426,7 @@ fn person(id: u64, x: f64) -> Person {
         id,
         track: Track::new([x, 64.0, 16.0], Some(0.0), Instant::now()),
         skin: Some(std::sync::Arc::new(red)),
+        wear: None,
         slim: false,
         picked: false,
     }

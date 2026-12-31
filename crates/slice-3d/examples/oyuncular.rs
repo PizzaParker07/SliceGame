@@ -13,7 +13,7 @@ use std::{
 
 use demo::Demo;
 use image::{Rgba, RgbaImage};
-use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Track, Viewer, World};
+use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Track, Viewer, Wear, World};
 
 /// Yüzlerin yerini belli eden görünüm: önü sarı ve yüzlü, arkası mor, kişinin sağı kırmızı, solu
 /// mavi, üstü yeşil; şapkası ve ceketi delikli turkuaz.
@@ -51,6 +51,58 @@ fn marked() -> RgbaImage {
     fill(20, 36, 2, 12, [40, 190, 190, 255]);
     fill(26, 36, 2, 12, [40, 190, 190, 255]);
     skin
+}
+
+/// Rust oyuncuları: çıplak, bez, ceketli, zırhlı, tulumlu.
+fn survivors() -> [Wear; 6] {
+    let bare = Wear {
+        skin: [214, 165, 130],
+        hair: [62, 44, 32],
+        top: [150, 128, 92],
+        legs: [112, 96, 72],
+        head: [120, 112, 100],
+        boots: [62, 48, 36],
+        pack: [92, 94, 66],
+        plate: [150, 144, 132],
+        gear: Wear::HAIR | Wear::BARE_TOP | Wear::BARE_LEGS | Wear::BAREFOOT,
+    };
+    [
+        bare,
+        Wear {
+            skin: [150, 104, 74],
+            gear: Wear::HAIR | Wear::BEARD | Wear::SHORT_SLEEVES,
+            ..bare
+        },
+        Wear {
+            top: [78, 86, 70],
+            legs: [70, 74, 82],
+            gear: Wear::HAIR | Wear::BEARD | Wear::PACK | Wear::GLOVES,
+            ..bare
+        },
+        Wear {
+            top: [86, 58, 48],
+            legs: [84, 78, 62],
+            head: [138, 128, 112],
+            gear: Wear::HELMET | Wear::MASK | Wear::PLATE | Wear::KILT | Wear::GLOVES,
+            ..bare
+        },
+        Wear {
+            top: [204, 160, 46],
+            legs: [204, 160, 46],
+            boots: [40, 40, 42],
+            gear: Wear::HOOD | Wear::GLOVES,
+            ..bare
+        },
+        Wear {
+            skin: [236, 196, 168],
+            hair: [150, 104, 56],
+            top: [62, 82, 108],
+            legs: [92, 82, 66],
+            head: [104, 96, 84],
+            gear: Wear::HELMET | Wear::PACK,
+            ..bare
+        },
+    ]
 }
 
 fn settle(viewer: &Viewer) -> Frame {
@@ -101,6 +153,7 @@ fn main() {
         id,
         track: Track::new([x, ground(x, z), z], Some(yaw), Instant::now()),
         skin: None,
+        wear: None,
         slim: false,
         picked: false,
     };
@@ -154,6 +207,69 @@ fn main() {
         ),
         ("gece", village, pose(2.0, 8.0, 0.35, 0.32, 17.0), 0.02),
     ];
+    if names.iter().any(|n| n.starts_with("insan")) {
+        let still = names.iter().any(|n| n == "insan");
+        let people: Vec<Person> = (survivors().iter().enumerate())
+            .map(|(i, wear)| Person {
+                wear: Some(*wear),
+                picked: i == 1,
+                ..person(i as u64, i as f64 * 1.05, 11.5, 12.0 - 5.0 * i as f32)
+            })
+            .collect();
+        viewer.set_hour(0.42);
+        for (name, yaw, pitch, away, middle) in [
+            ("insan-on", 0.0, 0.10, 4.6, 2.6),
+            ("insan-arka", 2.8, 0.22, 4.6, 2.6),
+            ("insan-yuz", 0.1, -0.05, 1.7, 2.1),
+        ] {
+            if !still {
+                continue;
+            }
+            viewer.jump(pose(middle, 11.5, yaw, pitch, away));
+            viewer.set_people(people.clone());
+            settle(&viewer);
+            viewer.set_quality(Quality::High);
+            save(settle(&viewer), &format!("{folder}/{name}.png"));
+        }
+        // Yandan yürüyüş ve koşu.
+        viewer.jump(pose(2.6, 11.5, 0.0, 0.12, 5.2));
+        for (name, step) in [("insan-yuru", 1.5), ("insan-kos", 3.6)] {
+            let place = |i: usize| (i as f64 * 1.05 - step * 0.6 + 0.12 * i as f64, 11.5);
+            let mut moving: Vec<Person> = (people.iter().enumerate())
+                .map(|(i, p)| {
+                    let (x, z) = place(i);
+                    let track = Track::new([x, ground(x, z), z], Some(-90.0), Instant::now());
+                    Person {
+                        track,
+                        picked: false,
+                        ..p.clone()
+                    }
+                })
+                .collect();
+            viewer.set_people(moving.clone());
+            settle(&viewer);
+            let now = Instant::now();
+            for (i, p) in moving.iter_mut().enumerate() {
+                let (x, z) = place(i);
+                p.track
+                    .report([x + step, ground(x, z), z], Some(-90.0), now);
+            }
+            viewer.set_people(moving);
+            loop {
+                assert!(now.elapsed() < Duration::from_secs(60), "yürümedi");
+                let frame = viewer.frame();
+                let gone = viewer
+                    .person_at(0)
+                    .is_some_and(|at| at[0] > step * -0.6 + step * 0.4);
+                if let Some(frame) = frame.filter(|_| gone) {
+                    save(frame, &format!("{folder}/{name}.png"));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        return;
+    }
     if names.iter().any(|n| n == "hareket") {
         let start = [-6.0, ground(-6.0, 7.5), 7.5];
         stroll(&viewer, &folder, start, pose(-0.5, 7.5, 0.0, 0.42, 8.0));
@@ -204,6 +320,7 @@ fn stroll(viewer: &Viewer, folder: &str, [x, y, z]: [f64; 3], pose: Pose) {
         id: 2,
         track: track.clone(),
         skin: Some(Arc::new(marked())),
+        wear: None,
         slim: false,
         picked: false,
     };

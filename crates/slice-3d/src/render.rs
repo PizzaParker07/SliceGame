@@ -1988,7 +1988,7 @@ mod tests {
         for detail in &LEVELS {
             for (name, source) in sources(detail)
                 .into_iter()
-                .chain(crowd::sources(&head(detail)))
+                .chain(crowd::sources(&head(detail)).into_iter().flatten())
             {
                 let module = front::wgsl::parse_str(&source)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));

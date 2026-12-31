@@ -38,7 +38,8 @@ Sözleşme: `slice-proto` (PROTOCOL 4) ve `slice_proto::solid`.
 
 - `GET /v1/skins/{ad}.png`: 64×64 görünüm, `/v1/faces` ile aynı anahtar ve kurallar. Kollar inceyse `x-slim: 1` başlığı. Yüz ve görünüm aynı indirmeden çıkar, Mojang'a yeni bir istek türü gitmez. 64×32'lik eski görünüm yeni düzene açılır.
 - Hesabı olmayan ya da Mojang'a ulaşılamayan oyuncu 404 alır; 3B'de bizim çizdiğimiz sade kıyafetle görünür. Oyunun hazır görünümleri (Steve, Alex) hiçbir yerde kullanılmaz.
-- Rust oyununda görünüm dosyası yoktur, gövde aynı sade kıyafettedir.
+- Rust oyuncusu 3B'de insan gövdesiyle görünür (`slice-3d/src/human.rs`): kodla örülür, gölgelendiricide boyanır, oyunun modeli ya da dokusu kullanılmaz. Diz ve dirsek yürüyüşe göre bükülür. Üstündekiler giyilen eşyalardan gelir (`wear.rs`): kazak, pantolon, bot, eldiven, maske, başlık, göğüs zırhı, kilt, sırt çantası, tulum. Renkler yaklaşıktır, kaplamalar (skin) ve elindeki eşya gösterilmez. Giydiği henüz okunmayan sade kıyafetle görünür.
+- 3B'de oyuncuya tıklayınca kamera yanına süzülür.
 
 ## 3B
 

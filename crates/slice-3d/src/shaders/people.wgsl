@@ -1,4 +1,4 @@
-// Oyuncular: görünümleri, bloğun arkasında kalan yarı saydam hâlleri ve seçili çizgisi.
+// Oyuncular: ışığı (rengi `painted` verir: `people_paint` ya da `human_paint`), bloğun arkasında kalan yarı saydam hâlleri ve seçili çizgisi.
 
 @group(1) @binding(0) var skins: texture_2d_array<f32>;
 @group(1) @binding(1) var skin_sampler: sampler;
@@ -7,9 +7,11 @@ struct PersonOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) at: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(2) @interpolate(perspective, centroid) detail: vec4<f32>,
     @location(3) @interpolate(flat, either) look: vec4<f32>,
     @location(4) @interpolate(flat, either) shown: f32,
+    @location(5) @interpolate(flat, either) wear: vec4<u32>,
+    @location(6) @interpolate(flat, either) kit: vec4<u32>,
 };
 
 fn placed(j: Joint, grow: f32) -> PersonOut {
@@ -18,7 +20,9 @@ fn placed(j: Joint, grow: f32) -> PersonOut {
     out.at = p.at;
     out.clip = g.view_proj * vec4(p.at, 1.0);
     out.normal = p.normal;
-    out.uv = j.skin.xy / 64.0;
+    out.detail = detail_of(j);
+    out.wear = wear_of(j);
+    out.kit = kit_of(j);
     out.look = j.look;
     out.shown = j.pose.z;
     return out;
@@ -42,7 +46,7 @@ fn scattered(pixel: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_person(v: PersonOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(skins, skin_sampler, v.uv, i32(v.look.x));
+    let texel = painted(v);
     if texel.a < 0.5 || v.at.y > g.offset.w || scattered(v.clip.xy) >= v.shown {
         discard;
     }
