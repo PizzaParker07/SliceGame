@@ -4383,19 +4383,16 @@ async fn players_see_the_restart_coming() {
     w.client.console(&id, "son").await;
     shown(&mut w, "komut: son").await;
     let said = log();
-    assert!(
-        said.contains(r#"tellraw @a {"color":"gold","text":"\"Ara\" @a 10 saniye"}"#),
-        "{said}"
-    );
-    assert_eq!(said.matches("tellraw").count(), 1, "{said}");
-    for left in [10, 9, 8] {
-        assert!(
-            said.contains(&format!(
-                r#"title @a title {{"color":"gold","text":"{left}"}}"#
-            )),
-            "{said}"
-        );
-    }
+    // Alanların sırası derlemeye göre değişir (serde_json `preserve_order`); anlamına bakılır.
+    let told = |command: &str| -> Vec<serde_json::Value> {
+        said.lines()
+            .filter_map(|line| line.strip_prefix(command))
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect()
+    };
+    let gold = |text: &str| serde_json::json!({ "color": "gold", "text": text });
+    assert_eq!(told("tellraw @a "), [gold("\"Ara\" @a 10 saniye")]);
+    assert_eq!(told("title @a title "), ["10", "9", "8"].map(gold));
 
     w.service.restarts_due(at);
     w.client.states(|s| *s == State::Stopped).await;

@@ -1048,6 +1048,7 @@ async fn players_are_followed_and_can_be_thrown_out() {
     assert_eq!(
         seen,
         [
+            (DeedKind::Give, Some("Ali Veli"), Some("500 wood")),
             (DeedKind::Ban, Some("Ali Veli"), Some("hile\" \"quit")),
             (DeedKind::Unban, Some("Ali Veli"), None)
         ]
