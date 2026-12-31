@@ -123,6 +123,7 @@ impl Tracker {
 
     pub fn joined(&mut self, name: &str, now_ms: u64) {
         let player = Player {
+            yaw: None,
             uuid: self.uuids.remove(name),
             name: name.into(),
             position: None,

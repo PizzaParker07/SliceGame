@@ -358,6 +358,9 @@ impl Instance {
         let version = (record.installed.as_ref().map(|i| &i.version)).or(record.wanted.as_ref());
         let version = version.filter(|version| !version.is_empty());
         Server {
+            restarts: None,
+            restart_at_ms: None,
+            alarms: Default::default(),
             id: self.id.clone(),
             name: record.name.clone(),
             game: record.game,
@@ -877,6 +880,15 @@ impl Service {
             Ask::SwitchPlugin { server, file, on } => self.switch_plugin(&server, file, on).await,
             Ask::UpdatePlugin { server, file } => self.update_plugin(&server, file),
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
+            // Sözleşmesi yazıldı, kendisi yazılıyor.
+            Ask::Deeds { .. }
+            | Ask::Items { .. }
+            | Ask::Give { .. }
+            | Ask::PlanRestarts { .. }
+            | Ask::RestartIn { .. }
+            | Ask::CancelRestart { .. }
+            | Ask::StatsPast { .. }
+            | Ask::SetAlarms { .. } => Err("Bu özellik henüz hazır değil.".into()),
             Ask::ReadPlugin { server, path } => self.read_plugin(&server, path).await,
             Ask::AddPlugin {
                 server,

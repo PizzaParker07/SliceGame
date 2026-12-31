@@ -212,6 +212,7 @@ fn players(text: &str, now_ms: u64) -> Option<Vec<Player>> {
             .or_else(|| Some(id.as_u64()?.to_string()));
         let played = one["ConnectedSeconds"].as_f64().unwrap_or(0.0).max(0.0);
         Some(Player {
+            yaw: None,
             uuid: Some(id.filter(|id| steam_id(id))?),
             name: one["DisplayName"].as_str().unwrap_or("").to_owned(),
             position: None,

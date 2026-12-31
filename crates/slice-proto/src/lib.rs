@@ -15,7 +15,7 @@ pub mod solid;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -167,6 +167,13 @@ pub struct Server {
     /// kapalı ya da Minecraft.
     #[serde(default)]
     pub steam: Option<bool>,
+    #[serde(default)]
+    pub restarts: Option<RestartPlan>,
+    /// Sıradaki yeniden başlatma: planınki ya da [`Ask::RestartIn`]'inki.
+    #[serde(default)]
+    pub restart_at_ms: Option<u64>,
+    #[serde(default)]
+    pub alarms: Alarms,
     #[serde(flatten)]
     pub state: State,
 }
@@ -328,6 +335,9 @@ pub struct Player {
     /// Gecikme, milisaniye. Yalnızca Rust.
     #[serde(default)]
     pub ping: Option<u32>,
+    /// Gövdesinin baktığı yön, derece; 0 güney, saat yönünde (Minecraft'ın kendi ölçüsü).
+    #[serde(default)]
+    pub yaw: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,10 +600,10 @@ pub struct Place {
     pub guess: bool,
 }
 
-/// Rust sunucusundan yasaklanan oyuncu.
+/// Sunucudan yasaklanan oyuncu.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ban {
-    /// SteamID64
+    /// Rust'ta SteamID64, Minecraft'ta oyuncunun adı.
     pub player: String,
     pub name: Option<String>,
     pub reason: Option<String>,
@@ -602,18 +612,106 @@ pub struct Ban {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// Bütün komutlar, yetki vermek dahil.
+    /// Bütün komutlar, yetki vermek dahil. Minecraft'ta 4. seviye.
     Owner,
+    /// Atma ve yasaklama. Minecraft'ta 3. seviye.
     Moderator,
 }
 
-/// Rust sunucusunun yetkilisi.
+/// Sunucunun yetkilisi.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Staff {
-    /// SteamID64
+    /// Rust'ta SteamID64, Minecraft'ta oyuncunun adı.
     pub player: String,
     pub name: Option<String>,
     pub role: Role,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeedKind {
+    Kick,
+    Ban,
+    Unban,
+    /// Yetki verildi; hangisi olduğu [`Deed::role`]'dedir.
+    Promote,
+    Demote,
+    /// Eşya verildi; ne olduğu [`Deed::note`]'tadır, örneğin "64 minecraft:oak_log".
+    Give,
+}
+
+/// Bir oyuncuya yapılan işlem. Panelden de oyundan da yapılmış olabilir.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deed {
+    /// Sunucu içinde benzersiz, zamanla artar.
+    pub id: u64,
+    pub at_ms: u64,
+    pub kind: DeedKind,
+    /// Rust'ta SteamID64, Minecraft'ta oyuncunun adı.
+    pub player: String,
+    pub name: Option<String>,
+    /// Oyunda yapan kişi. `None`: panelden ya da konsoldan.
+    pub by: Option<String>,
+    pub role: Option<Role>,
+    /// Neden ya da ayrıntı.
+    pub note: Option<String>,
+}
+
+/// Oyuncuya verilebilecek eşya; modlarınkiler dahil.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemKind {
+    /// "minecraft:oak_log", Rust'ta kısa adı: "wood".
+    pub id: String,
+    /// Oyunun Türkçe adı; yoksa İngilizcesi.
+    pub name: String,
+    /// Aramada kullanılan İngilizce adı, `name` ondan farklıysa.
+    pub alias: Option<String>,
+    /// Bir yığına sığan. Bilinmiyorsa 64.
+    pub stack: u32,
+}
+
+/// Sunucunun kendiliğinden yeniden başlaması. Saatler servisin çalıştığı bilgisayarındır.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartPlan {
+    /// 1 pazartesi .. 7 pazar. Boşsa her gün.
+    pub days: Vec<u8>,
+    /// (saat, dakika)
+    pub times: Vec<(u8, u8)>,
+    /// Kaç dakika kala duyurulsun, büyükten küçüğe: örneğin 10, 5, 1.
+    pub warn: Vec<u32>,
+    /// Duyuruda "{dakika}" yerine kalan süre yazılır. Boşsa servisin kendi yazısı.
+    pub message: String,
+}
+
+/// Geçmişteki bir an. Boş alan o an ölçülmemiştir.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatPoint {
+    pub at_ms: u64,
+    pub tps: Option<f32>,
+    /// Rust'ta kare hızı.
+    pub fps: Option<f32>,
+    pub memory_mb: Option<u32>,
+    pub cpu: Option<f32>,
+    pub players: u32,
+}
+
+/// Eşikler. `None`: uyarma.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Alarms {
+    /// TPS (Rust'ta kare hızı) bunun altına inince.
+    pub speed_below: Option<f32>,
+    /// Bellek bunu geçince, MB.
+    pub memory_above_mb: Option<u32>,
+    /// Eşik bu kadar saniye aşılı kalırsa. 0 ise 30 sayılır.
+    pub after_seconds: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlarmKind {
+    Speed,
+    Memory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -788,7 +886,7 @@ pub enum Ask {
         server: ServerId,
         name: String,
     },
-    /// Yalnızca Rust; `player` SteamID64'tür. Minecraft'ta komutla yapılır.
+    /// Rust'ta `player` SteamID64, Minecraft'ta oyuncunun adıdır.
     Kick {
         server: ServerId,
         player: String,
@@ -821,14 +919,52 @@ pub enum Ask {
     Bans {
         server: ServerId,
     },
-    /// Rust sunucusunun yetkilileri.
+    /// Atma, yasaklama, yetki ve eşya verme geçmişi: son 500, eskiden yeniye.
+    Deeds {
+        server: ServerId,
+    },
+    /// Verilebilecek eşyalar. Sunucu hiç açılmadıysa modlarınki eksik olabilir.
+    Items {
+        server: ServerId,
+    },
+    /// `count` 1..=6400. Oyuncu oyunda olmalı. Yanıt oyun verdiğini söyleyince gelir.
+    Give {
+        server: ServerId,
+        player: String,
+        item: String,
+        count: u32,
+    },
+    /// `None`: planı kaldırır.
+    PlanRestarts {
+        server: ServerId,
+        plan: Option<RestartPlan>,
+    },
+    /// Duyurup bu kadar dakika sonra bir kez yeniden başlatır; 1..=120.
+    RestartIn {
+        server: ServerId,
+        minutes: u32,
+    },
+    /// Sayılmakta olan yeniden başlatmayı bırakır. Planınki ise yalnız bu seferki atlanır.
+    CancelRestart {
+        server: ServerId,
+    },
+    /// Son `hours` saatin ölçümleri, eskiden yeniye, en çok 720 nokta; 1..=168.
+    StatsPast {
+        server: ServerId,
+        hours: u32,
+    },
+    SetAlarms {
+        server: ServerId,
+        alarms: Alarms,
+    },
+    /// Sunucunun yetkilileri. Minecraft'ta oyunun `ops.json`'ı.
     Staff {
         server: ServerId,
     },
     /// `role` yoksa yetkisini alır. Açık sunucuda hemen geçerli olur.
     SetStaff {
         server: ServerId,
-        /// SteamID64
+        /// Rust'ta SteamID64, Minecraft'ta oyuncunun adı.
         player: String,
         /// Boşsa bilinen adı kalır.
         #[serde(default)]
@@ -1060,6 +1196,15 @@ pub enum ToClient {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    Deeds {
+        deeds: Vec<Deed>,
+    },
+    Items {
+        items: Vec<ItemKind>,
+    },
+    StatsPast {
+        points: Vec<StatPoint>,
+    },
     /// İstek kabul edildi. Durum değişikliği `Event::Server` ile gelir.
     Done,
     Servers {
@@ -1179,6 +1324,18 @@ pub enum Event {
     Stats {
         server: ServerId,
         stats: Stats,
+    },
+    Deed {
+        server: ServerId,
+        deed: Deed,
+    },
+    /// Eşik aşıldı (`on`) ya da geri dönüldü.
+    Alarm {
+        server: ServerId,
+        kind: AlarmKind,
+        on: bool,
+        /// O anki değer.
+        value: f32,
     },
     Deleted {
         server: ServerId,
@@ -1308,6 +1465,9 @@ mod tests {
             wipe_at_ms: None,
             outdated: None,
             steam: None,
+            restarts: None,
+            restart_at_ms: None,
+            alarms: Alarms::default(),
         };
         let event = ToClient::Event {
             event: Event::Server { server },
