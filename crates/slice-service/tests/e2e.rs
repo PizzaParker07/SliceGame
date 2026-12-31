@@ -3,6 +3,8 @@
 #[path = "../../slice-mcmap/tests/synth/mod.rs"]
 mod synth;
 
+mod modem;
+
 use std::{
     fs,
     io::Write,
@@ -4536,4 +4538,228 @@ async fn staff_and_bans_work_open_and_closed() {
     });
     assert_eq!(c.ask(set("notch", moderator)).await, Ok(Reply::Done));
     assert_eq!(level(), Some(3));
+}
+
+impl Client {
+    async fn gate(&mut self, wanted: impl Fn(&Gate) -> bool) -> Reach {
+        self.event(|event| match event {
+            Event::Reach { reach, .. } if wanted(&reach.gate) => Some(reach.clone()),
+            _ => None,
+        })
+        .await
+    }
+}
+
+/// Modemdeki kapı: yalnız istenince, yalnız sunucu açıkken, süreli.
+#[tokio::test]
+async fn the_gate_opens_and_closes_with_the_server() {
+    let router = modem::Modem::new("88.230.1.2").await;
+    // Başka adresi gösteren yanıta gidilmez.
+    let pages = vec!["http://127.0.0.9:1/tuzak.xml".into(), router.page.clone()];
+    let net = modem::network(pages).await;
+    let mut w = world_with(|config| config.net = net).await;
+    tokio::spawn(w.service.clone().keep_gates());
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let look = |ask_router| Ask::Reach {
+        server: id.clone(),
+        ask_router,
+    };
+    let Ok(Reply::Reach { reach }) = c.ask(look(false)).await else {
+        panic!()
+    };
+    assert_eq!(reach.gate, Gate::Shut);
+    assert_eq!(reach.home.as_deref(), Some("127.0.0.1"));
+    assert_eq!(reach.internet, None);
+    start(c, &id).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(router.rules().is_empty(), "istenmeden kapı açılmaz");
+    let Ok(Reply::Reach { reach }) = c.ask(look(true)).await else {
+        panic!()
+    };
+    assert_eq!(reach.internet.as_deref(), Some("88.230.1.2"));
+    assert_eq!((reach.gate, router.rules().len()), (Gate::Shut, 0));
+
+    let gate = |on| Ask::OpenGate {
+        server: id.clone(),
+        on,
+    };
+    assert_eq!(c.ask(gate(true)).await, Ok(Reply::Done));
+    let reach = c.gate(|gate| *gate == Gate::Open).await;
+    let rules = router.rules();
+    assert_eq!(rules.len(), 1);
+    assert_eq!((rules[0].port, rules[0].kind.as_str()), (reach.port, "TCP"));
+    assert_eq!(
+        (rules[0].client.as_str(), rules[0].lease),
+        ("127.0.0.1", 3600)
+    );
+
+    // Modem yeniden başladı, kuralları unuttu.
+    router.change(|mind| mind.rules.clear());
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while router.rules().is_empty() {
+        assert!(std::time::Instant::now() < end, "kapı yeniden açılmadı");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Süresi dolmadan boşuna yenilenmez.
+    let adds = router.mind.lock().unwrap().adds;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(router.mind.lock().unwrap().adds, adds);
+
+    // Yanıt vermez olur, sonra döner.
+    router.change(|mind| mind.off = true);
+    c.gate(|gate| *gate == Gate::NoAnswer).await;
+    router.change(|mind| mind.off = false);
+    c.gate(|gate| *gate == Gate::Open).await;
+
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop).await, Ok(Reply::Done));
+    c.gate(|gate| *gate == Gate::Waiting).await;
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !router.rules().is_empty() {
+        assert!(std::time::Instant::now() < end, "kapı kapanmadı");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // İstek kalıcıdır; servis kapanırken kapı da kapanır.
+    start(c, &id).await;
+    c.gate(|gate| *gate == Gate::Open).await;
+    assert_eq!(router.rules().len(), 1);
+    w.service.shutdown().await;
+    assert!(router.rules().is_empty());
+}
+
+/// Kapının açılamadığı durumlar ve başkasının kuralı.
+#[tokio::test]
+async fn other_peoples_rules_are_left_alone() {
+    let router = modem::Modem::new("100.70.1.2").await;
+    let second = modem::Modem::new("10.0.0.7").await;
+    let net = modem::network(vec![second.page.clone(), router.page.clone()]).await;
+    let mut w = world_with(|config| config.net = net).await;
+    tokio::spawn(w.service.clone().keep_gates());
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let gate = |on| Ask::OpenGate {
+        server: id.clone(),
+        on,
+    };
+    assert_eq!(c.ask(gate(true)).await, Ok(Reply::Done));
+    let port = c.gate(|gate| *gate == Gate::Waiting).await.port;
+    start(c, &id).await;
+    let reach = c.gate(|gate| *gate == Gate::Shared).await;
+    assert_eq!(reach.internet, None);
+
+    // Port evdeki başka bir SliceGame'de.
+    let theirs = modem::Rule {
+        port,
+        kind: "TCP".into(),
+        client: "192.168.1.50".into(),
+        label: "SliceGame 11223344".into(),
+        lease: 3600,
+    };
+    router.change(|mind| {
+        mind.outside = "88.230.1.2".into();
+        mind.rules.push(theirs.clone());
+    });
+    second.change(|mind| mind.off = true);
+    c.gate(|gate| matches!(gate, Gate::Refused { reason } if reason.contains("başka bir cihaza")))
+        .await;
+    assert_eq!(c.ask(gate(false)).await, Ok(Reply::Done));
+    c.gate(|gate| *gate == Gate::Shut).await;
+    assert_eq!(router.rules(), std::slice::from_ref(&theirs));
+
+    // Kullanıcının elle yazdığı kural işe yarar ama silinmez.
+    let own = modem::Rule {
+        client: "127.0.0.1".into(),
+        label: "minecraft".into(),
+        lease: 0,
+        ..theirs
+    };
+    router.change(|mind| mind.rules = vec![own.clone()]);
+    assert_eq!(c.ask(gate(true)).await, Ok(Reply::Done));
+    c.gate(|gate| *gate == Gate::Open).await;
+    assert_eq!(c.ask(gate(false)).await, Ok(Reply::Done));
+    c.gate(|gate| *gate == Gate::Shut).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(router.rules(), [own]);
+
+    router.change(|mind| {
+        mind.rules.clear();
+        mind.refuse = Some(606);
+    });
+    assert_eq!(c.ask(gate(true)).await, Ok(Reply::Done));
+    c.gate(|gate| matches!(gate, Gate::Refused { reason } if reason.contains("606")))
+        .await;
+}
+
+/// Süre kabul etmeyen modemde çöken servisin kapısını yenisi kapatır.
+#[tokio::test]
+async fn a_permanent_gate_is_closed_after_a_crash() {
+    let router = modem::Modem::new("88.230.1.2").await;
+    router.change(|mind| mind.permanent_only = true);
+    let net = modem::network(vec![router.page.clone()]).await;
+    let mut w = world_with(|config| config.net = net).await;
+    let keeper = tokio::spawn(w.service.clone().keep_gates());
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let gate = Ask::OpenGate {
+        server: id.clone(),
+        on: true,
+    };
+    assert_eq!(c.ask(gate).await, Ok(Reply::Done));
+    start(c, &id).await;
+    c.gate(|gate| *gate == Gate::Open).await;
+    assert_eq!(router.rules()[0].lease, 0);
+    keeper.abort();
+
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let mut config = config(&w.home.0, sources);
+    config.net = net;
+    let again = Service::open(config).unwrap();
+    tokio::spawn(again.keep_gates());
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !router.rules().is_empty() {
+        assert!(std::time::Instant::now() < end, "eski kapı açık kaldı");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Başka ağa geçince kapı yeni adresle açılır.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn the_gate_follows_a_new_address() {
+    static MOVED: AtomicBool = AtomicBool::new(false);
+    fn cards() -> Vec<slice_service::card::Card> {
+        let mut cards = modem::here();
+        if MOVED.load(Ordering::SeqCst) {
+            cards[0].address = Ipv4Addr::new(127, 0, 0, 5);
+        }
+        cards
+    }
+    let router = modem::Modem::new("88.230.1.2").await;
+    let mut net = modem::network(vec![router.page.clone()]).await;
+    net.cards = cards;
+    let mut w = world_with(|config| config.net = net).await;
+    tokio::spawn(w.service.clone().keep_gates());
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let gate = Ask::OpenGate {
+        server: id.clone(),
+        on: true,
+    };
+    assert_eq!(c.ask(gate).await, Ok(Reply::Done));
+    start(c, &id).await;
+    c.gate(|gate| *gate == Gate::Open).await;
+    MOVED.store(true, Ordering::SeqCst);
+    let reach = c
+        .event(|event| match event {
+            Event::Reach { reach, .. } => (reach.gate == Gate::Open
+                && reach.home.as_deref() == Some("127.0.0.5"))
+            .then(|| reach.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(reach.gate, Gate::Open);
+    let rules = router.rules();
+    assert_eq!((rules.len(), rules[0].client.as_str()), (1, "127.0.0.5"));
 }

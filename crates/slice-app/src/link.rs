@@ -79,7 +79,7 @@ pub enum News {
     /// Eski sürümün servisi çalışıyor ve sunucusu açık.
     OldVersion,
     Offline(String),
-    Message(ToClient),
+    Message(Box<ToClient>),
     /// `Ok(None)`: karo yok. `Err`: alınamadı, sonra yeniden istenmeli.
     Tile(TileAsk, Result<Option<Drawn>, ()>),
     /// Yedeğin resmi.
@@ -520,7 +520,7 @@ fn talk(
             Ok(Message::Text(text)) => {
                 // Tanımadığımız haber yeni bir servisten gelmiş olabilir; atlanır.
                 if let Ok(message) = serde_json::from_str(&text)
-                    && tell.send(News::Message(message)).is_err()
+                    && tell.send(News::Message(Box::new(message))).is_err()
                 {
                     return Ok(());
                 }

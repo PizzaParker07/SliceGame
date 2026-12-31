@@ -46,6 +46,8 @@ final class Wire {
             BufferedWriter out = new BufferedWriter(
                 new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
             out.write(secret + "\n");
+            // Oyun geç açılabilir; servis bizi beklemesin.
+            out.flush();
             while (true) {
                 String line = OUT.take();
                 do {

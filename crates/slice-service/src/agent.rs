@@ -501,7 +501,14 @@ fn hear(
             blocks: true,
             found,
         } => agent.blocks.store(found, Ordering::SeqCst),
-        Heard::Hook { found, .. } => agent.ticks.store(found, Ordering::SeqCst),
+        Heard::Hook { found, .. } => {
+            agent.ticks.store(found, Ordering::SeqCst);
+            let blocks = agent.blocks.load(Ordering::SeqCst);
+            eprintln!(
+                "{}: canlı bağlantı (konum: {found}, blok: {blocks})",
+                instance.id.0
+            );
+        }
         Heard::Blocks(world, changes) => {
             let _ = blocks.send((world, changes));
         }

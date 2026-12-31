@@ -4,6 +4,8 @@
 #[path = "../../slice-rustmap/tests/synth/mod.rs"]
 mod synth;
 
+mod modem;
+
 use std::{
     fs,
     io::Write,
@@ -2485,4 +2487,73 @@ async fn measurements_are_kept_and_alarms_are_set() {
     }
     assert_eq!(found.len(), 1);
     assert!(found[0].fps.is_some() && found[0].memory_mb.is_some() && found[0].tps.is_none());
+}
+
+/// Modemde yalnız oyun ve liste portu açılır; yönetim portu hiçbir zaman.
+#[tokio::test]
+async fn the_gate_never_opens_the_admin_port() {
+    async fn gate(b: &Bench, id: &ServerId, wanted: impl Fn(&Gate) -> bool) -> Gate {
+        for _ in 0..200 {
+            let ask = Ask::Reach {
+                server: id.clone(),
+                ask_router: false,
+            };
+            match b.service.answer(ask).await.unwrap() {
+                Reply::Reach { reach } if wanted(&reach.gate) => return reach.gate,
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        panic!("kapı beklenen duruma gelmedi")
+    }
+    let router = modem::Modem::new("88.230.1.2").await;
+    let net = modem::network(vec![router.page.clone()]).await;
+    let mut b = bench(|config| config.net = net).await;
+    tokio::spawn(b.service.clone().keep_gates());
+    let id = b.installed("Köy", "").await;
+    let open = |on| Ask::OpenGate {
+        server: id.clone(),
+        on,
+    };
+    b.service.answer(open(true)).await.unwrap();
+    gate(&b, &id, |gate| *gate == Gate::Waiting).await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    gate(&b, &id, |gate| *gate == Gate::Open).await;
+    let access: serde_json::Value = serde_json::from_str(&b.read(&id, "slice-rcon.json")).unwrap();
+    let port = |key: &str| access[key].as_u64().unwrap() as u16;
+    let mut rules: Vec<_> = router
+        .rules()
+        .into_iter()
+        .map(|r| (r.port, r.kind))
+        .collect();
+    rules.sort();
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    assert!(rules.iter().all(|(port, kind)| kind == "UDP" && *port != 0));
+    assert!(rules.iter().any(|(open, _)| *open == port("query")));
+    assert!(rules.iter().all(|(open, _)| *open != port("port")));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    for _ in 0..200 {
+        if router.rules().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(router.rules().is_empty());
+
+    let here = Ask::SetRust {
+        server: id.clone(),
+        change: RustSettings {
+            only_here: Some(true),
+            ..RustSettings::default()
+        },
+    };
+    b.service.answer(here).await.unwrap();
+    gate(
+        &b,
+        &id,
+        |gate| matches!(gate, Gate::Refused { reason } if reason.contains("Yalnız bu bilgisayar")),
+    )
+    .await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(router.rules().is_empty());
 }
