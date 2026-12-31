@@ -19,7 +19,8 @@ permissions:
 concurrency:
   group: >-
     rust-${{ (github.event_name == 'workflow_dispatch'
-      || contains(github.event.head_commit.message, '[rust '))
+      || contains(github.event.head_commit.message, '[rust ')
+      || contains(github.event.head_commit.message, '[gecis]'))
       && github.ref || github.run_id }}
   cancel-in-progress: true
 
@@ -27,14 +28,41 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # Sahte oyuncu gövdesi (rustagent/deneme): canlı bağlantıyı oyuncusuz denemek için, pakete girmez.
+  govde:
+    name: Oyuncu gövdesi
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[rust mac]')
+      || contains(github.event.head_commit.message, '[rust windows]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Derle
+        run: |
+          command -v mcs || (sudo apt-get update -qq && sudo apt-get install -y -qq mono-mcs)
+          cd crates/slice-service/rustagent
+          mcs -target:library -out:/tmp/Rust.Harmony.dll taslak/Harmony.cs
+          mcs -target:library -out:/tmp/govde.dll -r:/tmp/Rust.Harmony.dll deneme/Govde.cs src/Game.cs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: govde
+          path: /tmp/govde.dll
+          if-no-files-found: error
+          retention-days: 7
+
   rust:
     name: Rust sunucusu (Apple Silicon)
     if: >-
       ${{ github.event_name == 'workflow_dispatch'
       || contains(github.event.head_commit.message, '[rust mac]') }}
+    needs: govde
     runs-on: macos-15
     # Takılan deneme bununla kesilir.
-    timeout-minutes: 120
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,9 +83,13 @@ jobs:
           arch -x86_64 /usr/bin/true || { echo "::error::Rosetta makinede yok, kurulmadı; Wine çalışamaz"; exit 1; }
       - name: Servisi derle
         run: cargo build --locked -p slice-service
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: govde
+          path: target/govde
       - name: Gerçek Rust sunucusu
-        timeout-minutes: 95
-        run: python3 tools/paket/rust_deneme.py --kisa target/debug/slice-service target/rust-gunluk "$RUNNER_TEMP"
+        timeout-minutes: 170
+        run: python3 tools/paket/rust_deneme.py --kisa --canli=target/govde/govde.dll target/debug/slice-service target/rust-gunluk "$RUNNER_TEMP"
       # Yalnız günlükler, ölçüm ve bizim çizdiğimiz karo.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -73,8 +105,9 @@ jobs:
   windows:
     name: Rust sunucusu (Windows)
     if: ${{ contains(github.event.head_commit.message, '[rust windows]') }}
+    needs: govde
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,9 +121,13 @@ jobs:
           restore-keys: rust-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
       - name: Servisi derle
         run: cargo build --locked -p slice-service
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: govde
+          path: target/govde
       - name: Gerçek Rust sunucusu
-        timeout-minutes: 35
-        run: python tools/paket/rust_deneme.py target/debug/slice-service.exe target/rust-gunluk
+        timeout-minutes: 70
+        run: python tools/paket/rust_deneme.py --canli=target/govde/govde.dll target/debug/slice-service.exe target/rust-gunluk
       # Oyunun klasörleri geçicidir; yalnız günlükler ve bizim çizdiğimiz karo çıkar.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -100,5 +137,49 @@ jobs:
             target/rust-gunluk/*.txt
             target/rust-gunluk/*.csv
             target/rust-gunluk/karo.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Önceki sürümün (0.4.0) gerçek kurulumu yeni sürüme geçer; hiçbir şey kaybolmamalı.
+  gecis:
+    name: 0.4.0'dan geçiş (${{ matrix.runner }})
+    if: ${{ contains(github.event.head_commit.message, '[gecis]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: gecis-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: gecis-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: İki sürümü derle
+        shell: bash
+        run: |
+          rm -rf target/onceki-kaynak && git worktree prune
+          git worktree add --detach target/onceki-kaynak 070fcb2cd5745aed62a66cc6e9540cde9a51ec8d
+          cargo build --locked -p slice-service --manifest-path target/onceki-kaynak/Cargo.toml --target-dir target/onceki
+          cargo build --locked -p slice-service
+      - name: Geçiş
+        timeout-minutes: 110
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          end=${{ runner.os == 'Windows' && '.exe' || '' }}
+          "$py" tools/paket/gecis_rust.py "target/onceki/debug/slice-service$end" "target/debug/slice-service$end" target/gecis-gunluk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gunluk-gecis-${{ matrix.runner }}
+          path: target/gecis-gunluk
           if-no-files-found: ignore
           retention-days: 7

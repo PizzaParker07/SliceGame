@@ -13,6 +13,7 @@ klasörlerine yazılmalı, "yalnız bu bilgisayar" seçilenin oyun portu 127.0.0
 Kullanım: python3 rust_deneme.py [--kisa] [--carbonsuz] <slice-service programı> <günlük klasörü> [<çalışma yeri>]
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -34,6 +35,8 @@ PATIENCE = 3 if MAC else 1
 DISK_GB = 11 if MAC else 8
 # Denemeyi düşürmeyen ama bilmek istediğimiz satırlar (docs/rust.md, "Mac").
 STEAM = "SteamServer Connected"
+ROOT = Path(__file__).resolve().parents[2]
+PLUGIN = ROOT / "crates/slice-service/tests/carbon-ornek/SliceDeneme.cs"
 ROSETTA = "x86-codegen.h:410"
 SAID = "Merhaba Şans Köyü"
 
@@ -163,6 +166,7 @@ def blocked(home: Path) -> str:
 def main() -> None:
     args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
     short, bare = "--kisa" in sys.argv, "--carbonsuz" in sys.argv
+    body = next((Path(arg.split("=", 1)[1]).resolve() for arg in sys.argv if arg.startswith("--canli=")), None)
     program, logs = Path(args[0]).resolve(), Path(args[1]).resolve()
     logs.mkdir(parents=True, exist_ok=True)
     root = Path(args[2]).resolve() if len(args) > 2 else roomiest()
@@ -189,6 +193,14 @@ def main() -> None:
         clock = time.time()
 
     talk, server, now = None, None, "servisin açılması"
+    skipped: list[str] = []
+
+    def keep_consoles() -> None:
+        for number, one in enumerate(talk.get("servers")["servers"] if talk else [], 1):
+            lines = talk.get("history", server=one["id"], limit=5000)["lines"]
+            text = "\n".join(f"{line['kind']:8} {line['text']}" for line in lines)
+            (logs / f"konsol-{number}.txt").write_text(text, encoding="utf-8")
+
     steam: dict[str, bool] = {}
     memory = None if WINDOWS else Memory(logs / "bellek.csv")
     out = (logs / "servis.txt").open("wb")
@@ -358,8 +370,67 @@ def main() -> None:
             assert not running(), running()
             passed(now)
 
+        def oxide() -> None:
+            """Oyunun kopyasıyla açılan Oxide: eklenti, hazır harita, sonra iz bırakmadan kaldırma."""
+            nonlocal now
+            now = "Oxide"
+            shared = home / "rust/RustDedicated_Data/Managed/Assembly-CSharp.dll"
+            folder = home / "servers" / server
+            before = hashlib.sha256(shared.read_bytes()).hexdigest()
+            offer = next(f for f in talk.get("framework", server=server)["frameworks"] if f["kind"] == "oxide")
+            print("  Oxide:", {key: offer.get(key) for key in ("latest", "installed", "misfit", "waits")})
+            assert offer["latest"], "Oxide'ın sürümü öğrenilemedi (ağ ya da GitHub sınırı)"
+            try:
+                finish("install_framework", "plugin_work", framework="oxide", version=offer["latest"])
+            except AssertionError as error:
+                if "uymuyor" not in str(error):
+                    raise
+                print(f"  ATLANDI: Oxide bugünkü oyuna henüz çıkmamış: {error}")
+                skipped.append("Oxide (bugünkü oyuna uymuyor)")
+                return
+            own = folder / "oxide-oyun"
+            for part in ("Bundles", "UnityPlayer.dll" if WINDOWS or MAC else "UnityPlayer.so"):
+                assert (own / part).exists() and os.path.samefile(own / part, home / "rust" / part), f"{part} bağı yok"
+            if not any(p["file"].startswith("SliceDeneme") for p in talk.get("plugins", server=server)["plugins"]):
+                read = talk.get("read_plugin", server=server, path=str(PLUGIN))
+                finish("add_plugin", "plugin_work", path=str(PLUGIN), sha256=read["sha256"])
+            chosen = home.parent / "Köyün Haritası.map"
+            finish("set_map", map={"map": "file", "path": str(chosen)}, blueprints=False)
+            live = said().count(f"{server}: canlı bağlantı kuruldu")
+            talk.get("start", server=server)
+            until("running", 8 * 60 * PATIENCE)
+            # İlk açılışta derleyicisi de iner.
+            end, answer, state = time.time() + 240, "", None
+            while time.time() < end:
+                talk.get("console", server=server, line="oxide.version")
+                time.sleep(5)
+                lines = [line["text"] for line in talk.get("history", server=server, limit=5000)["lines"]]
+                answer = next((line for line in reversed(lines) if "Oxide.Rust Version" in line), "")
+                found = talk.get("plugins", server=server)["plugins"]
+                state = next((p for p in found if p["file"].startswith("SliceDeneme")), None)
+                if answer and state and state["settings"] and not state["trouble"]:
+                    break
+            print("  ", answer, "| eklenti:", state)
+            assert answer, "oxide.version yanıt vermedi"
+            assert state and state["settings"] and not state["trouble"], state
+            assert said().count(f"{server}: canlı bağlantı kuruldu") > live, "canlı bağlantı Oxide'da kurulmadı"
+            worlds = [path.name for path in (folder / "server/dunya").glob("*.map")]
+            assert worlds and not worlds[0].startswith("proceduralmap"), worlds
+            talk.get("stop", server=server)
+            until("stopped", 2 * 60)
+            assert hashlib.sha256(shared.read_bytes()).hexdigest() == before, "ortak oyun dosyası değişti"
+            finish("remove_framework", "plugin_work")
+            assert not own.exists() and (home / "rust/Bundles").is_dir(), "Oxide'ın kopyası temizlenmedi"
+            assert list((folder / "server/dunya").glob("*.map")), "kopyayla birlikte dünya da gitti"
+            talk.get("start", server=server)
+            until("running", 6 * 60 * PATIENCE)
+            talk.get("stop", server=server)
+            until("stopped", 2 * 60)
+            passed(now)
+
         if short:
             ready_map()
+            oxide()
         if not short:
             now = "kapalıyken yedek"
             world = saved[0].read_bytes()
@@ -442,6 +513,28 @@ def main() -> None:
                 assert any(p.stat().st_mtime >= asked - 2 for p in place.glob("*.sav")), f"{server} kaydedilmedi"
             assert not running(), running()
             passed(now)
+            if not bare:
+                # Carbon'lu sunucu Oxide'a geçer: eklentisi ve ayarları taşınmalı.
+                server = first
+                oxide()
+        if body:
+            now = "canlı bağlantı, oyuncu gövdesiyle"
+            keep_consoles()
+            process.terminate()
+            process.wait(90)
+            note = home / "slice-yol.txt"
+            place = Path(note.read_text(encoding="utf-8")) if note.is_file() else home
+            shutil.copy(body, home / "rust/HarmonyMods/govde.dll")
+            done = subprocess.run(
+                ["cargo", "test", "--locked", "-p", "slice-service", "--test", "gercek_canli", "--", "--ignored", "--nocapture"],
+                cwd=ROOT, env={**os.environ, "SLICE_RUST_EV": str(place)},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15 * 60,
+            )
+            text = done.stdout.decode("utf-8", "replace")
+            (logs / "canli.txt").write_text(text, encoding="utf-8")
+            print("\n".join("  " + line for line in text.splitlines()[-25:]))
+            assert done.returncode == 0, "oyuncu gövdesiyle deneme düştü (canli.txt)"
+            passed(now)
     except Exception as error:  # Hangi adımda olduğu yazılsın, günlükler yine toplansın.
         print(f"HATA {now} ({time.time() - clock:.1f} sn): {type(error).__name__}: {error}")
         print("çalışan sunucu süreci:", running())
@@ -452,18 +545,17 @@ def main() -> None:
         sys.exit(1)
     finally:
         try:
-            for number, one in enumerate(talk.get("servers")["servers"] if talk else [], 1):
-                lines = talk.get("history", server=one["id"], limit=5000)["lines"]
-                text = "\n".join(f"{line['kind']:8} {line['text']}" for line in lines)
-                (logs / f"konsol-{number}.txt").write_text(text, encoding="utf-8")
+            if process.poll() is None:
+                keep_consoles()
         except Exception as error:
             print("konsol alınamadı:", error)
         for path in (home / "steam").rglob("*.txt") if (home / "steam").is_dir() else []:
             if "logs" in path.parts and path.stat().st_size < 2_000_000:
                 shutil.copy(path, logs / f"steam-{path.name}")
-        for path in (home / "servers").glob("*/carbon/logs/*"):
-            if path.is_file() and path.stat().st_size < 2_000_000:
-                shutil.copy(path, logs / f"carbon-{path.stem}.txt")
+        for kind in ("carbon", "oxide"):
+            for path in (home / "servers").glob(f"*/{kind}/logs/*"):
+                if path.is_file() and path.stat().st_size < 2_000_000:
+                    shutil.copy(path, logs / f"{kind}-{path.stem}.txt")
         if memory:
             memory.end()
         if MAC:
@@ -487,6 +579,7 @@ def main() -> None:
         summary = [f"{step}: {seconds:.1f} sn" for step, seconds in results]
         if not any(step == "kaydederek kapanış" for step, _ in results) or sys.exc_info()[0]:
             summary.append(f"DÜŞTÜ: {now}")
+        summary += [f"ATLANDI: {step}" for step in skipped]
         for label, met in steam.items():
             summary.append(f"`{STEAM}` ({label}): {'geldi' if met else 'GELMEDİ'}")
         if MAC:

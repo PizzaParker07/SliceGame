@@ -10,6 +10,7 @@ Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. Depo herkese aç�
 | `[paket capraz]` | Linux'ta derlenen Apple Silicon paketi, gerçek Mac'te açılır; `[paket mac]` bunu da yapar |
 | `[rust mac]` | Apple Silicon'da gerçek Rust sunucusu, Wine ile (`rust-mac.yml`) |
 | `[rust windows]` | Windows'ta gerçek Rust sunucusu, uzun hâliyle (aynı dosya) |
+| `[gecis]` | 0.4.0'ın gerçek kurulumundan yeni sürüme geçiş, Windows ve Mac (aynı dosya) |
 | `[test]` | Uzun testler, Windows'ta |
 | `[test mac]` | Uzun testler, Windows'ta ve iki Mac'te |
 
@@ -91,6 +92,8 @@ python3 tools/paket/duman.py target/release/slicegame goruntu.png
 ```
 
 `tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta bir önceki sürümle, sunucu kapalıyken ve açıkken yapar; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
+
+`tools/paket/gecis_rust.py`, 0.4.0'ın servisine gerçek bir Rust sunucusu kurdurur, oynanmış gibi doldurur (dünya, yetkili, ayarlar, wipe takvimi, yeniden başlatma planı, Carbon ve eklenti, yedek) ve yanına bir Paper sunucusu koyar (EULA onaylanmaz, açılmaz). Yeni sürüm yerine geçince bütün dosyaların bire bir durduğunu, plan ve ayarların taşındığını, aynı dünyanın açıldığını ve eski yedeğe dönülebildiğini görür. Burada GitHub kapalıysa `--carbonsuz`.
 
 `tools/paket/rust_deneme.py`, Rust sunucusunu Steam'den gerçekten indirip açar: boşluklu ve Türkçe yolda `Bundles` bağı, harita karosu, `say`, kaydederek kapanış, kapalıyken yedek, geri dönüş ve dönülen dünyanın açılışı; sonra birine Carbon kurulu iki sunucu birlikte (ayrı dünyalar, "yalnız bu bilgisayar" portu). ~7 GB disk ister. Actions'ta Windows paketiyle ve kısa hâli `[rust mac]` ile çalışır.
 

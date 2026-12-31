@@ -267,13 +267,13 @@ jobs:
           mkdir -p target/gecis
           cargo run --release --locked -p slice-3d --example arazi -- target/gecis | tee target/gecis/arazi.txt
           grep -q 'backend: "dx12"' target/gecis/arazi.txt
-      # Bir önceki sürümün (0.1.2) kaynağı: geçiş, sunucu kapalıyken ve açıkken. `fake_paper` bizim
+      # Bir önceki sürümün (0.4.0) kaynağı: geçiş, sunucu kapalıyken ve açıkken. `fake_paper` bizim
       # sahte sunucumuzdur, içinde Minecraft yoktur.
       - name: Önceki sürümü derle
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          git worktree add --detach target/onceki-kaynak 10ab035a9dff5efcc85fdbbfaaed4b97453880db
+          git worktree add --detach target/onceki-kaynak 070fcb2cd5745aed62a66cc6e9540cde9a51ec8d
           cargo build --locked -p slice-service --bins --examples --manifest-path target/onceki-kaynak/Cargo.toml --target-dir target/onceki
       - name: Önceki sürümden geçiş
         if: ${{ !cancelled() }}
