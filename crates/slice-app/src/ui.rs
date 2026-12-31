@@ -183,7 +183,7 @@ pub fn tally(count: u32) -> Div {
         .absolute()
         .right(px(6.))
         .bottom(px(2.))
-        .child(bold(13., count.to_string()))
+        .child(bold(13., count.to_string()).whitespace_nowrap())
 }
 pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
     div()

@@ -2757,3 +2757,95 @@ async fn the_gate_never_opens_the_admin_port() {
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(router.rules().is_empty());
 }
+
+/// Oyunun içindeki uçla: eşyalar, can, yürüyüş.
+#[tokio::test]
+async fn a_players_things_are_seen_and_changed() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "canli").await;
+    let inventory = |player: &str| Ask::Inventory {
+        server: id.clone(),
+        player: player.into(),
+    };
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(b.home.0.join("rust/HarmonyMods/slice-canli.dll").is_file());
+    let list = serde_json::json!([{"SteamID": ALI, "DisplayName": "Ali Veli", "Ping": 42,
+        "ConnectedSeconds": 60, "Health": 87.5}]);
+    fs::write(b.folder(&id).join("oyuncular.json"), list.to_string()).unwrap();
+    let players = b.players(|p| p.iter().any(|p| p.water.is_some())).await;
+    let ali = &players[0];
+    assert_eq!(
+        (ali.health, ali.food, ali.water),
+        (Some(60.5), Some(250), Some(99))
+    );
+    let bag = async |player: &str| match b.service.answer(inventory(player)).await {
+        Ok(Reply::Inventory { items }) => {
+            let items = items.into_iter().map(|i| (i.slot, i.id, i.count));
+            Ok(items.collect::<Vec<_>>())
+        }
+        Err(e) => Err(e),
+        other => panic!("{other:?}"),
+    };
+    let at = |slot, id: &str, count| (slot, id.to_owned(), count);
+    // Adıyla da kimliğiyle de.
+    assert_eq!(bag("ali veli").await, Ok(vec![at(0, "rock", 1)]));
+    assert_eq!(bag(ALI).await, Ok(vec![at(0, "rock", 1)]));
+    assert!(bag("Yok").await.is_err());
+    let wood = |count| {
+        Some(Stack {
+            id: "wood".into(),
+            count,
+        })
+    };
+    let put = |slot, item, was| Ask::PutItem {
+        server: id.clone(),
+        player: ALI.into(),
+        slot,
+        item,
+        was,
+    };
+    b.service.answer(put(12, wood(500), None)).await.unwrap();
+    let changed = b.service.answer(put(12, None, None)).await.unwrap_err();
+    assert!(changed.contains("değiştirdi"), "{changed}");
+    for bad in [6, 34, 108, -1] {
+        assert!(b.service.answer(put(bad, wood(1), None)).await.is_err());
+    }
+    let odd = Some(Stack {
+        id: "wood\tx".into(),
+        count: 1,
+    });
+    assert!(b.service.answer(put(3, odd, None)).await.is_err());
+    let walk = Ask::MoveItem {
+        server: id.clone(),
+        player: ALI.into(),
+        from: 0,
+        to: 12,
+    };
+    b.service.answer(walk).await.unwrap();
+    let mut found = Vec::new();
+    for _ in 0..50 {
+        found = bag(ALI).await.unwrap();
+        if found[0].1 == "wood" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(found, [at(0, "wood", 500), at(12, "rock", 1)]);
+    let vitals = |water| Ask::SetVitals {
+        server: id.clone(),
+        player: ALI.into(),
+        health: Some(90.0),
+        food: Some(400),
+        water: Some(water),
+    };
+    assert!(b.service.answer(vitals(251)).await.is_err());
+    b.service.answer(vitals(200)).await.unwrap();
+    b.players(|p| p.iter().any(|p| p.water == Some(200))).await;
+    let deeds = b.deeds(&id).await;
+    assert_eq!(deeds.len(), 1);
+    assert_eq!(deeds[0].note.as_deref(), Some("500 wood"));
+    assert_eq!(deeds[0].name.as_deref(), Some("Ali Veli"));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    // Uçsuz sunucuda açık söylenir.
+    assert!(b.service.answer(inventory(ALI)).await.is_err());
+}

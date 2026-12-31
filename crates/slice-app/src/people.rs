@@ -46,6 +46,49 @@ pub enum Desk {
 const DEEDS: usize = 500;
 /// Listede bir anda görünen eşya; gerisi aranarak bulunur.
 const SHOWN: usize = 90;
+/// Rust'ta yöneticinin en çok verdikleri; arama boşken önce bunlar.
+const COMMON: [&str; 40] = [
+    "wood",
+    "stones",
+    "metal.fragments",
+    "metal.refined",
+    "scrap",
+    "cloth",
+    "leather",
+    "lowgradefuel",
+    "sulfur",
+    "charcoal",
+    "gunpowder",
+    "hatchet",
+    "pickaxe",
+    "jackhammer",
+    "chainsaw",
+    "building.planner",
+    "hammer",
+    "cupboard.tool",
+    "lock.code",
+    "sleepingbag",
+    "furnace",
+    "workbench1",
+    "workbench2",
+    "workbench3",
+    "rifle.ak",
+    "rifle.bolt",
+    "rifle.semiauto",
+    "smg.2",
+    "shotgun.pump",
+    "pistol.semiauto",
+    "ammo.rifle",
+    "ammo.pistol",
+    "ammo.shotgun",
+    "syringe.medical",
+    "largemedkit",
+    "metal.facemask",
+    "metal.plate.torso",
+    "explosive.satchel",
+    "explosive.timed",
+    "rocket.launcher",
+];
 const COUNTS: [u32; 5] = [1, 8, 16, 32, 64];
 
 /// Aramada büyük küçük harf ve Türkçe harfler fark etmesin.
@@ -66,12 +109,17 @@ fn plain(text: &str) -> String {
 /// Aranana uyanlar; adı onunla başlayan önce, sonra kısa adlı.
 pub fn matching<'a>(items: &'a [ItemKind], text: &str) -> Vec<&'a ItemKind> {
     let text = plain(text.trim());
+    // Oyunun çevirmediği, "#" ile başlayan iç eşyalar.
+    let items = items.iter().filter(|item| !item.name.starts_with('#'));
     if text.is_empty() {
-        return items.iter().take(SHOWN).collect();
+        let mut all: Vec<_> = items.collect();
+        let rank = |item: &&ItemKind| COMMON.iter().position(|id| *id == item.id);
+        all.sort_by_key(|item| rank(item).unwrap_or(COMMON.len()));
+        all.truncate(SHOWN);
+        return all;
     }
     let words: Vec<_> = text.split_whitespace().collect();
     let mut found: Vec<_> = items
-        .iter()
         .filter_map(|item| {
             let name = plain(&item.name);
             let all = format!(
@@ -143,7 +191,7 @@ fn told(deed: &Deed, items: &[ItemKind]) -> (String, &'static str, u32) {
 
 impl Shell {
     /// Sunucunun bu oyuncu için kullandığı kimlik.
-    fn player_id(&self, i: usize) -> Option<String> {
+    pub fn player_id(&self, i: usize) -> Option<String> {
         let person = &self.people[i];
         if self.on_rust() {
             person.steam.clone()

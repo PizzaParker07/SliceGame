@@ -277,7 +277,7 @@ impl Service {
         count: u32,
     ) -> Result<Reply> {
         let instance = self.instance(server)?;
-        let (input, name) = {
+        let (input, name, id) = {
             let data = instance.lock();
             if !matches!(data.state, State::Running { .. }) {
                 return Err("Eşya vermek için sunucu açık olmalı.".into());
@@ -286,8 +286,10 @@ impl Service {
                 .players
                 .iter()
                 .find(|p| p.name.eq_ignore_ascii_case(player) || p.uuid.as_deref() == Some(player));
-            let name = found.ok_or("Oyuncu oyunda değil.")?.name.clone();
-            (data.input.clone().ok_or("Sunucu kapalı.")?, name)
+            let found = found.ok_or("Oyuncu oyunda değil.")?;
+            let id = found.uuid.clone().unwrap_or_default();
+            let input = data.input.clone().ok_or("Sunucu kapalı.")?;
+            (input, found.name.clone(), id)
         };
         let note = |given: u32, player: &str, name: Option<String>| {
             if given > 0 {
@@ -299,10 +301,10 @@ impl Service {
             }
         };
         if instance.game == Game::Rust {
-            let command = rust_command(player, item, count)?;
+            let command = rust_command(&id, item, count)?;
             let answer = self.ask_rust(server, command).await?;
             rust_said(&answer)?;
-            note(count, player, Some(name));
+            note(count, &id, Some(name));
             return Ok(Reply::Done);
         }
         let version = instance.version().ok_or("Önce sunucu kurulmalı.")?;

@@ -24,7 +24,7 @@ use slice_proto::{Event, Item, Move, Position, Software, World};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
 };
 
 use crate::{
@@ -37,7 +37,7 @@ use crate::{
 
 const JAR: &[u8] = include_bytes!("../agent/slice-live.jar");
 /// Kapı numarası ve sır; aracı açılışta okur.
-const DOOR: &str = "slice-canli.txt";
+pub(crate) const DOOR: &str = "slice-canli.txt";
 /// Aracısız açılması gereken sunucu.
 const WITHOUT: &str = "slice-canli.json";
 /// Bir tikin bloklarını anlatan satır uzundur; bundan uzunu bozuktur.
@@ -51,28 +51,39 @@ struct Without {
     sure: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vitals {
+    pub health: f32,
+    pub food: u32,
+    pub water: u32,
+}
+
 #[derive(Default)]
 pub struct Agent {
     /// Bağlıysa aracıya yazılan hat.
-    line: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    pub(crate) line: Mutex<Option<mpsc::UnboundedSender<String>>>,
     /// Oyunun sınıfında bulunabilenler.
     blocks: AtomicBool,
-    ticks: AtomicBool,
+    pub(crate) ticks: AtomicBool,
     /// Bu açılışta takıldı mı?
-    used: AtomicBool,
+    pub(crate) used: AtomicBool,
     /// Bu açılışta sunucu açılabildi mi?
     opened: AtomicBool,
     /// Aracı bağlandı ve oyunda hata çıkarmadı: sunucu açılamazsa sorun başka yerdedir.
     fine: AtomicBool,
     /// Çantasına bakılan oyuncu ve en son bakıldığı an (ms).
-    picked: Mutex<Option<String>>,
-    picked_at: AtomicU64,
-    places: Mutex<HashMap<String, (Position, Option<f32>)>>,
-    swaps: Mutex<HashMap<u64, oneshot::Sender<Result<()>>>>,
+    pub(crate) picked: Mutex<Option<String>>,
+    pub(crate) picked_at: AtomicU64,
+    pub(crate) places: Mutex<HashMap<String, (Position, Option<f32>)>>,
+    /// Rust: SteamID → canı, açlığı, suyu.
+    pub(crate) vitals: Mutex<HashMap<String, Vitals>>,
+    /// Rust: bakılan oyuncu ve eşyaları.
+    pub(crate) bag: watch::Sender<Option<(String, Vec<Item>)>>,
+    pub(crate) swaps: Mutex<HashMap<u64, oneshot::Sender<Result<()>>>>,
     count: AtomicU64,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -220,23 +231,37 @@ impl Instance {
         let (Some(from), Some(to)) = (inner(from), inner(to)) else {
             return Some(Err("Envanterde böyle bir yer yok.".into()));
         };
-        let id = agent.count.fetch_add(1, Ordering::Relaxed);
+        agent
+            .ask(|id| format!("M\t{id}\t{player}\t{from}\t{to}"))
+            .await
+    }
+}
+
+impl Agent {
+    /// İsteği oyuna yazar, yanıtını bekler. `line` isteğin numarasını alır. `None`: bağlantı yok.
+    pub(crate) async fn ask(&self, line: impl FnOnce(u64) -> String) -> Option<Result<()>> {
+        if !self.tells_places() {
+            return None;
+        }
+        let id = self.count.fetch_add(1, Ordering::Relaxed);
         let (send, reply) = oneshot::channel();
-        lock(&agent.swaps).insert(id, send);
-        if !agent.say(format!("M\t{id}\t{player}\t{from}\t{to}")) {
-            lock(&agent.swaps).remove(&id);
+        lock(&self.swaps).insert(id, send);
+        if !self.say(line(id)) {
+            lock(&self.swaps).remove(&id);
             return None;
         }
         let reply = tokio::time::timeout(REPLY, reply).await;
-        lock(&agent.swaps).remove(&id);
+        lock(&self.swaps).remove(&id);
         Some(match reply {
             Ok(Ok(done)) => done,
             _ => Err("Sunucu yanıt vermedi.".into()),
         })
     }
-}
 
-impl Agent {
+    pub fn vitals(&self, player: &str) -> Option<Vitals> {
+        lock(&self.vitals).get(player).copied()
+    }
+
     /// Değişen bloklar canlı geliyor mu? Geliyorsa dünya sık kaydettirilmez.
     pub fn tells_blocks(&self) -> bool {
         self.blocks.load(Ordering::Relaxed) && self.tells_places()
@@ -267,7 +292,7 @@ impl Agent {
         lock(&self.places).get(player).cloned()
     }
 
-    fn say(&self, line: String) -> bool {
+    pub(crate) fn say(&self, line: String) -> bool {
         let sender = lock(&self.line);
         sender.as_ref().is_some_and(|s| s.send(line).is_ok())
     }
@@ -293,7 +318,7 @@ fn outer(slot: i32) -> Option<i32> {
 }
 
 /// Sırrı bilen ilk bağlantı. Süreç kapanırsa beklemez.
-async fn meet(
+pub(crate) async fn meet(
     listener: TcpListener,
     secret: &str,
     instance: &std::sync::Weak<Instance>,
@@ -472,7 +497,8 @@ impl Reader {
                 let done = match *how {
                     "done" => Ok(()),
                     "gone" => Err("Oyuncu oyunda değil.".into()),
-                    _ => Err(format!("Eşya taşınamadı: {}", rest.join(" "))),
+                    "dead" => Err("Oyuncu ölü. Doğduktan sonra yeniden deneyin.".into()),
+                    _ => Err(format!("Oyun bunu yapamadı: {}", rest.join(" "))),
                 };
                 let id = id.parse().ok();
                 id.map(|id| Heard::Swap(id, done)).into_iter().collect()
