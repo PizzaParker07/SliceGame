@@ -369,6 +369,7 @@ uMod ve Codefling'in **listesi uygulamada kurulmaz**, API'lerine istek gitmez, s
 - **Adres:** yalnız http ve https açılır. Bulunulan alan adı ve şifreli olup olmadığı çubukta yazar. Yeni pencere isteyen bağlantı aynı görünümde açılır. Kamera, konum, bildirim gibi izinler hep reddedilir.
 - **Oturum:** çerezler kalıcıdır. Windows'ta `<veri klasörü>/tarayici/`; Mac'te macOS yerini kendi seçer (`~/Library/WebKit`), macOS 14'ten beri uygulamaya ayrılmış alanda. "Oturumu sil" hepsini siler. Google gömülü tarayıcıdan girişi reddediyor; orada "Tarayıcıda aç" kalır.
 - **Çizim:** görünüm bizim çizimimizin üstündedir. Üstüne bizim bir kartımız gelecekse (onay, giriş izni, arama listesi) gizlenir; başka sayfada 10 dakika kalırsa kapatılıp belleği bırakılır.
+- **Denenen** (31 Aralık 2026, `tools/paket/tarayici.py`, GitHub'ın macOS 15 ve Windows Server 2025 makinelerinde gerçek pencere, debug derleme): açılma, arama, `.exe`'nin geri çevrilmesi, yeni pencere bağlantısı, soru çıkınca gizlenip geri gelme, pencere boyu, `.cs` indirip onay kartı, oturum silme; uMod ve Codefling'de birer arama. Ek bellek gerçek sitede Mac'te ~400–520 MB, Windows'ta ~190 MB; Mac paketi 128 KB büyüdü. **Denenmeyen:** %150 ölçek, Retina ekran, Codefling'e giriş, siteden gerçek eklenti indirmek, CurseForge sayfası.
 
 Koşullar:
 
