@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slice_proto::{Deed, DeedKind, Game, Reply, ServerId, State};
+use slice_proto::{Deed, DeedKind, Game, Reply, ServerId, Software, State};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -35,6 +35,12 @@ pub struct Order {
 }
 
 impl Order {
+    /// Paper'da eklenti `/give`'i kendininkiyle değiştirebilir; oyununkisi istenir.
+    pub fn games_own(mut self) -> Self {
+        self.before = format!("minecraft:{}", self.before);
+        self
+    }
+
     /// Adlar burada denetlenir: komuta başka hiçbir şey yazılmaz.
     pub fn new(version: &str, player: &str, item: &str, count: u32) -> Result<Self> {
         if !console::valid_name(player) {
@@ -300,7 +306,10 @@ impl Service {
             return Ok(Reply::Done);
         }
         let version = instance.version().ok_or("Önce sunucu kurulmalı.")?;
-        let order = Order::new(&version, &name, item, count)?;
+        let mut order = Order::new(&version, &name, item, count)?;
+        if instance.lock().record.software == Software::Paper {
+            order = order.games_own();
+        }
         let (reply, answer) = oneshot::channel();
         (input.try_send(Input::Give { order, reply })).map_err(|_| "Sunucu komutları okumuyor.")?;
         let (given, result) = answer.await.map_err(|_| "Sunucu kapandı.")?;

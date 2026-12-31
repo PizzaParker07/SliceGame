@@ -30,8 +30,8 @@ Modlarda:
 ## Verme
 
 - Oyuncu oyunda ve sunucu açık olmalı. Oyuncu adı, kimlik ve adet denetlenir; komuta başka bir şey yazılamaz.
-- `give <oyuncu> <kimlik> <adet>`. 1.12.2 ve öncesinde tek komut en çok 64 verir, fazlası parça parça yazılır. Yarıda kalırsa kaç tane verildiği söylenir ve geçmişe o yazılır.
-- Sonuç yanıt satırından bilinir. Oyun çok fazlasını reddederse (1.18 sonrasında 100 yığın) sınır söylenir.
+- `give <oyuncu> <kimlik> <adet>`; Paper'da `minecraft:give`, çünkü eklentiler `/give`'i değiştirebiliyor. 1.12.2 ve öncesinde tek komut en çok 64 verir, fazlası parça parça yazılır. Yarıda kalırsa kaç tane verildiği söylenir ve geçmişe o yazılır.
+- Sonuç yanıt satırından bilinir. Oyun çok fazlasını reddederse (yeni sürümlerde 100 yığın) sınır söylenir.
 - **Envanter dolu:** eşya oyuncunun ayağına düşer, oyunun yanıtı aynıdır; ayırt edilemez.
 - Geçmişe `Give` olarak, notu "64 minecraft:oak_log" biçiminde yazılır. Oyundan `/give` ile verilen de yazılır, ama oyun kimliği söylemediği için adıyla: "64 Oak Log".
 
@@ -39,7 +39,7 @@ Modlarda:
 
 Liste oyunun `Bundles/items/*.json` dosyalarındandır (2638'de 1328 eşya); Carbon gerekmez. Adlar İngilizcedir, sunucuda Türkçesi yoktur. Simge yoktur.
 
-Komut `inventory.giveto <SteamID64> <kısa ad> <adet>`. Gerçek sunucuda, eklentiyle oluşturulan sahte oyuncu gövdesinde denendi: eşya envantere girdi, "Couldn't find player!" ve "Invalid Item!" görüldü. "Couldn't give item (inventory full?)" oyunun kodundan okundu, görülmedi. Yığını aşan adet tek büyük yığın olarak girer (24000 odun → 2000 ve 23500). Oyun, verildiğini sohbette duyurur. Gerçek oyuncuyla denenmedi.
+Komut `inventory.giveto <SteamID64> <kısa ad> <adet>`. Gerçek sunucuda, eklentiyle oluşturulan sahte oyuncu gövdesinde denendi: eşya envantere girdi, "Couldn't find player!" ve "Invalid Item!" görüldü. "Couldn't give item (inventory full?)" oyunun kodundan okundu, görülmedi. Yığını aşan adet tek büyük yığın olarak girer (24000 odun → 2000 ve 23500). Koduna göre oyun bunu sohbette duyurur; görülmedi. Gerçek oyuncuyla denenmedi.
 
 ## Denenmeyen
 

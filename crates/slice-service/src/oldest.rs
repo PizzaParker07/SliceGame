@@ -27,6 +27,10 @@ pub fn plain_whitelist(version: Option<&str>) -> bool {
 }
 
 /// `server.properties` içinde oyun kipi ve zorluk sayıyla yazılır.
+pub fn plain_bans(version: Option<&str>) -> bool {
+    before(version, [1, 3, 0])
+}
+
 pub fn numbered_properties(version: Option<&str>) -> bool {
     before(version, [1, 14, 0])
 }

@@ -4088,10 +4088,13 @@ async fn items_are_listed_and_given() {
     }
     let folder = w.home.0.join("servers").join(&id.0);
     let typed = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
-    let typed: Vec<&str> = typed.lines().filter(|l| l.starts_with("give")).collect();
+    let typed: Vec<&str> = typed.lines().filter(|l| l.contains("give")).collect();
     assert_eq!(
         typed,
-        ["give Ali minecraft:apple 100", "give Ali dis:yok 1"]
+        [
+            "minecraft:give Ali minecraft:apple 100",
+            "minecraft:give Ali dis:yok 1"
+        ]
     );
     let Ok(Reply::Deeds { deeds }) = c.ask(Ask::Deeds { server: id.clone() }).await else {
         panic!()
@@ -4165,4 +4168,101 @@ async fn deeds_are_remembered() {
     let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
     let again = Service::open(config(&w.home.0, sources)).unwrap();
     assert_eq!(again.answer(ask).await, Ok(Reply::Deeds { deeds }));
+}
+
+/// Yetki, yasak ve atma: açıkken oyunun komutuyla, kapalıyken dosyayla.
+#[tokio::test]
+async fn staff_and_bans_work_open_and_closed() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let c = &mut w.client;
+    let set = |player: &str, role| Ask::SetStaff {
+        server: id.clone(),
+        player: player.into(),
+        name: None,
+        role,
+    };
+    let ban = |player: &str, reason: &str| Ask::Ban {
+        server: id.clone(),
+        player: player.into(),
+        reason: Some(reason.into()),
+    };
+    let unban = |player: &str| Ask::Unban {
+        server: id.clone(),
+        player: player.into(),
+    };
+    let level = || {
+        let text = fs::read_to_string(folder.join("ops.json")).unwrap_or_default();
+        let ops: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        ops[0]["level"].as_u64()
+    };
+    let (owner, moderator) = (Some(Role::Owner), Some(Role::Moderator));
+
+    // Kapalı.
+    assert_eq!(c.ask(set("notch", moderator)).await, Ok(Reply::Done));
+    assert_eq!(level(), Some(3));
+    assert_eq!(c.ask(set("notch", None)).await, Ok(Reply::Done));
+    assert!(c.ask(set("a b", owner)).await.is_err());
+    assert_eq!(c.ask(ban("notch", "hile")).await, Ok(Reply::Done));
+    let bans = Ask::Bans { server: id.clone() };
+    let Ok(Reply::Bans { bans: found }) = c.ask(bans.clone()).await else {
+        panic!()
+    };
+    assert_eq!(found[0].reason.as_deref(), Some("hile"));
+    assert_eq!(c.ask(unban("notch")).await, Ok(Reply::Done));
+    assert!(c.ask(unban("notch")).await.is_err());
+
+    // Açık.
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    assert_eq!(c.ask(set("notch", owner)).await, Ok(Reply::Done));
+    assert_eq!(level(), Some(4));
+    // Bu seviye açıkken verilemez: eskisi hemen alınır, yenisi sıradaki açılışı bekler.
+    let later = c.ask(set("notch", moderator)).await.unwrap_err();
+    assert!(later.contains("yeniden başlayınca"), "{later}");
+    assert_eq!(level(), None);
+    let list = Ask::Staff { server: id.clone() };
+    let Ok(Reply::Staff { staff }) = c.ask(list.clone()).await else {
+        panic!()
+    };
+    assert_eq!((staff.len(), staff[0].role), (1, Role::Moderator));
+
+    assert_eq!(c.ask(ban("notch", "kötü söz")).await, Ok(Reply::Done));
+    assert!(c.ask(ban("notch", "")).await.is_err());
+    assert_eq!(c.ask(unban("notch")).await, Ok(Reply::Done));
+    let kick = |player: &str| Ask::Kick {
+        server: id.clone(),
+        player: player.into(),
+        reason: None,
+    };
+    assert_eq!(c.ask(kick("Ali")).await, Ok(Reply::Done));
+    let gone = c.ask(kick("Veli")).await.unwrap_err();
+    assert_eq!(gone, "Oyuncu oyunda değil.");
+
+    let Ok(Reply::Deeds { deeds }) = c.ask(Ask::Deeds { server: id.clone() }).await else {
+        panic!()
+    };
+    let kinds: Vec<_> = deeds.iter().map(|deed| (deed.kind, deed.role)).collect();
+    use DeedKind::*;
+    assert_eq!(
+        kinds,
+        [
+            (Promote, moderator),
+            (Demote, None),
+            (Ban, None),
+            (Unban, None),
+            (Promote, owner),
+            (Demote, None),
+            (Ban, None),
+            (Unban, None),
+            (Kick, None),
+        ]
+    );
+
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop).await, Ok(Reply::Done));
+    c.states(|s| *s == State::Stopped).await;
+    start(c, &id).await;
+    assert_eq!(level(), Some(3));
 }
