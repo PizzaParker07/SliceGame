@@ -5050,6 +5050,20 @@ async fn files_are_browsed_and_changed() {
     };
     assert!(text.contains("rcon.password=(gizli)"), "{text}");
 
+    // Düzenleyicinin açtığı en büyük dosya bağlantıyı koparmadan gidip gelir.
+    let big = "ş\"\n".repeat(250_000);
+    let new = Ask::SaveFile {
+        server: server(),
+        path: "buyuk.txt".into(),
+        text: big.clone(),
+        stamp: None,
+    };
+    assert!(matches!(c.ask(new).await, Ok(Reply::FileSaved { .. })));
+    let Ok(Reply::File { text, .. }) = c.ask(read("buyuk.txt")).await else {
+        panic!()
+    };
+    assert!(text == big);
+
     let delete = |path: &str| Ask::DeleteFile {
         server: server(),
         path: path.into(),
@@ -5066,7 +5080,7 @@ async fn files_are_browsed_and_changed() {
     assert_eq!((items.len(), items[0].path.as_str()), (2, "world"));
     let back = Ask::Untrash {
         server: server(),
-        id: items[0].id.clone(),
+        item: items[0].id.clone(),
     };
     assert_eq!(
         c.ask(back).await,
@@ -5077,7 +5091,7 @@ async fn files_are_browsed_and_changed() {
     assert!(folder.join("world/level.dat").is_file());
     let empty = Ask::EmptyTrash {
         server: server(),
-        id: None,
+        item: None,
     };
     assert_eq!(c.ask(empty).await, Ok(Reply::Done));
 }

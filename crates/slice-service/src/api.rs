@@ -202,7 +202,8 @@ async fn retire(State(api): State<Arc<Api>>, headers: HeaderMap, uri: Uri) -> Re
 
 async fn connect(State(api): State<Arc<Api>>, upgrade: WebSocketUpgrade) -> Response {
     upgrade
-        .max_message_size(64 * 1024)
+        // Düzenleyicideki en büyük dosya 1 MB; JSON'da kaçışlarla birkaç katına çıkabilir.
+        .max_message_size(8 * 1024 * 1024)
         .on_upgrade(move |socket| talk(api, socket))
 }
 

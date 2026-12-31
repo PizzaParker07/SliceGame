@@ -8,6 +8,9 @@ mod bring;
 mod carbon;
 mod coast;
 mod data;
+mod editor;
+mod filedraw;
+mod filepage;
 mod game;
 mod guests;
 mod harms;
@@ -29,6 +32,7 @@ mod power;
 mod pulse;
 mod rustgame;
 mod setup;
+mod sheet;
 mod shell;
 mod solid;
 mod sound;
@@ -82,7 +86,22 @@ fn main() {
                     window_decorations: Some(WindowDecorations::Client),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(|cx| shell::Shell::new(sample, cx)),
+                move |window, cx| {
+                    let shell = cx.new(|cx| shell::Shell::new(sample, cx));
+                    // İşletim sisteminin kapatması da (Alt+F4, görev çubuğu) kaydetmeden gitmesin.
+                    let own = shell.downgrade();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        let ask = |shell: &mut shell::Shell, cx: &mut gpui::Context<_>| {
+                            let free = !shell.files.dirty;
+                            if !free {
+                                shell.leave_file(filepage::Next::Quit, cx);
+                            }
+                            free
+                        };
+                        own.update(cx, ask).unwrap_or(true)
+                    });
+                    shell
+                },
             );
             cx.spawn(async move |cx| {
                 window.await.expect("pencere açılamadı");

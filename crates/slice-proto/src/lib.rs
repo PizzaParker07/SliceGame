@@ -1126,12 +1126,13 @@ pub enum Ask {
     /// Eski yerine koyar. Orada bir şey varsa: eski hâl ise yer değiştirirler, silinen ise hata.
     Untrash {
         server: ServerId,
-        id: String,
+        /// [`TrashItem::id`]. Adı `id` olamaz: iletinin kendi numarasıyla çakışır.
+        item: String,
     },
     /// Kalıcı olarak siler. `None`: hepsini.
     EmptyTrash {
         server: ServerId,
-        id: Option<String>,
+        item: Option<String>,
     },
     /// Sunucunun yetkilileri. Minecraft'ta oyunun `ops.json`'ı.
     Staff {

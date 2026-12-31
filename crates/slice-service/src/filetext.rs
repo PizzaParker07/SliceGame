@@ -98,14 +98,75 @@ fn spaced(name: &str) -> bool {
     name.contains(".properties") || name.contains(".cfg")
 }
 
+/// Java, `.properties` dosyasında İngilizce olmayan harfi `\\u00f6` diye yazar.
+fn escapes(name: &str) -> bool {
+    name.to_ascii_lowercase().contains(".properties")
+}
+
+/// `K\\u00f6y` → `Köy`. Yalnızca harfler çözülür; `\\u0009` gibi görünmeyenler olduğu gibi kalır.
+fn readable(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let unit = |text: &str| {
+            let hex = text.strip_prefix("\\u")?.get(..4)?;
+            let plain = hex.bytes().all(|b| b.is_ascii_hexdigit());
+            plain.then(|| u16::from_str_radix(hex, 16).ok()).flatten()
+        };
+        let units: Vec<u16> = [unit(rest), rest.get(6..).and_then(unit)]
+            .into_iter()
+            .map_while(|unit| unit)
+            .collect();
+        let first = char::decode_utf16(units).next().and_then(|c| c.ok());
+        match first.filter(|c| !c.is_ascii() && !c.is_control() && !c.is_whitespace()) {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[6 * c.len_utf16()..];
+            }
+            None => {
+                // `\\\\` çifti birlikte geçilir; ikincisi yeni bir kaçış başlatmaz.
+                let step = 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+                out.push_str(&rest[..step]);
+                rest = &rest[step..];
+            }
+        }
+    }
+    out + rest
+}
+
+fn escaped(line: &str) -> String {
+    if line.trim_start().starts_with(['#', '!']) {
+        return line.to_owned();
+    }
+    let mut out = String::new();
+    for c in line.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
+/// Bir satırın gösterilen hâli.
+fn shown(part: &Part<'_>, escapes: bool) -> String {
+    match part {
+        (Some(_), before, _) => format!("{before}{HIDDEN}"),
+        (None, _, whole) if escapes => readable(whole),
+        (None, _, whole) => whole.clone(),
+    }
+}
+
 /// Dosyanın gösterilecek hâli.
 pub fn show(name: &str, bytes: &[u8]) -> Result<String> {
     let (_, text) = decode(bytes)?;
-    let lines = parts(&text, spaced(name)).into_iter();
-    let lines = lines.map(|(name, before, whole)| match name {
-        Some(_) => format!("{before}{HIDDEN}"),
-        None => whole,
-    });
+    let lines = parts(&text, spaced(name));
+    let lines = lines.iter().map(|part| shown(part, escapes(name)));
     Ok(lines.collect::<Vec<_>>().join("\n"))
 }
 
@@ -127,9 +188,20 @@ pub fn store(name: &str, text: &str, disk: Option<&[u8]>) -> Result<Vec<u8>> {
     }
     let known = parts(&before, spaced(name));
     let lines = parts(&text, spaced(name)).into_iter();
+    let java = escapes(name);
+    // Dokunulmayan satır diskteki yazımıyla kalır.
+    let same: std::collections::HashMap<String, &String> = known
+        .iter()
+        .filter(|(name, ..)| name.is_none())
+        .map(|part| (shown(part, java), &part.2))
+        .collect();
     let lines = lines.map(|(name, start, whole)| {
         if name.is_none() || whole[start.len()..].trim() != HIDDEN {
-            return whole;
+            return match same.get(&whole) {
+                Some(old) => (*old).clone(),
+                None if java => escaped(&whole),
+                None => whole,
+            };
         }
         let real = known.iter().rev().find(|(other, ..)| *other == name);
         real.map_or(start.to_owned(), |(.., real)| real.clone())
@@ -200,6 +272,28 @@ mod tests {
         assert_eq!(cfg, "rcon.password (gizli)\nserver.pve true");
         // Kopyası ya da başka adla duranı da gizlenir.
         assert!(!show("not.txt", b"rcon.password=x").unwrap().contains('x'));
+    }
+
+    #[test]
+    fn javas_escapes_are_read_as_letters() {
+        let disk = b"# K\xc3\xb6y\nmotd=K\\u00f6y \\ud83c\\udf32\npath=C\\:\\\\u00f6\ntab=\\u0009\nx=\\u12\n";
+        let text = show("server.properties", disk).unwrap();
+        assert_eq!(
+            text,
+            "# Köy\nmotd=Köy 🌲\npath=C\\:\\\\u00f6\ntab=\\u0009\nx=\\u12\n"
+        );
+        assert_eq!(store("server.properties", &text, Some(disk)).unwrap(), disk);
+        let new = text
+            .replace("Köy 🌲", "Işık 🌲")
+            .replace("# Köy", "# Şehir");
+        let new = store("server.properties", &new, Some(disk)).unwrap();
+        let new = String::from_utf8(new).unwrap();
+        assert!(
+            new.starts_with("# Şehir\nmotd=I\\u015f\\u0131k \\ud83c\\udf32\npath"),
+            "{new}"
+        );
+        // Başka dosyada kaçış yoktur.
+        assert_eq!(show("a.yml", b"a: \\u00f6").unwrap(), "a: \\u00f6");
     }
 
     #[test]

@@ -594,8 +594,10 @@ fn change(root: &Path, ask: Ask, open: bool, space: Option<u64>) -> Result<Reply
             ..
         } => place(bring(root, &folder, &from, replace, open, space)?),
         Ask::Unzip { path, .. } => place(unzip(root, &path, open, space)?),
-        Ask::Untrash { id, .. } => place(untrash(root, &id, open)?),
-        Ask::EmptyTrash { id, .. } => filetrash::empty(root, id.as_deref()).map(|()| Reply::Done),
+        Ask::Untrash { item, .. } => place(untrash(root, &item, open)?),
+        Ask::EmptyTrash { item, .. } => {
+            filetrash::empty(root, item.as_deref()).map(|()| Reply::Done)
+        }
         _ => Err("Bu istek karşılanamadı.".into()),
     }
 }

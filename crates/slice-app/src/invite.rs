@@ -81,7 +81,7 @@ impl Shell {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.page = Page::Settings;
                 if let Some(live) = &mut this.live {
-                    live.game_tab = false;
+                    live.tab = crate::game::Tab::Server;
                 }
                 this.ask_reach();
                 cx.notify();
