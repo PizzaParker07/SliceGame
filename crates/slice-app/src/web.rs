@@ -702,8 +702,14 @@ impl Shell {
         web.doubt = false;
         let slot = web.slot.clone();
         outside(cx, move || slot.forget());
+        web.turn(State::Waiting);
         self.tell("Oturum silindi");
-        self.web_go(cx);
+        // Silmenin bittiği söylenmiyor; sayfa hemen istenirse eski oturumla gidebilir.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let _ = this.update(cx, |this, cx| this.web_go(cx));
+        })
+        .detach();
     }
 }
 
