@@ -273,6 +273,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
+          # Önbellekten önceki koşunun kaynağı gelmiş olabilir.
+          rm -rf target/onceki-kaynak && git worktree prune
           git worktree add --detach target/onceki-kaynak 070fcb2cd5745aed62a66cc6e9540cde9a51ec8d
           cargo build --locked -p slice-service --bins --examples --manifest-path target/onceki-kaynak/Cargo.toml --target-dir target/onceki
       - name: Önceki sürümden geçiş
