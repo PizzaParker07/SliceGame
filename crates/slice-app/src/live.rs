@@ -17,7 +17,8 @@ use crate::{
     art::{Art, badge, face},
     backups::Backups,
     data::{Person, Stack},
-    game::slider_change,
+    filepage,
+    game::{Tab, slider_change},
     harms::Harms,
     link::{Layer, Link, News, TileAsk},
     map::{Room, Spot, View, Walker},
@@ -88,14 +89,40 @@ pub enum Wait {
     Given(SharedString),
     Boosts,
     BoostSet,
+    WipePreview,
+    WipeSaved,
+    /// Planın listesine eklenecek hazır harita.
+    WipeMap(MapChoice),
     /// Eklentinin ayarı yazıldı; dosya yeniden okunur.
     SettingsSaved(String),
     PluginFile,
+    Files(String),
+    FilesFound(String),
+    /// Sessiz: açık dosya diskte değişti mi diye.
+    FileRead(String, bool),
+    FileSaved,
+    FileWork(filepage::Work),
+    Trash,
     PluginSettings(String),
     Places(usize),
     Find(String, u32),
     Offer,
     Other,
+}
+
+impl Wait {
+    /// Dosyalar sekmesinin.
+    fn is_file(&self) -> bool {
+        matches!(
+            self,
+            Self::Files(_)
+                | Self::FilesFound(_)
+                | Self::FileRead(..)
+                | Self::FileSaved
+                | Self::FileWork(_)
+                | Self::Trash
+        )
+    }
 }
 
 pub struct Live {
@@ -167,8 +194,10 @@ pub struct Live {
     /// Boşsa önerilen sürüm.
     pub draft_version: Option<String>,
     pub versions: HashMap<Software, Vec<GameVersion>>,
-    /// Ayarlar'da "Oyun" sekmesi açık.
-    pub game_tab: bool,
+    /// Ayarlar'da açık sekme.
+    pub tab: Tab,
+    /// Açık sıfırlama planları sayfası.
+    pub wipes: Option<crate::wipes::Desk>,
     pub game: Option<GameSettings>,
     pub game_restart: bool,
     /// Sürüklenen sürgü ve yeri.
@@ -289,7 +318,8 @@ impl Live {
             draft_software: Software::Paper,
             draft_version: None,
             versions: HashMap::new(),
-            game_tab: true,
+            tab: Tab::Game,
+            wipes: None,
             game: None,
             game_restart: false,
             game_drag: None,
@@ -463,6 +493,9 @@ impl Shell {
         let picked = picked
             .and_then(|i| self.player_id(i))
             .map(SharedString::from);
+        if self.wipes_open() && self.wipes_tick() {
+            cx.notify();
+        }
         let looking = matches!(self.page, Page::Map | Page::Players);
         let shelf = self.page == Page::Backups;
         let plugins = self.page == Page::Plugins;
@@ -737,7 +770,10 @@ impl Shell {
             News::Message(message) => match *message {
                 ToClient::Reply { id, reply } => {
                     let wait = live.waits.remove(&id);
-                    self.answered(wait, reply);
+                    match wait {
+                        Some(wait) if wait.is_file() => self.file_answered(wait, reply),
+                        wait => self.answered(wait, reply),
+                    }
                 }
                 ToClient::Failed { id, message } => {
                     let wait = live.waits.remove(&id);
@@ -748,6 +784,22 @@ impl Shell {
                     if matches!(wait, Some(Wait::Harms)) {
                         let reason = message.clone();
                         self.take_harms(Recorder::Broken { reason }, Vec::new());
+                        return;
+                    }
+                    if let Some(wait) = wait.as_ref().filter(|w| w.is_file()) {
+                        if self.file_failed(wait) {
+                            sound::play(Sound::Fail);
+                            self.tell(message);
+                        }
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::WipePreview)) {
+                        self.wipe_seen(Err(message));
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::WipeMap(_))) {
+                        sound::play(Sound::Fail);
+                        self.tell(message);
                         return;
                     }
                     if let Some(Wait::MapCheck(map)) = wait {
@@ -870,6 +922,9 @@ impl Shell {
             }
             (Reply::Bans { bans }, Some(Wait::Bans)) => live.bans = bans,
             (Reply::Reach { reach }, Some(Wait::Reach)) => live.reach = Some(reach),
+            (Reply::MapCheck { check }, Some(Wait::WipeMap(map))) => {
+                self.wipe_map_ready(map, &check);
+            }
             (Reply::MapCheck { check }, Some(Wait::MapCheck(map))) => {
                 self.map_checked(map, Ok(check));
             }
@@ -881,6 +936,10 @@ impl Shell {
             (Reply::StatsPast { points }, Some(Wait::StatsPast)) => live.stats_past = Some(points),
             (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),
             (Reply::Done, Some(Wait::Given(told))) => self.tell(told),
+            (Reply::WipePreview { preview }, Some(Wait::WipePreview)) => {
+                self.wipe_seen(Ok(preview));
+            }
+            (Reply::Done, Some(Wait::WipeSaved)) => self.wipe_saved(),
             (Reply::Modules { modules }, Some(Wait::Boosts)) => live.boosts = Some(modules),
             (Reply::Done, Some(Wait::BoostSet)) => {
                 if !live.waits.values().any(|w| matches!(w, Wait::BoostSet)) {
@@ -1029,7 +1088,10 @@ impl Shell {
                     self.page = Page::Map;
                     match next {
                         Some(id) => self.open_server(id),
-                        None => self.wipe(),
+                        None => {
+                            self.files.clear();
+                            self.wipe();
+                        }
                     }
                 }
             }
@@ -1194,6 +1256,12 @@ impl Shell {
                 // Sıfırlama ölüm listesini siler; sunucu o sırada kapanıp açılır.
                 let again =
                     turned && server.game == Game::Rust && live.current.as_ref() == Some(&id);
+                // Yeni dünyanın yerleri başkadır; harita çizilene dek eskileri durmasın.
+                let land = |s: &Server| (s.seed.clone(), s.world_size, s.map.clone());
+                if live.current.as_ref() == Some(&id) && land(old) != land(&server) {
+                    live.places = Default::default();
+                    live.asked_places = [[0; 4]; 3];
+                }
                 if live.current.as_ref() == Some(&id) && old.extra != server.extra {
                     self.texts[Field::Extra as usize].clone_from(&server.extra);
                 }
@@ -1252,6 +1320,7 @@ impl Shell {
             live.deeds.clear();
             live.bans.clear();
             live.stats_past = None;
+            live.wipes = None;
             live.reach = None;
             live.alarmed = [false; 2];
             live.items = None;
@@ -1289,6 +1358,10 @@ impl Shell {
     }
 
     pub fn open_server(&mut self, id: ServerId) {
+        if !self.may_switch(&id) {
+            return;
+        }
+        self.files.serve(&id);
         self.wipe();
         self.picker = false;
         self.erasing = false;
@@ -1687,6 +1760,7 @@ impl Shell {
     }
 
     pub fn go_live(&mut self) {
+        self.files.clear();
         self.wipe();
         self.art = Art::new(0);
         self.live = Some(Live::new());

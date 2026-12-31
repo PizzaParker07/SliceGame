@@ -161,13 +161,15 @@ fn arguments(
             set(name, value);
         }
     }
-    if let (Some(plan), Some(at)) = (&record.wipe_plan, record.wipe_at) {
+    if let Some((at, every)) = wipeplan::next_world(record) {
         // Oyuncular oyunun kendi sayacında ve sunucu listesinde görsün.
         set(
             "wipetimer.wipeunixtimestampoverride",
             (at / 1000).to_string(),
         );
-        set("server.tags", wipeplan::tag(plan).into());
+        if let Some(tag) = wipeplan::tag(every) {
+            set("server.tags", tag.into());
+        }
     }
     // Açık kalırsa haritayı Facepunch'a yüklemeye çalışır ve açılış dakikalarca durabilir.
     set("server.autouploadmap", "false".into());
@@ -238,9 +240,9 @@ impl Service {
         };
         let after = tokio::spawn(self.clone().after_rust_opens(instance.clone()));
         let end = supervise(instance, child, input, &access, self.config()).await;
+        instance.agent.end();
         after.abort();
         instance.show_companion(None);
-        instance.agent.end();
         instance.forget();
         self.rest_wine().await;
         if end.spoiled {

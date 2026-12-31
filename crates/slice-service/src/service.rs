@@ -48,6 +48,7 @@ use crate::{
     seedmap::SeedMaps,
     software::{self, Release},
     steam, textures, wipe,
+    wipeplan::{OldPlan, Planned, Wiping},
     work::{self, Busy, not_busy},
 };
 
@@ -124,13 +125,14 @@ pub struct Record {
     #[serde(default)]
     pub world_size: Option<u32>,
     #[serde(default)]
-    pub wipe_plan: Option<slice_proto::WipePlan>,
-    /// Sıradaki planlı sıfırlama, ms.
-    #[serde(default)]
-    pub wipe_at: Option<u64>,
-    /// Bu takvimle yapılmış sıfırlama sayısı.
-    #[serde(default)]
-    pub wipes: u32,
+    pub wipe_plans: Vec<Planned>,
+    /// 0.4 ve öncesinin tek takvimi, sıradaki anı ve sayacı; okununca `wipe_plans`'a geçer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wipe_plan: Option<OldPlan>,
+    #[serde(default, skip_serializing)]
+    wipe_at: Option<u64>,
+    #[serde(default, skip_serializing)]
+    wipes: u32,
     /// Kullanıcının verdiği Rust ayarları; her açılışta oyuna yeniden verilir.
     #[serde(default)]
     pub rust: slice_proto::RustSettings,
@@ -148,6 +150,18 @@ pub struct Record {
     /// Ek başlangıç parametreleri (bkz. `extra.rs`).
     #[serde(default)]
     pub extra: String,
+}
+
+impl Record {
+    /// Eski kaydın tek takvimi kaybolmaz.
+    pub fn renew_old_plan(&mut self) {
+        if let Some(old) = self.wipe_plan.take()
+            && self.wipe_plans.is_empty()
+        {
+            let planned = old.renewed(self.wipe_at, self.wipes, self.world_size);
+            self.wipe_plans.push(planned);
+        }
+    }
 }
 
 fn paper() -> Software {
@@ -184,14 +198,8 @@ pub struct Data {
     pub refresh: bool,
     /// Rust: sıfırlama için biz kapattık, bitince açılmalı.
     pub reopen: bool,
-    /// Sıfırlamaya ne kala duyurulduğu.
-    pub told: Option<u64>,
-    /// Planlı sıfırlamanın son denendiği an.
-    pub wipe_tried: Option<Instant>,
-    /// Zorunlu güncelleme için Steam'e son bakılan an.
-    pub looked: Option<Instant>,
-    /// Sıfırlamadan önceki güncelleme başlatıldı.
-    pub updating: bool,
+    /// Rust: zamanı gelen sıfırlamanın bellekteki hâli.
+    pub wiping: Wiping,
     /// Rust: Steam'deki yapı kurulu olandan yeni mi?
     pub outdated: Option<bool>,
     /// Rust: çalışan sunucunun Steam bağlantısı, bkz. [`Server::steam`].
@@ -238,6 +246,8 @@ pub struct Instance {
     pub deeds: Deeds,
     /// Yetki ve yasak değişiklikleri sırayla.
     pub people: tokio::sync::Mutex<()>,
+    /// Dosya sayfasının değişiklikleri sırayla.
+    pub filing: tokio::sync::Mutex<()>,
     /// Minecraft'ın yönetim protokolü.
     pub manager: Manager,
     /// Oyunun içinden canlı haber.
@@ -421,8 +431,7 @@ impl Instance {
             seed: record.seed.clone(),
             state: data.state.clone(),
             world_size: record.world_size,
-            wipe: record.wipe_plan.clone(),
-            wipe_at_ms: record.wipe_at,
+            wipes: record.wipe_plans.iter().map(|p| p.view(record)).collect(),
             outdated: data.outdated,
             steam: data
                 .steam
@@ -1040,13 +1049,17 @@ impl Service {
                 seed,
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
+            Ask::SaveWipe { server, plan } => self.save_wipe(&server, plan).await,
+            Ask::DeleteWipe { server, wipe } => self.delete_wipe(&server, &wipe).await,
+            Ask::SkipWipe { server, wipe, skip } => self.skip_wipe(&server, &wipe, skip).await,
+            Ask::RunWipe { server, wipe } => self.run_wipe(&server, &wipe).await,
+            Ask::PreviewWipe { server, plan } => self.preview_wipe(&server, plan).await,
             Ask::SetMap {
                 server,
                 map,
                 blueprints,
             } => self.set_map(&server, map, blueprints).await,
             Ask::CheckMap { map } => self.check_map(&map).await,
-            Ask::PlanWipe { server, plan } => self.plan_wipe(&server, plan).await,
             Ask::Staff { server } => self.staff(&server).await,
             Ask::SetStaff {
                 server,
@@ -1143,6 +1156,18 @@ impl Service {
                 self.set_vitals(&server, &player, health, food, water)
                     .await
             }
+            ask @ (Ask::Files { .. }
+            | Ask::FindFiles { .. }
+            | Ask::ReadFile { .. }
+            | Ask::SaveFile { .. }
+            | Ask::MakeFolder { .. }
+            | Ask::RenameFile { .. }
+            | Ask::DeleteFile { .. }
+            | Ask::BringFile { .. }
+            | Ask::Unzip { .. }
+            | Ask::Trash { .. }
+            | Ask::Untrash { .. }
+            | Ask::EmptyTrash { .. }) => self.file_answer(ask).await,
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
             Ask::CancelRestart { server } => self.cancel_restart(&server),
@@ -1211,6 +1236,7 @@ impl Service {
             played_ms: None,
             seed: land.map(|(seed, _)| seed.to_string()),
             world_size: land.map(|(_, size)| size),
+            wipe_plans: Vec::new(),
             wipe_plan: None,
             wipe_at: None,
             wipes: 0,
@@ -1240,6 +1266,7 @@ impl Service {
             harms: Harms::default(),
             deeds: Deeds::default(),
             people: Default::default(),
+            filing: Default::default(),
             manager: Manager::default(),
             agent: Agent::default(),
             rules: Rules::default(),
@@ -1323,8 +1350,7 @@ impl Service {
         record.played_ms = data.record.played_ms;
         record.seed.clone_from(&data.record.seed);
         record.world_size = data.record.world_size;
-        record.wipe_plan.clone_from(&data.record.wipe_plan);
-        (record.wipe_at, record.wipes) = (data.record.wipe_at, data.record.wipes);
+        record.wipe_plans.clone_from(&data.record.wipe_plans);
         record.rust.clone_from(&data.record.rust);
         record.rust_seen.clone_from(&data.record.rust_seen);
         record.upkeep.clone_from(&data.record.upkeep);
@@ -1944,10 +1970,7 @@ impl Data {
             loaded: None,
             refresh: false,
             reopen: false,
-            told: None,
-            wipe_tried: None,
-            looked: None,
-            updating: false,
+            wiping: Wiping::default(),
             outdated: None,
             steam: None,
             opened: None,
@@ -1965,10 +1988,11 @@ impl Data {
 fn load(
     id: ServerId,
     folder: PathBuf,
-    record: Record,
+    mut record: Record,
     events: broadcast::Sender<Event>,
     config: &Config,
 ) -> Instance {
+    record.renew_old_plan();
     let installed = record.installed.is_some();
     let orphan = fs::read(folder.join(RUNNING))
         .ok()
@@ -1991,6 +2015,7 @@ fn load(
         rules: Rules::default(),
         deeds: Deeds::default(),
         people: Default::default(),
+        filing: Default::default(),
         manager: Manager::default(),
         agent: Agent::default(),
         folder,

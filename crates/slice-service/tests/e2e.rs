@@ -4996,3 +4996,103 @@ async fn a_server_that_cannot_carry_the_agent_opens_without_it() {
     assert!(matches!(state, State::Crashed { .. }), "{state:?}");
     assert!(!note.exists());
 }
+
+/// Dosya sayfası: gizli kayıtlar görünmez, açık dünyaya dokunulmaz, silinen geri gelir.
+#[tokio::test]
+async fn files_are_browsed_and_changed() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::create_dir_all(folder.join("world/region")).unwrap();
+    fs::write(folder.join("world/level.dat"), "x").unwrap();
+    let server = || id.clone();
+    let c = &mut w.client;
+    start(c, &id).await;
+
+    let list = Ask::Files {
+        server: server(),
+        folder: String::new(),
+    };
+    let Ok(Reply::Files { files, .. }) = c.ask(list).await else {
+        panic!()
+    };
+    let names: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+    assert!(names.contains(&"server.properties") && names.contains(&"world"));
+    assert!(
+        names.iter().all(|name| !name.starts_with("slice")),
+        "{names:?}"
+    );
+    let one = |name: &str| files.iter().find(|file| file.path == name).unwrap();
+    assert!(one("world").locked.is_some() && one("server.jar").locked.is_some());
+    assert!(one("server.properties").text && one("server.properties").locked.is_none());
+
+    let read = |path: &str| Ask::ReadFile {
+        server: server(),
+        path: path.into(),
+    };
+    let Ok(Reply::File { text, stamp, .. }) = c.ask(read("server.properties")).await else {
+        panic!()
+    };
+    assert!(c.ask(read("slice.json")).await.is_err());
+    assert!(c.ask(read("../../token")).await.is_err());
+    let save = |text: String, stamp: Option<String>| Ask::SaveFile {
+        server: server(),
+        path: "server.properties".into(),
+        text,
+        stamp,
+    };
+    let new = format!("{text}rcon.password=cok-gizli\n");
+    let Ok(Reply::FileSaved { .. }) = c.ask(save(new, Some(stamp.clone()))).await else {
+        panic!()
+    };
+    assert!(c.ask(save(text, Some(stamp))).await.is_err());
+    let Ok(Reply::File { text, .. }) = c.ask(read("server.properties")).await else {
+        panic!()
+    };
+    assert!(text.contains("rcon.password=(gizli)"), "{text}");
+
+    // Düzenleyicinin açtığı en büyük dosya bağlantıyı koparmadan gidip gelir.
+    let big = "ş\"\n".repeat(250_000);
+    let new = Ask::SaveFile {
+        server: server(),
+        path: "buyuk.txt".into(),
+        text: big.clone(),
+        stamp: None,
+    };
+    assert!(matches!(c.ask(new).await, Ok(Reply::FileSaved { .. })));
+    let Ok(Reply::File { text, .. }) = c.ask(read("buyuk.txt")).await else {
+        panic!()
+    };
+    assert!(text == big);
+
+    let delete = |path: &str| Ask::DeleteFile {
+        server: server(),
+        path: path.into(),
+    };
+    let why = c.ask(delete("world")).await.unwrap_err();
+    assert!(why.contains("dünya"), "{why}");
+    assert_eq!(c.ask(Ask::Stop { server: server() }).await, Ok(Reply::Done));
+    c.states(|s| *s == State::Stopped).await;
+    assert_eq!(c.ask(delete("world")).await, Ok(Reply::Done));
+    assert!(!folder.join("world").exists());
+    let Ok(Reply::Trash { items }) = c.ask(Ask::Trash { server: server() }).await else {
+        panic!()
+    };
+    assert_eq!((items.len(), items[0].path.as_str()), (2, "world"));
+    let back = Ask::Untrash {
+        server: server(),
+        item: items[0].id.clone(),
+    };
+    assert_eq!(
+        c.ask(back).await,
+        Ok(Reply::FilePlace {
+            path: "world".into()
+        })
+    );
+    assert!(folder.join("world/level.dat").is_file());
+    let empty = Ask::EmptyTrash {
+        server: server(),
+        item: None,
+    };
+    assert_eq!(c.ask(empty).await, Ok(Reply::Done));
+}

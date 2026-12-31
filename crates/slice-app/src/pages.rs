@@ -198,7 +198,7 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .font_family("Geist Mono")
+            .font(crate::editor::plain_font())
             .text_size(px(16.))
             .line_height(px(28.))
             .child(

@@ -153,12 +153,9 @@ pub struct Server {
     /// Rust haritasının kenarı, metre. Minecraft'ta `None`.
     #[serde(default)]
     pub world_size: Option<u32>,
-    /// Rust: sıfırlama takvimi. `None`: elle.
+    /// Rust: sıfırlama planları.
     #[serde(default)]
-    pub wipe: Option<WipePlan>,
-    /// Sıradaki planlı sıfırlama. Geçmişte kalmışsa yapılmayı bekliyordur.
-    #[serde(default)]
-    pub wipe_at_ms: Option<u64>,
+    pub wipes: Vec<WipeState>,
     /// Rust: Steam'de daha yeni sürüm var; oyunu güncellenen oyuncular bu sunucuya giremez.
     /// `None`: henüz bakılamadı.
     #[serde(default)]
@@ -184,6 +181,35 @@ pub struct Server {
     pub extra: String,
     #[serde(flatten)]
     pub state: State,
+}
+
+/// Sunucu klasöründeki bir dosya ya da klasör. SliceGame'in kendi kayıtları (`slice` ile
+/// başlayanlar) hiç gönderilmez.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileItem {
+    /// Sunucu klasörüne göre yolu, `/` ile: "plugins/Essentials/config.yml".
+    pub path: String,
+    pub folder: bool,
+    /// Klasörde 0.
+    pub bytes: u64,
+    pub changed_ms: Option<u64>,
+    /// Düzenleyicide açılabilir: metin dosyası ve yeterince küçük.
+    pub text: bool,
+    /// Şu an değiştirilemez, silinemez ve adı değişmez; nedeni.
+    pub locked: Option<String>,
+}
+
+/// Çöpteki bir şey ya da kaydederken saklanan eski hâl.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashItem {
+    pub id: String,
+    /// Eski yolu.
+    pub path: String,
+    pub folder: bool,
+    pub bytes: u64,
+    pub at_ms: u64,
+    /// Silinmedi; dosya kaydedilirken önceki hâli saklandı.
+    pub old: bool,
 }
 
 /// Sunucuya nereden girilir. Dış bir hizmete sorulmaz; hepsi bu bilgisayardan ve modemden öğrenilir.
@@ -298,19 +324,45 @@ pub struct MapCheck {
     pub size: u32,
 }
 
-/// Rust sunucusunun sıfırlama takvimi. Gün ve saat, servisin çalıştığı bilgisayarın saatidir.
+/// Rust: kendiliğinden sıfırlama (wipe) planı. Bir sunucuda birden çok olabilir; aynı ana düşenler
+/// tek seferde yapılır.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WipePlan {
+    /// Servis verir. Yeni planda boştur.
+    #[serde(default)]
+    pub id: String,
+    /// En çok 40 karakter.
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    pub on: bool,
+    pub when: WipeWhen,
+    pub parts: WipeParts,
+    pub maps: WipeMaps,
+    /// Ek silinecek dosyalar, sunucunun klasörüne göre: "oxide/data/Kits*.json". Yalnız dosyalar;
+    /// `*` ve `?` klasör sınırını aşmaz.
+    #[serde(default)]
+    pub extra: Vec<String>,
+    /// Kaç dakika kala duyurulsun, büyükten küçüğe.
+    pub warn: Vec<u32>,
+    /// Duyuruda "{dakika}" yerine kalan süre yazılır. Boşsa servisin kendi yazısı.
+    #[serde(default)]
+    pub message: String,
+}
+
+/// Gün ve saat, servisin çalıştığı bilgisayarındır; yaz saatinde de yerinde kalır.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeWhen {
     pub every: WipeEvery,
-    /// 1 pazartesi .. 7 pazar. `Forced`'da kullanılmaz, saat de öyle.
+    /// 1 pazartesi .. 7 pazar. `Forced` ve `Once` kullanmaz.
     pub day: u8,
-    /// 0..=23
+    /// 0..=23. `Forced` kullanmaz, dakika da öyle.
     pub hour: u8,
     /// 0..=59
     pub minute: u8,
-    pub seed: WipeSeed,
-    /// Öğrenilen planlar kaç sıfırlamada bir silinsin; 1 her seferinde. `None`: hiç.
-    pub blueprints_every: Option<u32>,
+    /// Yalnız `Once`: yıl, ay, gün.
+    #[serde(default)]
+    pub date: Option<(i16, u8, u8)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,17 +376,86 @@ pub enum WipeEvery {
     /// Oyunun zorunlu güncelleme günü: ayın ilk perşembesi, 19.00 Londra saati. Güncelleme çıkınca
     /// önce o kurulur; bunun için öteki Rust sunucuları kapalı olmalıdır.
     Forced,
+    /// Bir kez; yapılınca plan kapanır.
+    Once,
+}
+
+/// Neler silinsin. En az biri ya da ek dosya seçili olmalıdır.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeParts {
+    /// Harita, yapılar, eşyalar, takımlar, ölümler, tabela resimleri; oyuncu durumları da.
+    pub world: bool,
+    /// Yalnız oyuncu durumları (görevler, harita işaretleri).
+    pub players: bool,
+    pub clans: bool,
+    /// Öğrenilen planlar (blueprint) kaç sıfırlamada bir silinsin; 1 her seferinde. `None`: hiç.
+    pub blueprints_every: Option<u32>,
+}
+
+/// Dünya silinince hangi haritayla açılsın.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "next", rename_all = "snake_case")]
+pub enum WipeMaps {
+    Same,
+    /// `size` yoksa boy aynı kalır.
+    Random {
+        size: Option<u32>,
+    },
+    /// Bitince başa döner. `shuffle`: her turda başka sırayla, hepsi bir kez.
+    List {
+        maps: Vec<MapChoice>,
+        shuffle: bool,
+    },
+}
+
+/// Planın şu anki hâli.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeState {
+    pub plan: WipePlan,
+    pub outlook: WipeOutlook,
+    /// Bu tarih atlanacak ([`Ask::SkipWipe`]).
+    pub skipped_ms: Option<u64>,
+    /// Bu planla yapılmış sıfırlama.
+    pub done: u32,
+}
+
+/// Sıradaki sıfırlama.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeOutlook {
+    /// Sıradaki en çok üç tarih; atlanacak olan yoktur. Plan kapalıysa boş. İlki geçmişteyse
+    /// yapılmak üzeredir.
+    pub next_ms: Vec<u64>,
+    /// Dünya silinmiyorsa `None`. Rastgeleyse `seed` boştur, o an seçilir.
+    pub map: Option<MapChoice>,
+    /// Sıradakinde öğrenilen planlar da silinecek mi?
+    pub blueprints: bool,
+}
+
+/// Bir plan şimdi yapılsa ne silinirdi. Hiçbir şeye dokunmadan sayılır.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipePreview {
+    pub groups: Vec<WipeGroup>,
+    /// Plan kapalı olsa da açıkmış gibi.
+    pub outlook: WipeOutlook,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "seed", rename_all = "snake_case")]
-pub enum WipeSeed {
-    Same,
-    Random,
-    /// Sırayla; bitince başa döner.
-    List {
-        seeds: Vec<String>,
-    },
+pub struct WipeGroup {
+    pub kind: WipeKind,
+    pub count: u32,
+    pub bytes: u64,
+    /// İlk 50 dosya, sunucunun klasörüne göre.
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WipeKind {
+    World,
+    Players,
+    Clans,
+    Blueprints,
+    Extra,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1097,6 +1218,74 @@ pub enum Ask {
         server: ServerId,
         on: bool,
     },
+    /// Klasörün içi, önce klasörler, ada göre. Boş yol sunucunun klasörüdür.
+    ///
+    /// Dosya isteklerinde bütün yollar sunucu klasörüne göredir ve `/` ile ayrılır; dışarı çıkan,
+    /// bağdan geçen ya da gizli yol hatadır.
+    Files {
+        server: ServerId,
+        folder: String,
+    },
+    /// Adında bu yazı geçenler, bütün alt klasörlerde; en çok 200.
+    FindFiles {
+        server: ServerId,
+        text: String,
+    },
+    ReadFile {
+        server: ServerId,
+        path: String,
+    },
+    /// `stamp` son okunan hâlindir; dosya o arada değiştiyse yazılmaz. `None`: yeni dosya, aynı
+    /// adda bir şey varsa hata. Eski hâli çöpe konur.
+    SaveFile {
+        server: ServerId,
+        path: String,
+        text: String,
+        stamp: Option<String>,
+    },
+    MakeFolder {
+        server: ServerId,
+        path: String,
+    },
+    /// Yalnız adı değişir, yeri değişmez.
+    RenameFile {
+        server: ServerId,
+        path: String,
+        name: String,
+    },
+    /// Çöpe taşır.
+    DeleteFile {
+        server: ServerId,
+        path: String,
+    },
+    /// Bu bilgisayardaki bir dosyayı `folder` içine kopyalar. `replace` yoksa aynı adlısı hatadır,
+    /// varsa eskisi çöpe konur.
+    BringFile {
+        server: ServerId,
+        folder: String,
+        from: std::path::PathBuf,
+        replace: bool,
+    },
+    /// Zip'i yanında, kendi adında yeni bir klasöre açar. Yanıt o klasörü gösterir.
+    Unzip {
+        server: ServerId,
+        path: String,
+    },
+    /// Yeniden eskiye. Toplam 5 GB'ı aşınca en eskiler kalıcı olarak silinir.
+    Trash {
+        server: ServerId,
+    },
+    /// Eski yerine koyar. Orada bir şey varsa: eski hâl ise yer değiştirirler, silinen ise hata.
+    Untrash {
+        server: ServerId,
+        /// [`TrashItem::id`]. Adı `id` olamaz: iletinin kendi numarasıyla çakışır.
+        item: String,
+    },
+    /// Kalıcı olarak siler. `None`: hepsini.
+    EmptyTrash {
+        server: ServerId,
+        item: Option<String>,
+    },
     /// Sunucunun yetkilileri. Minecraft'ta oyunun `ops.json`'ı.
     Staff {
         server: ServerId,
@@ -1127,10 +1316,32 @@ pub enum Ask {
         server: ServerId,
         change: RustSettings,
     },
-    /// `None` takvimi kaldırır.
-    PlanWipe {
+    /// Planı ekler ya da değiştirir; hiçbir şey silmez. Yeni hâli [`Event::Server`] ile gelir.
+    SaveWipe {
         server: ServerId,
-        plan: Option<WipePlan>,
+        plan: WipePlan,
+    },
+    /// `wipe`: [`WipePlan::id`]. Zarfın `id`'siyle karışmasın diye adı başkadır.
+    DeleteWipe {
+        server: ServerId,
+        wipe: String,
+    },
+    /// Sıradakini atlar; `skip: false` vazgeçer.
+    SkipWipe {
+        server: ServerId,
+        wipe: String,
+        skip: bool,
+    },
+    /// Planı şimdi yapar, tarihini ve harita sırasını da ilerletir. Yedek, duyuru ve ilerleme
+    /// [`Ask::Wipe`]'taki gibi.
+    RunWipe {
+        server: ServerId,
+        wipe: String,
+    },
+    /// Kaydedilmemiş plan için de sorulabilir. Planın geçersiz yanı hata olarak döner.
+    PreviewWipe {
+        server: ServerId,
+        plan: WipePlan,
     },
     /// Rust: haritadaki araçlar, helikopterler ve dolaplar. Açık değilse boş liste.
     Things {
@@ -1377,6 +1588,35 @@ pub enum Reply {
     Reach {
         reach: Reach,
     },
+    Files {
+        folder: String,
+        files: Vec<FileItem>,
+        /// Hepsi gönderilmedi.
+        #[serde(default)]
+        more: bool,
+    },
+    File {
+        path: String,
+        /// Satır sonları `\n`'dir. Şifre taşıyan satırların değeri `(gizli)` yazar; öyle bırakılırsa
+        /// kaydederken gerçek değer korunur.
+        text: String,
+        /// Kaydederken geri gönderilir.
+        stamp: String,
+        locked: Option<String>,
+    },
+    FileSaved {
+        path: String,
+        stamp: String,
+        /// Kaydedildi ama biçimi bozuk görünüyor, örneğin "12. satırda virgül eksik".
+        warning: Option<String>,
+    },
+    /// Dosyanın ya da klasörün yeni yolu.
+    FilePlace {
+        path: String,
+    },
+    Trash {
+        items: Vec<TrashItem>,
+    },
     /// İstek kabul edildi. Durum değişikliği `Event::Server` ile gelir.
     Done,
     Servers {
@@ -1396,6 +1636,9 @@ pub enum Reply {
     },
     Places {
         places: Vec<Place>,
+    },
+    WipePreview {
+        preview: WipePreview,
     },
     Bans {
         bans: Vec<Ban>,
@@ -1620,6 +1863,75 @@ pub enum Event {
 mod tests {
     use super::*;
 
+    /// Zarf ile istek tek düzeyde yazılır; alan adları çakışırsa istek çözülemez.
+    #[test]
+    fn wipe_asks_survive_the_envelope() {
+        let server = ServerId("ada".into());
+        let wipe = "a1".to_owned();
+        let plan = WipePlan {
+            id: wipe.clone(),
+            name: "Haftalık".into(),
+            about: String::new(),
+            on: true,
+            when: WipeWhen {
+                every: WipeEvery::Once,
+                day: 1,
+                hour: 20,
+                minute: 0,
+                date: Some((2027, 1, 1)),
+            },
+            parts: WipeParts::default(),
+            maps: WipeMaps::List {
+                maps: vec![
+                    MapChoice::Made {
+                        seed: None,
+                        size: 4000,
+                    },
+                    MapChoice::Url {
+                        url: "https://a.b/c.map".into(),
+                    },
+                ],
+                shuffle: true,
+            },
+            extra: vec!["oxide/data/Kits.json".into()],
+            warn: vec![10],
+            message: String::new(),
+        };
+        let asks = [
+            Ask::SaveWipe {
+                server: server.clone(),
+                plan: plan.clone(),
+            },
+            Ask::PreviewWipe {
+                server: server.clone(),
+                plan,
+            },
+            Ask::DeleteWipe {
+                server: server.clone(),
+                wipe: wipe.clone(),
+            },
+            Ask::SkipWipe {
+                server: server.clone(),
+                wipe: wipe.clone(),
+                skip: true,
+            },
+            Ask::RunWipe { server, wipe },
+        ];
+        for ask in asks {
+            let sent = ToService { id: 7, ask };
+            let text = serde_json::to_string(&sent).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ToService>(&text).unwrap(),
+                sent,
+                "{text}"
+            );
+        }
+        for maps in [WipeMaps::Same, WipeMaps::Random { size: None }] {
+            let text = serde_json::to_string(&maps).unwrap();
+            assert_eq!(serde_json::from_str::<WipeMaps>(&text).unwrap(), maps);
+        }
+    }
+
     #[test]
     fn server_ids_cannot_leave_their_folder() {
         assert!(ServerId::parse("koy-smp").is_some());
@@ -1653,8 +1965,7 @@ mod tests {
             seed: Some("-4172144997902289642".into()),
             state: State::Running { since_ms: 5 },
             world_size: None,
-            wipe: None,
-            wipe_at_ms: None,
+            wipes: Vec::new(),
             outdated: None,
             steam: None,
             restarts: None,

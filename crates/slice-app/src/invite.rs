@@ -56,7 +56,7 @@ impl Shell {
     pub fn open_invite(&mut self) {
         self.page = Page::Settings;
         if let Some(live) = &mut self.live {
-            live.game_tab = false;
+            live.tab = crate::game::Tab::Server;
         }
         self.ask_reach();
     }

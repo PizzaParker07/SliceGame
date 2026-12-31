@@ -22,10 +22,11 @@ use crate::{
     service::{Instance, Record, Service},
     wine::Wine,
     wipe::Intent,
+    wipefiles::Goes,
 };
 
 /// Sunucunun klasöründe, bilgisayardan seçilen haritanın durduğu yer.
-const FOLDER: &str = "harita";
+pub const FOLDER: &str = "harita";
 /// Hazır haritayla açılan sunucunun kimliği bununla başlar.
 pub const LINK: &str = "ozel-";
 /// 6000 metrelik haritalar yaklaşık 100 MB; süslüsü daha büyük olabilir.
@@ -128,6 +129,19 @@ fn is_private(url: &str) -> bool {
     }
 }
 
+/// Adresin yazılışı; indirilmez.
+pub fn check_address(url: &str) -> Result<()> {
+    check_link(url)?;
+    if is_private(url) {
+        return Err(
+            "Bu adres yalnız sizin ağınızda açılır. Oyuncular haritayı buradan indirecek, \
+             herkese açık olmalı."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Dosya gerçekten harita mı ve kaç metre?
 fn inspect(name: String, bytes: &[u8]) -> Result<MapCheck> {
     let page = bytes.trim_ascii_start().starts_with(b"<");
@@ -162,14 +176,7 @@ impl Service {
                 if url.is_empty() {
                     return Err("Haritanın adresini yazın.".into());
                 }
-                check_link(url)?;
-                if is_private(url) {
-                    return Err(
-                        "Bu adres yalnız sizin ağınızda açılır. Oyuncular haritayı buradan \
-                                indirecek, herkese açık olmalı."
-                            .into(),
-                    );
-                }
+                check_address(url)?;
                 let reply = self.web().open(url).await?;
                 let big = "Harita dosyası beklenenden büyük (en çok 400 MB).";
                 (file_name(url), modrinth::take(reply, MOST, big).await?)
@@ -223,11 +230,16 @@ impl Service {
         blueprints: bool,
     ) -> Result<Intent> {
         let made = |seed, world_size, map| Intent {
-            blueprints,
+            goes: Goes {
+                world: true,
+                blueprints,
+                ..Goes::default()
+            },
             seed,
             world_size,
-            planned: false,
             map,
+            plans: Vec::new(),
+            due: None,
         };
         if let MapChoice::Made { seed, size } = map {
             let seed = seed.map(|seed| seed.to_string());

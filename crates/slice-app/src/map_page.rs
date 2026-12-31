@@ -68,6 +68,7 @@ impl Shell {
                     || (0..3).any(|d| self.live.as_ref().is_some_and(|l| l.area(d).is_some())),
                 |d| d.children((!self.on_rust()).then(|| self.dims(cx))),
             )
+            .when(self.on_rust(), |d| d.children(self.wipe_pill(cx)))
             .children(self.numbers(cx))
             .children(self.power_card(cx))
             .children(self.pulse_card(cx))

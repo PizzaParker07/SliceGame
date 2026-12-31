@@ -1,10 +1,10 @@
 //! Rust'ta sıfırlama (wipe): yeni harita, boş envanter. Öğrenilen planlar istenirse silinir.
 //!
 //! Oyun, haritası silinince ötekileri kendisi temizlemiyor (gerçek sunucuda denendi): ölümler,
-//! oyuncu durumları ve tabela resimleri eski haritadan kalırdı. Klanlar, oyuncu adları, Rust+
-//! eşleşmeleri ve yasaklar durur.
+//! oyuncu durumları ve tabela resimleri eski haritadan kalırdı. Oyuncu adları, Rust+ eşleşmeleri ve
+//! yasaklar hep durur; klanlar istenirse gider.
 
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{fs, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use slice_proto::{BackupReason, Game, Reply, ServerId, State};
@@ -16,63 +16,29 @@ use crate::{
     rustmaps::data_folder,
     rustmapsource::{self, Source},
     service::{Instance, Service},
-    wipeplan::next_here,
+    wipefiles::{self, Goes},
     work::{Job, Kind, end_job, not_busy},
 };
 
 /// Silmeye başlamadan önce yazılır, bitince silinir: yarıda kesilen sıfırlama açılışta tamamlanır.
 const INTENT: &str = "slice-sifirlama.json";
-/// Haritayla birlikte anlamını yitirenler. Günlük dosyaları (`-wal`) da bu adlarla başlar.
-const WORLD: [&str; 5] = [
-    "proceduralmap.",
-    "player.states.",
-    "player.deaths.",
-    "sv.files.",
-    "relationship.",
-];
-const BLUEPRINTS: &str = "player.blueprints.";
 
-/// Yapılacak sıfırlama; tohum ve boy seçilmiştir.
+/// Yapılacak sıfırlama; harita seçilmiştir.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Intent {
-    pub blueprints: bool,
+    #[serde(flatten)]
+    pub goes: Goes,
     pub seed: String,
     pub world_size: u32,
-    /// Takvimden geldi.
-    #[serde(default)]
-    pub planned: bool,
     /// Yeni dünyanın hazır haritası; yoksa oyun üretir.
     #[serde(default)]
     pub map: Option<Source>,
-}
-
-fn doomed(name: &str, blueprints: bool) -> bool {
-    WORLD.iter().any(|start| name.starts_with(start))
-        || blueprints && name.starts_with(BLUEPRINTS)
-        // Hazır haritanınkiler `proceduralmap` ile başlamaz.
-        || [".sav", ".map", ".navmesh"].iter().any(|end| name.ends_with(end))
-        || [".sav.", "_occlusion_", "_oceanpatrol_"].iter().any(|part| name.contains(part))
-}
-
-fn erase(folder: &Path, blueprints: bool) -> Result<()> {
-    // Ölüm yerleri eski haritaya ait.
-    let _ = fs::remove_file(folder.join(rustdeath::FILE));
-    let data = data_folder(folder);
-    let entries = match fs::read_dir(&data) {
-        Ok(entries) => entries,
-        // Dünyası hiç kurulmamış.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("{} okunamadı: {e}", data.display())),
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let file = entry.file_type().is_ok_and(|kind| kind.is_file());
-        if file && doomed(&name.to_string_lossy(), blueprints) {
-            fs::remove_file(entry.path())
-                .map_err(|e| format!("{} silinemedi: {e}", entry.path().display()))?;
-        }
-    }
-    Ok(())
+    /// Tarihi ilerleyecek planlar; elle yapılanda boş.
+    #[serde(default)]
+    pub plans: Vec<String>,
+    /// Hangi anın sıfırlaması; plan elle çalıştırıldıysa `None`.
+    #[serde(default)]
+    pub due: Option<u64>,
 }
 
 /// Yazılmış niyeti uygular; yoksa bir şey yapmaz. Sunucu kapalıyken çağrılır.
@@ -83,21 +49,28 @@ pub fn finish(instance: &Instance) -> Result<()> {
     };
     let intent: Intent =
         serde_json::from_slice(&text).map_err(|_| format!("{INTENT} okunamıyor."))?;
-    erase(instance.folder(), intent.blueprints)?;
-    rustmapsource::tidy(instance.folder(), intent.map.as_ref());
+    if intent.goes.world {
+        // Ölüm yerleri eski haritaya ait.
+        let _ = fs::remove_file(instance.folder().join(rustdeath::FILE));
+    }
+    wipefiles::erase(instance.folder(), &intent.goes)?;
+    if intent.goes.world {
+        rustmapsource::tidy(instance.folder(), intent.map.as_ref());
+    }
     {
         let mut data = instance.lock();
-        data.record.seed = Some(intent.seed);
-        data.record.world_size = Some(intent.world_size);
-        data.record.map = intent.map;
-        if intent.planned {
-            data.record.wipes += 1;
-            let plan = data.record.wipe_plan.as_ref();
-            // Saat geri alınırsa aynı tarihe ikinci kez kurulmasın.
-            let done = files::now_ms().max(data.record.wipe_at.unwrap_or_default());
-            data.record.wipe_at = plan.and_then(|plan| next_here(plan, done));
-            (data.told, data.wipe_tried, data.looked) = (None, None, None);
+        if intent.goes.world {
+            data.record.seed = Some(intent.seed);
+            data.record.world_size = Some(intent.world_size);
+            data.record.map = intent.map;
         }
+        let now = files::now_ms();
+        for planned in &mut data.record.wipe_plans {
+            if intent.plans.contains(&planned.plan.id) {
+                planned.carried_out(now, intent.due);
+            }
+        }
+        data.wiping = Default::default();
         instance.save(&data.record)?;
     }
     fs::remove_file(&path).map_err(|e| format!("{INTENT} silinemedi: {e}"))
@@ -128,14 +101,29 @@ impl Service {
             Some("") => None,
             Some(seed) => Some(seed.to_owned()),
         };
-        let (seed, world_size) =
-            facepunch::land(seed.as_deref(), world_size.or(record.world_size))?;
+        let (seed, world_size) = match &map {
+            // Hazır haritanın boyu üretilenlerin sınırlarına uymayabilir.
+            Some(_) => (
+                seed.unwrap_or_default(),
+                record.world_size.unwrap_or(facepunch::USUAL_SIZE),
+            ),
+            None => {
+                let size = world_size.or(record.world_size);
+                let (seed, size) = facepunch::land(seed.as_deref(), size)?;
+                (seed.to_string(), size)
+            }
+        };
         let intent = Intent {
-            blueprints,
-            seed: seed.to_string(),
+            goes: Goes {
+                world: true,
+                blueprints,
+                ..Goes::default()
+            },
+            seed,
             world_size,
-            planned: false,
             map,
+            plans: Vec::new(),
+            due: None,
         };
         self.begin_wipe(&instance, intent)?;
         Ok(Reply::Done)
@@ -182,7 +170,12 @@ impl Service {
     async fn carry_out_wipe(&self, job: &Arc<Job>, intent: &Intent) -> Result<()> {
         let instance = &job.instance;
         job.span(0.0, 0.8);
-        if data_folder(instance.folder()).is_dir() {
+        // Silinecek bir şey varsa önce yedek; alınamazsa buradan döner, hiçbir dosyaya dokunulmaz.
+        let (target, goes) = (instance.clone(), intent.goes.clone());
+        let look = move || wipefiles::find(target.folder(), &goes).map(|found| !found.is_empty());
+        let any = tokio::task::spawn_blocking(look).await;
+        let any = any.map_err(|_| "Silinecekler sayılamadı.")??;
+        if any || data_folder(instance.folder()).is_dir() {
             self.make_backup(job, BackupReason::BeforeWipe).await?;
         }
         job.check()?;
@@ -193,7 +186,11 @@ impl Service {
             job.report("Oyunculara duyuruluyor", 0.82);
             self.announce(
                 &instance.id,
-                "Sunucu sıfırlanıyor. Birkaç dakika sonra yeni dünyayla açılacak.",
+                if intent.goes.world {
+                    "Sunucu sıfırlanıyor. Birkaç dakika sonra yeni dünyayla açılacak."
+                } else {
+                    "Sunucu kısa bir temizlik için kapanıyor. Birkaç dakika sonra açılacak."
+                },
             )
             .await;
             tokio::time::sleep(self.config().wipe_notice).await;
@@ -206,7 +203,7 @@ impl Service {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
-        job.report("Eski dünya siliniyor", 0.95);
+        job.report("Siliniyor", 0.95);
         let text = serde_json::to_vec(intent).map_err(|e| e.to_string())?;
         files::write_atomic(&instance.folder().join(INTENT), &text)?;
         let target = instance.clone();
@@ -218,47 +215,5 @@ impl Service {
     /// Sohbete yazar. Yanıt gelmemesi önemsizdir.
     pub(crate) async fn announce(&self, server: &ServerId, text: &str) {
         let _ = self.ask_rust(server, format!("say {text}")).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 2638 sürümünün gerçek veri klasörü.
-    #[test]
-    fn only_the_world_goes() {
-        let gone = [
-            "player.deaths.20.db",
-            "player.deaths.20.db-wal",
-            "player.states.291.db",
-            "proceduralmap.1000.12345.291.map",
-            "proceduralmap.1000.12345.291.navmesh",
-            "proceduralmap.1000.12345.291.sav",
-            "proceduralmap.1000.12345.291.sav.1",
-            "proceduralmap.1000.12345.291_occlusion_3.dat",
-            "relationship.291.db",
-            "sv.files.291.db",
-            "koy_485806401.map",
-            "koy.291.sav",
-            "koy_485806401_occlusion_3.dat",
-            "koy_485806401_oceanpatrol_1.dat",
-        ];
-        let kept = [
-            "clans.291.db",
-            "player.identities.20.db",
-            "player.tokens.db",
-            "sv.ugc_moderation.291.db",
-            "Log.EAC.txt",
-        ];
-        for name in gone {
-            assert!(doomed(name, false), "{name}");
-        }
-        for name in kept {
-            assert!(!doomed(name, true), "{name}");
-        }
-        for name in ["player.blueprints.20.db", "player.blueprints.20.db-wal"] {
-            assert!(!doomed(name, false) && doomed(name, true), "{name}");
-        }
     }
 }

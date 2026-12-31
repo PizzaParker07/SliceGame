@@ -953,10 +953,9 @@ impl Shell {
                     )))
                 })
         });
-        let wipe = (server.game == Game::Rust).then(|| self.wipe_card(window, cx));
         let staff = self.staff_card(window, cx);
         let restarts = self.restart_plan_card(server, cx);
-        let plan = (server.game == Game::Rust).then(|| self.wipe_plan_card(server, cx));
+        let plan = (server.game == Game::Rust).then(|| self.wipes_card(server, cx));
         let typed = self.text(Field::Erase) == server.name;
         let erase = self
             .glass(30.)
@@ -1024,7 +1023,7 @@ impl Shell {
                 column()
                     .child(self.map_card(server, window, cx))
                     .child(self.saving_card(cx)),
-                column().children(plan).children(wipe),
+                column().children(plan),
             ],
             Section::Look => [
                 column().child(self.words_card(window, cx)),
