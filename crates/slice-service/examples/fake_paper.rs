@@ -1,6 +1,10 @@
 //! Testler için sahte `java`: Paper'ın konsol biçimini taklit eder. Gerçek
 //! Minecraft içermez. Davranışı çalışma klasöründeki `sahte.txt` belirler.
 
+#[path = "../tests/ortak/canta.rs"]
+mod canta;
+
+use slice_service::snbt;
 use std::{
     fs,
     io::{BufRead, Write},
@@ -377,6 +381,10 @@ fn main() {
     info("Done (1.234s)! For help, type \"help\"");
     let mut saving = true;
     let mut rules = rules();
+    let mut bag = canta::Bag {
+        slots: [(0, r#"id: "minecraft:bread", count: 5"#.to_owned())].into(),
+        apart: true,
+    };
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let mut log = fs::OpenOptions::new();
@@ -516,10 +524,30 @@ fn main() {
                 reply("Ali has the following entity data: [-90.0f, 10.0f]");
             }
             "data get entity Ali playerGameType" => reply("Ali has the following entity data: 0"),
-            "data get entity Ali equipment" => reply("Found no elements matching equipment"),
-            "data get entity Ali Inventory" => reply(
-                r#"Ali has the following entity data: [{Slot: 0b, id: "minecraft:bread", count: 5}]"#,
-            ),
+            "data get entity Ali equipment" if bag.worn() == "{}" => {
+                reply("Found no elements matching equipment");
+            }
+            "data get entity Ali equipment" => {
+                reply(&format!(
+                    "Ali has the following entity data: {}",
+                    bag.worn()
+                ));
+            }
+            "data get entity Ali Inventory" => {
+                reply(&format!(
+                    "Ali has the following entity data: {}",
+                    bag.text()
+                ));
+            }
+            place
+                if place.starts_with("data get entity Ali Inventory[")
+                    || place.starts_with("data get entity Ali equipment.")
+                    || place.starts_with("execute as Ali ") =>
+            {
+                if let Some(answer) = bag.run(place) {
+                    reply(&answer);
+                }
+            }
             "data get entity Ali foodLevel" => reply("Ali has the following entity data: 18"),
             "data get entity Ali XpLevel" => reply("Ali has the following entity data: 3"),
             "data get entity Ali XpP" => reply("Ali has the following entity data: 0.5f"),
