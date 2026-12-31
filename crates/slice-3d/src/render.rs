@@ -124,7 +124,7 @@ struct FarDraw {
 }
 
 /// Kutu görüş alanında mı. Modeller parçadan biraz taşabilir.
-fn in_sight(planes: &[Vec4], eye: DVec3, (low, high): (DVec3, DVec3)) -> bool {
+pub fn in_sight(planes: &[Vec4], eye: DVec3, (low, high): (DVec3, DVec3)) -> bool {
     let middle = ((low + high) * 0.5 - eye).as_vec3();
     let half = ((high - low) * 0.5).as_vec3() + Vec3::splat(1.0);
     planes.iter().all(|plane| {
@@ -1707,7 +1707,7 @@ impl Renderer {
             eye,
             |low, high| in_sight(planes, eye, (low, high)),
         );
-        self.people_seen = !rows.is_empty();
+        self.people_seen = shot.crowd.iter().any(|w| w.near);
         rows
     }
 

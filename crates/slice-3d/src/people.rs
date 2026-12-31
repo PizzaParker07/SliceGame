@@ -1,20 +1,21 @@
-//! Oyuncular: gövdenin biçimi, görünüm dosyası olmayanın kıyafeti ve iki konum haberi arasındaki
-//! hareketin yumuşatılması. Ekran kartı tarafı `crowd.rs`'tedir.
+//! Oyuncular: gövdenin biçimi, görünüm dosyası olmayanın kıyafeti, yürüyüşü ve dönüşü. Nerede
+//! olduklarını `track.rs` söyler. Ekran kartı tarafı `crowd.rs`'tedir.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use glam::DVec3;
 use image::{Rgba, RgbaImage};
+
+use crate::track::Track;
 
 /// Haritada gösterilecek bir oyuncu.
 #[derive(Clone, Debug)]
 pub struct Person {
     /// Aynı kişi her çağrıda aynı numarayı taşır; yürüyüşü ondan sürer.
     pub id: u64,
-    /// Ayaklarının yeri.
-    pub at: [f64; 3],
-    /// Gövdenin baktığı yön, derece; 0 güney, saat yönünde. `None`: gidiş yönünden bulunur.
-    pub yaw: Option<f32>,
+    /// Ayaklarının yolu ve gövdenin baktığı yön (derece; 0 güney, saat yönünde). Yön
+    /// bilinmiyorsa gidiş yönünden bulunur.
+    pub track: Track,
     /// 64×64 Minecraft görünümü. `None`: `id`'ye göre sade bir kıyafet.
     pub skin: Option<Arc<RgbaImage>>,
     /// Kollar 3 piksel (Alex'in gövdesi).
@@ -31,17 +32,13 @@ impl PartialEq for Person {
             _ => false,
         };
         same_skin
-            && (self.id, self.at, self.yaw, self.slim, self.picked)
-                == (other.id, other.at, other.yaw, other.slim, other.picked)
+            && (self.id, self.slim, self.picked) == (other.id, other.slim, other.picked)
+            && self.track == other.track
     }
 }
 
 /// Oyuncunun boyu, blok.
 pub const TALL: f64 = 1.8;
-/// Bundan uzak sıçrama ışınlanmadır, blok.
-const LEAP: f64 = 8.0;
-/// Hızlı koşan ya da uçan da iki haber arasında `LEAP`'i aşabilir: bu hızın altı yürüyüştür.
-const RUSH: f64 = 9.0;
 /// Belirme ve kaybolma süresi, saniye.
 const APPEAR: f64 = 0.35;
 /// Sade kıyafet çeşidi.
@@ -227,7 +224,8 @@ fn block(
 }
 
 /// Kendi çizdiğimiz sade kıyafet: ten, saç, kazak, pantolon, ayakkabı. Oyunun dosyası değildir.
-pub fn outfit(which: usize) -> RgbaImage {
+/// Yüzü (8, 8) – (16, 16) karesidir; başka yüz isteyen üstüne çizer.
+pub fn outfit(which: usize, skin: [u8; 3], hair: [u8; 3]) -> RgbaImage {
     const SHIRTS: [[u8; 3]; OUTFITS] = [
         [74, 120, 186],
         [186, 84, 72],
@@ -238,15 +236,7 @@ pub fn outfit(which: usize) -> RgbaImage {
         [196, 116, 60],
         [120, 126, 138],
     ];
-    const SKINS: [[u8; 3]; 4] = [
-        [226, 180, 146],
-        [190, 138, 102],
-        [140, 96, 68],
-        [240, 204, 176],
-    ];
-    const HAIR: [[u8; 3]; 4] = [[70, 48, 34], [38, 34, 36], [150, 106, 58], [104, 58, 40]];
     let shirt = SHIRTS[which % OUTFITS];
-    let (skin, hair) = (SKINS[which % 4], HAIR[(which / 2 + which) % 4]);
     let (trousers, shoes) = ([58, 64, 84], [44, 42, 46]);
     RgbaImage::from_fn(64, 64, |x, y| {
         let color = match (x, y) {
@@ -292,13 +282,24 @@ pub fn outfit(which: usize) -> RgbaImage {
     })
 }
 
+/// `skin` verilmeyen kişinin kıyafeti.
+pub fn plain(which: usize) -> RgbaImage {
+    const SKINS: [[u8; 3]; 4] = [
+        [226, 180, 146],
+        [190, 138, 102],
+        [140, 96, 68],
+        [240, 204, 176],
+    ];
+    const HAIR: [[u8; 3]; 4] = [[70, 48, 34], [38, 34, 36], [150, 106, 58], [104, 58, 40]];
+    outfit(which, SKINS[which % 4], HAIR[(which / 2 + which) % 4])
+}
+
 /// Bir kişinin ekrandaki hâli.
 #[derive(Clone, Debug)]
 pub struct Walker {
     pub person: Person,
     pub at: DVec3,
-    speed: DVec3,
-    /// Radyan; `Person::yaw` ile aynı yön.
+    /// Radyan; sıfırı ve yönü bildirilenle aynı.
     pub yaw: f64,
     /// Yürüyüşün evresi (radyan) ve salınımın gücü, 0..=1.
     pub phase: f64,
@@ -307,89 +308,87 @@ pub struct Walker {
     pub shown: f64,
     /// Gök ve blok ışığı, 0..=1, yumuşatılmış.
     pub light: [f64; 2],
+    /// Görüş alanında ya da hemen dışında.
+    pub near: bool,
     leaving: bool,
-    /// Son konum haberinden beri geçen süre ve haberlerin arası, saniye.
-    since: f64,
-    gap: f64,
+}
+
+/// Verilen hızdaki adımın temposu (blok/sn) ve salınımı. Uçan, düşen ve araçtaki adım atmaz.
+fn gait(speed: DVec3) -> (f64, f64) {
+    let pace = speed.x.hypot(speed.z);
+    let climb = speed.y.abs();
+    if pace < 0.6 && (0.5..4.0).contains(&climb) {
+        // Merdiven, sarmaşık, suda yükselme.
+        return (climb, 0.35);
+    }
+    let gliding = ((pace - 9.0) / 4.0).clamp(0.0, 1.0);
+    let falling = ((-speed.y - 9.0) / 4.0).clamp(0.0, 1.0);
+    // Tam salınım koşarken.
+    let swing = (pace / 5.0).min(1.0) * (1.0 - gliding) * (1.0 - falling);
+    (pace.min(9.0), swing)
 }
 
 impl Walker {
-    fn new(person: Person) -> Self {
+    fn new(person: Person, now: Instant) -> Self {
+        let start = person.track.at(now);
         Self {
-            at: person.at.into(),
-            speed: DVec3::ZERO,
-            yaw: person.yaw.map_or(0.0, |y| f64::from(y).to_radians()),
+            at: start.at.into(),
+            yaw: start.yaw.map_or(0.0, |y| f64::from(y).to_radians()),
             phase: 0.0,
             swing: 0.0,
             shown: 0.0,
             light: [1.0, 0.0],
+            near: true,
             leaving: false,
-            since: 0.0,
-            gap: 1.2,
             person,
         }
     }
 
     fn hear(&mut self, person: Person) {
         self.leaving = false;
-        let to = DVec3::from(person.at);
-        if person.at != self.person.at {
-            // Uzun bekleyişten sonraki ilk adım bekleyiş kadar sürmesin.
-            let gap = self.since.clamp(0.25, 2.2);
-            let step = to.distance(self.person.at.into());
-            if step > LEAP && step / gap > RUSH {
-                self.at = to;
-                self.speed = DVec3::ZERO;
-                self.swing = 0.0;
-                self.shown = 0.0;
-                self.light = [-1.0, 0.0];
-            }
-            self.gap = gap;
-            self.since = 0.0;
+        if person.track.leaps() != self.person.track.leaps() {
+            // Işınlandı: gittiği yerde yeniden belirir.
+            self.swing = 0.0;
+            self.shown = 0.0;
+            self.light = [-1.0, 0.0];
         }
         self.person = person;
     }
 
     /// Kıpırdayan bir şey varsa `true`.
-    fn step(&mut self, dt: f64) -> bool {
-        self.since += dt;
+    fn step(&mut self, dt: f64, now: Instant) -> bool {
         let before = self.shown;
         let way = if self.leaving { -1.0 } else { 1.0 };
         self.shown = (self.shown + way * dt / APPEAR).clamp(0.0, 1.0);
 
-        // Sonraki haber gelene kadar yolda kal: varış, haber aralığından biraz sonraya düşer.
-        let to = DVec3::from(self.person.at) - self.at;
-        let left = (self.gap * 1.15 - self.since).max(0.14);
-        let want = to / left;
-        self.speed += (want - self.speed) * (1.0 - (-9.0 * dt).exp());
-        let there = to.length() < 0.012 && self.speed.length() < 0.08;
-        if there {
-            self.at = self.person.at.into();
-            self.speed = DVec3::ZERO;
-        } else {
-            self.at += self.speed * dt;
-        }
-
-        let pace = self.speed.x.hypot(self.speed.z);
-        // Oyundaki oran: bir blokta 2,66 radyan; tam salınım koşarken.
-        self.phase = (self.phase + pace * dt * 2.66) % (std::f64::consts::TAU * 64.0);
-        let swing = (pace / 5.0).min(1.0);
+        let moment = self.person.track.at(now);
+        self.at = moment.at.into();
+        let speed = DVec3::from(moment.speed);
+        let (tempo, swing) = gait(speed);
+        // Oyundaki oran: bir blokta 2,66 radyan.
+        self.phase = (self.phase + tempo * dt * 2.66) % (std::f64::consts::TAU * 64.0);
         self.swing += (swing - self.swing) * (1.0 - (-8.0 * dt).exp());
         if self.swing < 0.004 {
             self.swing = 0.0;
         }
 
-        let heading = match self.person.yaw {
+        let heading = match moment.yaw {
             Some(yaw) => Some(f64::from(yaw).to_radians()),
             // Yön bilinmiyorsa gittiği yere bakar; dururken son baktığı yerde kalır.
-            None => (pace > 0.4).then(|| (-self.speed.x).atan2(self.speed.z)),
+            None => (speed.x.hypot(speed.z) > 0.4).then(|| (-speed.x).atan2(speed.z)),
         };
         let turn = heading.map_or(0.0, |to| {
             use std::f64::consts::{PI, TAU};
             (to - self.yaw + PI).rem_euclid(TAU) - PI
         });
-        self.yaw += turn * (1.0 - (-9.0 * dt).exp());
-        !there || self.swing > 0.0 || turn.abs() > 0.004 || self.shown != before
+        // Canlı yolun yönü zaten yumuşaktır; seyrek bildirimde birden döner.
+        let haste = if self.person.track.is_live(now) {
+            22.0
+        } else {
+            9.0
+        };
+        self.yaw += turn * (1.0 - (-haste * dt).exp());
+        !moment.still || self.swing > 0.0 || turn.abs() > 0.004 || self.shown != before
     }
 }
 
@@ -400,19 +399,44 @@ pub struct Crowd {
 }
 
 impl Crowd {
-    /// Listede olmayan sönerek gider.
-    pub fn set(&mut self, people: Vec<Person>) {
-        for walker in self.walkers.values_mut() {
-            walker.leaving = true;
-        }
+    /// Listede olmayan sönerek gider. `sees`: iki yeri birlikte saran kutu görüş alanında mı?
+    /// Görünen bir şey değiştiyse `true`.
+    pub fn set(
+        &mut self,
+        people: Vec<Person>,
+        now: Instant,
+        sees: impl Fn(DVec3, DVec3) -> bool,
+    ) -> bool {
+        let mut stale = false;
+        let mut gone: Vec<u64> = self.walkers.keys().copied().collect();
         for person in people {
+            gone.retain(|id| *id != person.id);
+            // Şimdiki yerinden son bildirilene giden yol.
+            let (at, to) = (person.track.at(now).at, person.track.told());
+            let (at, to) = (DVec3::from(at), DVec3::from(to));
             match self.walkers.get_mut(&person.id) {
-                Some(walker) => walker.hear(person),
+                Some(walker) if walker.person == person && !walker.leaving => {}
+                Some(walker) => {
+                    stale |= walker.near || sees(at.min(to), at.max(to));
+                    walker.hear(person);
+                }
                 None => {
-                    self.walkers.insert(person.id, Walker::new(person));
+                    let mut walker = Walker::new(person, now);
+                    walker.near = sees(at.min(to), at.max(to));
+                    stale |= walker.near;
+                    self.walkers.insert(walker.person.id, walker);
                 }
             }
         }
+        for id in gone {
+            if let Some(walker) = self.walkers.get_mut(&id) {
+                stale |= walker.near;
+                walker.leaving = true;
+            }
+        }
+        // Ekranın dışında sönecek kare yoktur.
+        self.walkers.retain(|_, w| w.near || !w.leaving);
+        stale
     }
 
     pub fn clear(&mut self) {
@@ -427,11 +451,19 @@ impl Crowd {
         self.walkers.values()
     }
 
-    /// `light`: verilen yerin gök ve blok ışığı. Sürüyorsa `true`.
-    pub fn step(&mut self, dt: f64, light: impl Fn(DVec3) -> [f64; 2]) -> bool {
-        let mut busy = false;
+    /// `light`: verilen yerin gök ve blok ışığı; `sees`: [`Crowd::set`]'teki. Görünen biri
+    /// kıpırdıyorsa `true`.
+    pub fn step(
+        &mut self,
+        dt: f64,
+        now: Instant,
+        light: impl Fn(DVec3) -> [f64; 2],
+        sees: impl Fn(DVec3, DVec3) -> bool,
+    ) -> bool {
+        let mut all_busy = false;
         for walker in self.walkers.values_mut() {
-            busy |= walker.step(dt);
+            let mut busy = walker.step(dt, now);
+            walker.near = sees(walker.at, walker.at);
             let now = light(walker.at);
             for (have, want) in walker.light.iter_mut().zip(now) {
                 let gap = want - *have;
@@ -443,33 +475,60 @@ impl Crowd {
                     busy = true;
                 }
             }
+            all_busy |= busy && walker.near;
         }
-        self.walkers.retain(|_, w| !(w.leaving && w.shown <= 0.0));
-        busy
+        self.walkers
+            .retain(|_, w| !w.leaving || w.near && w.shown > 0.0);
+        all_busy
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
-    fn person(id: u64, at: [f64; 3]) -> Person {
-        Person {
-            id,
-            at,
-            yaw: None,
-            skin: None,
-            slim: false,
-            picked: false,
+    /// Kendi saatiyle ilerleyen kalabalık; doğudaki 1000 bloktan ötesi görünmez.
+    struct Scene {
+        crowd: Crowd,
+        now: Instant,
+    }
+
+    fn sees(low: DVec3, _: DVec3) -> bool {
+        low.x < 1000.0
+    }
+
+    impl Scene {
+        fn new() -> Self {
+            let (crowd, now) = (Crowd::default(), Instant::now());
+            Self { crowd, now }
         }
-    }
-
-    fn day(_: DVec3) -> [f64; 2] {
-        [1.0, 0.0]
-    }
-
-    fn walker(crowd: &Crowd) -> &Walker {
-        crowd.iter().next().unwrap()
+        fn person(&self, id: u64, at: [f64; 3]) -> Person {
+            Person {
+                id,
+                track: Track::new(at, None, self.now),
+                skin: None,
+                slim: false,
+                picked: false,
+            }
+        }
+        fn set(&mut self, people: &[&Person]) -> bool {
+            let people = people.iter().map(|p| (*p).clone()).collect();
+            self.crowd.set(people, self.now, sees)
+        }
+        fn step(&mut self) -> bool {
+            self.now += Duration::from_micros(16_667);
+            (self.crowd).step(1.0 / 60.0, self.now, |_| [1.0, 0.0], sees)
+        }
+        fn walker(&self) -> &Walker {
+            self.crowd.iter().next().unwrap()
+        }
+        /// Duruluncaya kadar ilerler.
+        fn rest(&mut self) {
+            let count = (0..400).take_while(|_| self.step()).count();
+            assert!(count < 400, "durmadı");
+        }
     }
 
     #[test]
@@ -518,85 +577,106 @@ mod tests {
     }
 
     #[test]
-    fn walks_between_two_reports_and_rests_after() {
-        let mut crowd = Crowd::default();
-        let mut x = 0.0;
-        crowd.set(vec![person(7, [x, 64.0, 0.0])]);
+    fn walks_live_and_rests_after() {
+        let mut scene = Scene::new();
+        let mut who = scene.person(7, [0.0, 64.0, 0.0]);
+        scene.set(&[&who]);
+        scene.rest();
         let mut slowest = f64::MAX;
-        for second in 0..12 {
-            for frame in 0..60 {
-                let before = walker(&crowd).at.x;
-                assert!(crowd.step(1.0 / 60.0, day) || second < 2 || frame > 0);
-                if second > 3 {
-                    slowest = slowest.min((walker(&crowd).at.x - before) * 60.0);
+        for i in 1..=40 {
+            let now = scene.now;
+            who.track.go([f64::from(i) * 0.43, 64.0, 0.0], None, now);
+            assert!(scene.set(&[&who]));
+            for _ in 0..6 {
+                let before = scene.walker().at.x;
+                assert!(scene.step());
+                if i > 6 {
+                    slowest = slowest.min((scene.walker().at.x - before) * 60.0);
                 }
             }
-            x += 4.3;
-            crowd.set(vec![person(7, [x, 64.0, 0.0])]);
         }
-        // Haberler saniyede bir gelirken durup kalkmaz.
-        assert!(slowest > 2.5, "{slowest}");
-        let w = walker(&crowd);
+        assert!(slowest > 3.0, "{slowest}");
+        let w = scene.walker();
         assert!(w.swing > 0.6);
         // Doğuya giden doğuya bakar (güneyden saat yönünün tersine 90 derece).
-        assert!(
-            (w.yaw.to_degrees() + 90.0).abs() < 3.0,
-            "{}",
-            w.yaw.to_degrees()
-        );
-        let mut steps = 0;
-        while crowd.step(1.0 / 60.0, day) {
-            steps += 1;
-            assert!(steps < 400, "durmadı");
-        }
-        let w = walker(&crowd);
-        assert_eq!((w.at.x, w.swing), (x, 0.0));
+        assert!((w.yaw.to_degrees() + 90.0).abs() < 3.0);
+        scene.rest();
+        let w = scene.walker();
+        assert_eq!((w.at.x, w.swing), (40.0 * 0.43, 0.0));
     }
 
     #[test]
-    fn long_leaps_teleport_and_runners_do_not() {
-        let mut crowd = Crowd::default();
-        crowd.set(vec![person(1, [0.0, 64.0, 0.0])]);
-        (0..120).for_each(|_| {
-            crowd.step(1.0 / 60.0, day);
-        });
-        // İki saniyede 12 blok: koşuyor.
-        crowd.set(vec![person(1, [12.0, 64.0, 0.0])]);
-        assert_eq!(walker(&crowd).at.x, 0.0);
-        (0..60).for_each(|_| {
-            crowd.step(1.0 / 60.0, day);
-        });
-        crowd.set(vec![person(1, [300.0, 64.0, 0.0])]);
-        assert_eq!((walker(&crowd).at.x, walker(&crowd).shown), (300.0, 0.0));
+    fn only_walking_looks_like_walking() {
+        let swing = |x: f64, y: f64| gait(DVec3::new(x, y, 0.0)).1;
+        assert!(swing(4.3, 0.0) > 0.8 && swing(5.6, 0.0) == 1.0);
+        // Elytra, kayık, düşüş.
+        assert_eq!((swing(30.0, -2.0), swing(0.2, -40.0)), (0.0, 0.0));
+        // Merdiven.
+        assert!(swing(0.0, 2.35) > 0.3);
+    }
+
+    #[test]
+    fn leaps_and_other_worlds_appear_anew() {
+        let mut scene = Scene::new();
+        let mut who = scene.person(1, [0.0, 64.0, 0.0]);
+        scene.set(&[&who]);
+        scene.rest();
+        who.track.go([300.0, 64.0, 0.0], None, scene.now);
+        scene.set(&[&who]);
+        assert_eq!(scene.walker().shown, 0.0);
+        scene.step();
+        assert_eq!(scene.walker().at.x, 300.0);
+        scene.rest();
+        // Başka dünyada yolu baştan başlar.
+        let there = scene.person(1, [300.0, 70.0, 0.0]);
+        scene.set(&[&there]);
+        assert_eq!(scene.walker().shown, 0.0);
+    }
+
+    #[test]
+    fn those_out_of_sight_ask_for_no_frames() {
+        let mut scene = Scene::new();
+        let mut who = scene.person(1, [2000.0, 64.0, 0.0]);
+        assert!(!scene.set(&[&who]));
+        assert!(!scene.step());
+        for i in 1..=5 {
+            who.track
+                .go([2000.0 + f64::from(i), 64.0, 0.0], None, scene.now);
+            assert!(!scene.set(&[&who]));
+            assert!(!scene.step());
+        }
+        // Görünür yere geldi.
+        who.track.go([900.0, 64.0, 0.0], None, scene.now);
+        assert!(scene.set(&[&who]) && scene.step());
+        // Aynı liste bir şey değiştirmez.
+        assert!(!scene.set(&[&who.clone()]));
     }
 
     #[test]
     fn those_not_listed_fade_away() {
-        let mut crowd = Crowd::default();
-        crowd.set(vec![person(1, [0.0; 3]), person(2, [5.0; 3])]);
-        (0..60).for_each(|_| {
-            crowd.step(1.0 / 60.0, day);
-        });
-        crowd.set(vec![person(2, [5.0; 3])]);
-        crowd.step(1.0 / 60.0, day);
-        assert_eq!(crowd.iter().count(), 2);
-        (0..60).for_each(|_| {
-            crowd.step(1.0 / 60.0, day);
-        });
-        assert_eq!(crowd.iter().map(|w| w.person.id).collect::<Vec<_>>(), [2]);
+        let mut scene = Scene::new();
+        let (one, two) = (scene.person(1, [0.0; 3]), scene.person(2, [5.0; 3]));
+        scene.set(&[&one, &two]);
+        scene.rest();
+        assert!(scene.set(&[&two]));
+        scene.step();
+        assert_eq!(scene.crowd.iter().count(), 2);
+        scene.rest();
+        let left: Vec<_> = scene.crowd.iter().map(|w| w.person.id).collect();
+        assert_eq!(left, [2]);
     }
 
     #[test]
     fn outfits_are_whole_and_differ() {
         let corners = body(false);
         for which in 0..OUTFITS {
-            let skin = outfit(which);
+            let skin = plain(which);
             for quad in corners[..corners.len() / 2].as_chunks::<4>().0 {
                 let least = |k: usize| quad.iter().map(|c| c.skin[k] as u32).min().unwrap();
                 let (u, v) = (least(0), least(1));
                 assert_eq!(skin.get_pixel(u, v).0[3], 255, "{which}: {u} {v}");
             }
         }
-        assert_ne!(outfit(0), outfit(1));
+        assert_ne!(plain(0), plain(1));
     }
 }

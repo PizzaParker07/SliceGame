@@ -1,8 +1,9 @@
 //! Haritadaki yerler ve üstünde yürüyen sahte oyuncular. Birim: blok.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Instant};
 
 use image::RgbaImage;
+use slice_3d::Track;
 
 use crate::art::hash;
 
@@ -21,6 +22,9 @@ pub struct Walker {
     home: Spot,
     goal: Spot,
     turn: i32,
+    /// Son bakışta kıpırdıyordu; ekran yalnızca bunlar için çizilir.
+    pub moving: bool,
+    leaps: Option<(Instant, u32)>,
 }
 
 impl Walker {
@@ -31,6 +35,8 @@ impl Walker {
             home: at,
             goal: at,
             turn: 0,
+            moving: true,
+            leaps: None,
         }
     }
 
@@ -63,24 +69,18 @@ impl Walker {
         self.mark(next);
     }
 
-    /// Servisten gelen yeni yer. Çok uzaksa ışınlanmıştır.
-    pub fn head_for(&mut self, spot: Spot) {
-        if distance(self.at, spot) > 40.0 {
+    /// Gerçek oyuncu: yolun o anki yerine geçer, yüksekliği döner. Işınlanınca iz silinir.
+    pub fn follow(&mut self, track: &Track, now: Instant) -> f32 {
+        let moment = track.at(now);
+        let next = (moment.at[0] as f32, moment.at[2] as f32);
+        if self.leaps != Some(track.leaps()) {
+            self.leaps = Some(track.leaps());
             self.trail.clear();
-            self.at = spot;
         }
-        self.goal = spot;
-    }
-
-    /// Son bildirilen yere yumuşakça kayar.
-    pub fn glide(&mut self, dt: f32) {
-        let part = (dt * 2.0).min(1.0);
-        let next = (
-            self.at.0 + (self.goal.0 - self.at.0) * part,
-            self.at.1 + (self.goal.1 - self.at.1) * part,
-        );
+        self.moving = !moment.still || next != self.at;
         self.at = next;
         self.mark(next);
+        moment.at[1] as f32
     }
 
     fn mark(&mut self, next: Spot) {
@@ -231,14 +231,28 @@ mod tests {
     }
 
     #[test]
-    fn reported_players_slide_and_teleport() {
-        let mut walker = Walker::new((0.0, 0.0));
-        walker.head_for((10.0, 0.0));
-        walker.glide(0.1);
-        assert!(walker.at.0 > 0.0 && walker.at.0 < 10.0);
-        walker.head_for((900.0, 0.0));
-        assert_eq!(walker.at, (900.0, 0.0));
-        assert!(walker.trail.is_empty());
+    fn faces_follow_the_same_path_as_bodies() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut track = Track::new([0.0, 64.0, 5.0], None, start);
+        let mut walker = Walker::new((0.0, 5.0));
+        let mut now = start;
+        for i in 1..=20 {
+            now += Duration::from_millis(100);
+            track.go([f64::from(i) * 0.5, 64.0, 5.0], None, now);
+            let later = now + Duration::from_millis(40);
+            assert_eq!(walker.follow(&track, later), 64.0);
+            assert_eq!(walker.at.0, track.at(later).at[0] as f32);
+        }
+        assert!(walker.moving && walker.trail.len() > 5);
+        now += Duration::from_secs(3);
+        walker.follow(&track, now);
+        walker.follow(&track, now);
+        assert_eq!((walker.at, walker.moving), ((10.0, 5.0), false));
+        track.go([900.0, 64.0, 5.0], None, now);
+        walker.follow(&track, now);
+        assert_eq!((walker.at, walker.trail.len()), ((900.0, 5.0), 1));
+        assert!(walker.moving, "yeni yeri bir kez çizilsin");
     }
 
     #[test]

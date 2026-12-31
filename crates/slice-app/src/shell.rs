@@ -403,12 +403,7 @@ impl Shell {
         } else {
             self.sample_tick(frame);
         }
-        if let (true, Some(i)) = (self.follow, self.selected)
-            && self.people[i].placed
-        {
-            self.dim = self.people[i].dim;
-            self.views[self.dim].center = self.walkers[i].at;
-        }
+        self.keep_up();
         if frame.is_multiple_of(30) {
             self.clock += 1;
             let now = self.clock;
@@ -418,10 +413,23 @@ impl Shell {
                 .for_each(|s| *s = None);
             self.notice.take_if(|(_, end)| *end < now);
         }
-        // Gerçek sunucuda kimse yoksa ekran boşuna çizilmez.
-        let moving = self.live.is_none() || self.online().next().is_some();
-        if moving && matches!(self.page, Page::Map | Page::Damage) || frame.is_multiple_of(30) {
+        // Gerçek sunucuda ekranda kıpırdayan yoksa boşuna çizilmez.
+        let moving = match self.live {
+            Some(_) => self.astir() || self.deep().is_some_and(|d| d.has_news()),
+            None => matches!(self.page, Page::Map | Page::Damage),
+        };
+        if moving || frame.is_multiple_of(30) {
             cx.notify();
+        }
+    }
+
+    /// "Takip et": harita seçili oyuncuyla gider.
+    pub fn keep_up(&mut self) {
+        if let (true, Some(i)) = (self.follow, self.selected)
+            && self.people[i].placed
+        {
+            self.dim = self.people[i].dim;
+            self.views[self.dim].center = self.walkers[i].at;
         }
     }
 
@@ -1576,8 +1584,12 @@ impl Render for Shell {
         let viewport = window.viewport_size();
         self.area = (f32::from(viewport.width), f32::from(viewport.height));
         let area = self.area;
+        if self.live.is_some() {
+            self.pace();
+        }
         self.views[self.dim].fit(area);
-        if self.glide() {
+        // Kare başına bir adım: yürüyen simge saatin 33 milisaniyelik adımını beklemez.
+        if self.glide() | (self.live.is_some() && self.astir()) {
             window.request_animation_frame();
         }
 
