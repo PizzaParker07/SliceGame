@@ -3,8 +3,8 @@
 //! Açık sunucuda oyunun kendi komutlarıyla, kapalıda `ops.json` ve `banned-players.json` ile
 //! değişir. Doğrusu her zaman bu dosyalardadır; oyun her değişiklikte onları hemen yazar.
 //!
-//! `op` komutu seviye almaz, hep `op-permission-level`'ı verir. Başka seviye isteyen yetki
-//! [`WAITING`]'te bekler ve sunucu bir sonraki açılmadan önce `ops.json`'a yazılır: açıkken yazılsa
+//! `op` komutu seviye almaz, hep `op-permission-level`'ı verir. Başka seviyeyi 1.21.9'dan beri
+//! yönetim protokolü verir (`manage.rs`); öncesinde istenen yetki [`WAITING`]'te bekler ve sunucu bir sonraki açılmadan önce `ops.json`'a yazılır: açıkken yazılsa
 //! oyun okumaz, ilk değişiklikte de üstüne yazardı.
 
 use std::{fs, path::Path, time::Duration};
@@ -397,6 +397,18 @@ impl Service {
         }
         // Dosyadaki ayar açılıştan sonra değişmiş olabilir; verilen seviyeye de bakılır.
         let direct = old || op_role(folder) == Some(role);
+        // Seviyeyi komut veremez, yönetim protokolü verir.
+        if !direct && instance.give_level(name, level(role)).await.is_some() {
+            let given = op_level(folder, old, name)?;
+            if given == Some(level(role)) {
+                wait(folder, name, None)?;
+                note(DeedKind::Promote, wanted);
+                return Ok(());
+            }
+            if given.is_none() {
+                return Err("Böyle bir Minecraft oyuncusu yok. Yazımını denetleyin.".into());
+            }
+        }
         // Bulunamayan oyuncunun var olan yetkisi alınmasın.
         let later = if direct {
             None

@@ -31,6 +31,7 @@ use crate::{
     install::{Sources, Web},
     items::Items,
     java, leftover, level,
+    manage::{self, Manager},
     map::{self, Maps},
     mcstaff,
     modrinth::{self, Modrinth},
@@ -209,6 +210,8 @@ pub struct Instance {
     pub deeds: Deeds,
     /// Yetki ve yasak değişiklikleri sırayla.
     pub people: tokio::sync::Mutex<()>,
+    /// Minecraft'ın yönetim protokolü.
+    pub manager: Manager,
 }
 
 impl Instance {
@@ -1067,6 +1070,7 @@ impl Service {
             harms: Harms::default(),
             deeds: Deeds::default(),
             people: Default::default(),
+            manager: Manager::default(),
             rules: Rules::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
@@ -1498,6 +1502,12 @@ impl Service {
             )
         })?;
         write_properties(&instance.folder, &record, false)?;
+        // Açılamazsa sunucu yine açılır, işler konsoldan yürür.
+        let access = manage::prepare(&instance.folder, Some(&installed.version));
+        if let Err(e) = &access {
+            eprintln!("{}: yönetim protokolü açılamadı: {e}", instance.id.0);
+        }
+        instance.manager.renew(access.unwrap_or_default());
         let listed = instance.clone();
         let loaded = tokio::task::spawn_blocking(move || {
             settle_changes(&listed);
@@ -1768,6 +1778,7 @@ fn load(
         rules: Rules::default(),
         deeds: Deeds::default(),
         people: Default::default(),
+        manager: Manager::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,

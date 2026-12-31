@@ -476,7 +476,8 @@ fn people(order: &str) -> String {
         "banned-players.json"
     };
     let list = fs::read_to_string(file).unwrap_or_default();
-    let listed = list.contains(&format!("\"{name}\""));
+    let named = format!("\"{name}\"").to_lowercase();
+    let listed = list.to_lowercase().contains(&named);
     let level = fs::read_to_string("server.properties").unwrap_or_default();
     let level = if level.contains("op-permission-level=3") {
         3

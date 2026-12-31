@@ -25,7 +25,7 @@ use crate::{
     flood::{Gate, Skipped},
     harmwork::Wait,
     hold::{self, Hold},
-    mcstaff, oldest,
+    manage, mcstaff, oldest,
     rules::{self, Dialog},
     service::Instance,
     told::{self, Told},
@@ -515,6 +515,9 @@ impl Watch<'_> {
         let text = text.as_ref();
         self.tracker.saving(text, line.kind);
         if line.kind == LineKind::Info {
+            if manage::chatter(text) {
+                return;
+            }
             match allow::news(text) {
                 Some(allow::News::InviteOnly(on)) => self.instance.set_invite_only(on),
                 Some(allow::News::List) => self.instance.publish_allowed(),
