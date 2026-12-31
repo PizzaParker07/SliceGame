@@ -280,6 +280,16 @@ impl Viewer {
         });
     }
 
+    /// Parça yüklü mü (ya da ekran kartına geçmek üzere mi)? Görünümün bıraktığı parça değildir.
+    pub fn has(&self, x: i32, z: i32) -> bool {
+        lock(&self.shared).loaded.near.contains_key(&(x, z))
+    }
+
+    /// [`Viewer::has`]'ın uzak parçalar için olanı.
+    pub fn has_far(&self, x: i32, z: i32) -> bool {
+        lock(&self.shared).loaded.far.contains_key(&(x, z))
+    }
+
     /// Kameraya göre eksik parçalar, yakından uzağa; görüş yönündekiler önce. Uzakta kalanları
     /// görünüm kendisi bırakır, dönünce yeniden istenir. İstenip gelmemiş olanı arayüz bilir.
     pub fn wanted(&self) -> Vec<Place> {

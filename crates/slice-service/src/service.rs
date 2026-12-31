@@ -1,7 +1,7 @@
 //! Sunucuların listesi, durumları ve arayüzden gelen isteklerin karşılığı.
 
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
@@ -202,6 +202,8 @@ pub struct Instance {
     events: broadcast::Sender<Event>,
     /// Haritasına en son bakılan an (ms).
     map_seen: AtomicU64,
+    /// 3B'ye ya da yakın 2B'ye en son bakılan an (ms).
+    near_seen: AtomicU64,
     pub plugins: Plugins,
     /// Arayüze son gösterilen liste. `None`: hiç sorulmadı.
     /// Son gösterilen liste ve yeniden başlatmak gerekip gerekmediği.
@@ -429,6 +431,12 @@ impl Instance {
     pub fn map_watched(&self) -> bool {
         let seen = self.map_seen.load(Ordering::Relaxed);
         self.watched() && now_ms().saturating_sub(seen) < 5 * 60 * 1000
+    }
+
+    /// Şu an 3B'ye ya da yakından haritaya bakan var mı? Arayüz baktıkça yineler.
+    pub fn near_watched(&self) -> bool {
+        let seen = self.near_seen.load(Ordering::Relaxed);
+        self.watched() && now_ms().saturating_sub(seen) < 40 * 1000
     }
 
     pub fn say(&self, kind: LineKind, text: String) {
@@ -745,6 +753,14 @@ impl Service {
         Some(instance.folder.clone())
     }
 
+    /// Haritaya yakından bakılıyor: değişiklikler hemen görünmeli.
+    pub fn look_near(&self, id: &ServerId) {
+        if let Ok(instance) = self.instance(id) {
+            instance.map_seen.store(now_ms(), Ordering::Relaxed);
+            instance.near_seen.store(now_ms(), Ordering::Relaxed);
+        }
+    }
+
     async fn map(&self, id: ServerId, world: World) -> Result<MapInfo> {
         let folder = self.map_folder(&id).ok_or("Böyle bir sunucu yok.")?;
         let maps = self.maps();
@@ -773,9 +789,11 @@ impl Service {
     /// Arayüz bağlıyken açık sunucuların haritasını tazeler. Kapanan sunucuya bir kez
     /// daha bakılır: oyun son kaydını kapanırken yapar.
     pub async fn keep_maps_fresh(self) {
-        let mut tick = tokio::time::interval(Duration::from_secs(3));
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut were_open = HashSet::new();
+        // Son bakışın başı ve süresi.
+        let mut looks: HashMap<ServerId, (Instant, Duration)> = HashMap::new();
         loop {
             tick.tick().await;
             if self.0.events.receiver_count() == 0 {
@@ -784,6 +802,17 @@ impl Service {
                 continue;
             }
             for instance in self.all() {
+                // Yakından bakılıyorsa saniyede bir. Bakmak uzun sürüyorsa (büyük dünya, yavaş
+                // disk) seyrekleşir: zamanın en çok beşte biri.
+                let start = Instant::now();
+                let near = instance.near_watched();
+                let every = Duration::from_millis(if near { 900 } else { 2900 });
+                if let Some((last, took)) = looks.get(&instance.id)
+                    && start - *last < every.max(if near { *took * 5 } else { every })
+                {
+                    continue;
+                }
+                looks.insert(instance.id.clone(), (start, Duration::ZERO));
                 if instance.game == Game::Rust {
                     let maps = self.maps();
                     let look = move || {
@@ -809,8 +838,9 @@ impl Service {
                     let look = move || maps.refresh(&instance.id, &instance.folder);
                     let more = tokio::task::spawn_blocking(look).await;
                     if more.unwrap_or(false) {
-                        were_open.insert(id);
+                        were_open.insert(id.clone());
                     }
+                    looks.insert(id, (start, start.elapsed()));
                 }
             }
         }
@@ -1101,6 +1131,7 @@ impl Service {
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
             events: self.0.events.clone(),
             map_seen: AtomicU64::new(0),
+            near_seen: AtomicU64::new(0),
         });
         instance.save(&record)?;
         if new.game == Game::Minecraft {
@@ -1812,6 +1843,7 @@ fn load(
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,
         map_seen: AtomicU64::new(0),
+        near_seen: AtomicU64::new(0),
     };
     let saving_off = orphan.is_some() && instance.folder.join(SAVING_OFF).exists();
     if orphan.is_none() {

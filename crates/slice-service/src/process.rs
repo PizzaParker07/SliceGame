@@ -439,9 +439,33 @@ fn ask(tracker: &mut Tracker, instance: &Instance, stdin: &mpsc::Sender<String>,
         return;
     }
     tracker.slow_tps = instance.slow_pace();
-    for command in tracker.questions(Instant::now(), instance.watched(), instance.map_watched()) {
+    let now = Instant::now();
+    tracker.quick_save = instance.near_watched()
+        && tracker.quick_save_due(now)
+        && saves_quietly(instance.folder(), tracker.names());
+    for command in tracker.questions(now, instance.watched(), instance.map_watched()) {
         let _ = stdin.try_send(command);
     }
+}
+
+/// `save-all` kimsenin sohbetine düşmez mi? Oyun, konsoldan yazılan komutun sonucunu çevrimiçi
+/// yetkililere de gösterir ("[Server: Saved the game]"); birkaç saniyede bir bu çekilmez.
+fn saves_quietly<'a>(folder: &Path, mut online: impl Iterator<Item = &'a str>) -> bool {
+    let told = allow::property(folder, "broadcast-console-to-ops");
+    if told.is_some_and(|v| v.eq_ignore_ascii_case("false")) {
+        return true;
+    }
+    let ops = match std::fs::read(folder.join("ops.json")) {
+        Ok(text) => serde_json::from_slice::<Vec<serde_json::Value>>(&text).ok(),
+        Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
+    };
+    // Okunamıyorsa herkes yetkili olabilir.
+    let Some(ops) = ops else { return false };
+    let is_op = |name: &str| {
+        let mut names = ops.iter().filter_map(|op| op.get("name")?.as_str());
+        names.any(|op| op.eq_ignore_ascii_case(name))
+    };
+    !online.any(is_op)
 }
 
 fn end_state(watch: &Watch<'_>, status: Option<ExitStatus>, asked: bool) -> State {

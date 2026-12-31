@@ -83,7 +83,7 @@ fn matching<'a>(items: &'a [ItemKind], text: &str) -> Vec<&'a ItemKind> {
             fits.then(|| ((!name.starts_with(&text), name.chars().count()), item))
         })
         .collect();
-    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.sort_by_key(|found| found.0);
     found
         .into_iter()
         .take(SHOWN)

@@ -67,6 +67,8 @@ enum Want {
     /// Rust: 3B zemine serilecek karo.
     Drape(ServerId, (i32, i32)),
     Atlas(ServerId),
+    /// Haritaya yakından bakılıyor.
+    Look(ServerId),
 }
 
 /// 64×64 görünüm; `true`: kollar ince.
@@ -105,6 +107,7 @@ pub struct Link {
     pub news: Receiver<News>,
     last: u64,
     takeover: Arc<AtomicBool>,
+    looked: Option<(ServerId, Instant)>,
 }
 
 #[derive(Clone)]
@@ -189,6 +192,13 @@ impl Link {
                             let got = door.and_then(|door| fetch(&door, &path));
                             News::Atlas(server, got.ok().flatten())
                         }
+                        Want::Look(server) => {
+                            if let Ok(door) = door {
+                                // Yanıtı boştur; eski servis bu yolu bilmez.
+                                let _ = download(&door, &format!("/v1/servers/{}/look", server.0));
+                            }
+                            continue;
+                        }
                         Want::Icon(project) => {
                             let path = format!("/v1/plugins/{project}.png");
                             let got = door.and_then(|door| fetch(&door, &path));
@@ -223,6 +233,7 @@ impl Link {
             news,
             last: 0,
             takeover,
+            looked: None,
         }
     }
 
@@ -268,6 +279,17 @@ impl Link {
 
     pub fn drape(&self, server: ServerId, at: (i32, i32)) {
         let _ = self.wants.send(Want::Drape(server, at));
+    }
+
+    /// Haritaya yakından bakıldıkça çağrılır; servise 15 saniyede bir söyler. O da dünyayı daha
+    /// sık yazdırıp dosyalara daha sık bakar.
+    pub fn look(&mut self, server: &ServerId) {
+        const EVERY: Duration = Duration::from_secs(15);
+        let told = self.looked.as_ref();
+        if told.is_none_or(|(of, at)| of != server || at.elapsed() >= EVERY) {
+            self.looked = Some((server.clone(), Instant::now()));
+            let _ = self.wants.send(Want::Look(server.clone()));
+        }
     }
 
     pub fn atlas(&self, server: ServerId) {

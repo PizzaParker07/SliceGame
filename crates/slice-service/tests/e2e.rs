@@ -1226,6 +1226,98 @@ async fn the_map_opens_when_the_world_appears() {
     assert!(!folder.exists());
 }
 
+/// 3B'ye bakılırken kırılan blok: oyunun belleğinden diske, haberden yeni parçaya.
+#[tokio::test]
+async fn a_hidden_change_shows_within_seconds_while_someone_looks() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let mut land = synth::Synth::new();
+    for (x, z) in (-32..32).flat_map(|x| (-32..32).map(move |z| (x, z))) {
+        land.column(x, z, 0, 40, "netherrack");
+        // Yarıklı tavan: altındaki değişiklik kuşbakışı görünmez, 3B'de görünür.
+        if x.rem_euclid(4) != 0 {
+            land.column(x, z, 60, 64, "netherrack");
+        }
+    }
+    let region = folder.join("world/dimensions/minecraft/the_nether/region");
+    land.write(&region, synth::Format::New);
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/servers/{}", w.address, id.0);
+    let get = async |path: &str| {
+        let request = http.get(format!("{base}/{path}"));
+        let request = request.header("authorization", format!("Bearer {TOKEN}"));
+        request.send().await.unwrap()
+    };
+    let bare = http.get(format!("{base}/look")).send().await.unwrap();
+    assert_eq!(bare.status(), 401);
+    let solid = async || {
+        let answer = get("worlds/nether/solid/0/0.bin").await;
+        answer.bytes().await.unwrap()
+    };
+    assert_eq!(get("look").await.status(), 204);
+    let before = solid().await;
+    let commands = || fs::read_to_string(folder.join("komutlar.txt")).unwrap_or_default();
+    let saves = || commands().lines().filter(|l| *l == "save-all").count();
+
+    // Birkaç kez: bir kaydın hemen ardına denk gelen değişiklik de beklemesin.
+    let mut last = before;
+    for (round, block) in ["oak_log", "air", "gold_block"].into_iter().enumerate() {
+        tokio::time::sleep(Duration::from_millis(700 * round as u64)).await;
+        land.set(10, 42, 10, block);
+        land.save(0, 0);
+        let waiting = folder.join("hazirlanan");
+        land.write(&waiting, synth::Format::New);
+        c.events.clear();
+        fs::rename(&waiting, folder.join("bekleyen")).unwrap();
+        let start = std::time::Instant::now();
+        let found = |e: &Event| {
+            let Event::Tiles { world, tiles, .. } = e else {
+                return None;
+            };
+            let ours = |t: &Tile| (t.zoom, t.x, t.z) == (0, 0, 0);
+            (*world == World::Nether && tiles.iter().any(ours)).then_some(())
+        };
+        // Kuyrukta önceki turdan haber kalmış olabilir.
+        let now = loop {
+            c.event(found).await;
+            let now = solid().await;
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{block} hiç görünmedi"
+            );
+            if now != last {
+                break now;
+            }
+        };
+        println!("{block}: {:.1?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+        last = now;
+        let _ = fs::remove_dir(folder.join("bekleyen"));
+    }
+
+    // Yetkili çevrimiçiyken sohbeti doldurulmaz.
+    fs::write(folder.join("ops.json"), r#"[{"name":"ali","level":4}]"#).unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let before = saves();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(saves(), before);
+    // Oyuna konsolu gösterme denmişse sakıncası yok.
+    let properties = folder.join("server.properties");
+    let text = fs::read_to_string(&properties).unwrap_or_default();
+    fs::write(&properties, text + "\nbroadcast-console-to-ops=false\n").unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(saves() > before);
+}
+
 // ---- Yedekler ----
 
 impl Client {

@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::body::Bytes;
@@ -59,11 +59,14 @@ struct Slot {
     /// Dosyaya dokunan her iş okur olarak tutar; silme hepsinin bitmesini bekler.
     busy: RwLock<()>,
     preparing: [AtomicBool; 3],
+    prepared: Mutex<[Option<Instant>; 3]>,
 }
 
-/// Bir yenilemede en çok bu kadar eskimiş parça yeniden örülür, yaklaşık yarım saniye.
-/// Gerisi sonraki yenilemelere kalır; oyun kaydedince haber seli olmaz.
-const AT_ONCE: usize = 16;
+/// Bir yenilemede eskimiş parçalar en çok bu kadar süre yeniden örülür. Gerisi sonraki
+/// yenilemelere kalır; oyun kaydedince haber seli olmaz.
+const RENEW: Duration = Duration::from_millis(500);
+/// Uzak zoom'lar en çok bu sıklıkta baştan hazırlanır; arada istenen karo o an çizilir.
+const PREPARE: Duration = Duration::from_secs(60);
 
 fn mixed(a: impl Hash, b: impl Hash) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -141,10 +144,18 @@ impl Spot {
     }
 }
 
+struct Kept {
+    stamp: u64,
+    bytes: Bytes,
+    /// En son istendiği ve örüldüğü sıra.
+    used: u64,
+    drawn: u64,
+}
+
 /// Örülmüş 3B parçalar; `Map::stamp` değiştiyse eskimiştir.
 #[derive(Default)]
 struct Pieces {
-    kept: HashMap<Spot, (u64, Bytes, u64)>,
+    kept: HashMap<Spot, Kept>,
     size: usize,
     clock: u64,
 }
@@ -152,19 +163,25 @@ struct Pieces {
 impl Pieces {
     fn get(&mut self, spot: &Spot, stamp: u64) -> Option<Bytes> {
         self.clock += 1;
-        let (written, bytes, used) = self.kept.get_mut(spot)?;
-        *used = self.clock;
-        (*written == stamp).then(|| bytes.clone())
+        let kept = self.kept.get_mut(spot)?;
+        kept.used = self.clock;
+        (kept.stamp == stamp).then(|| kept.bytes.clone())
     }
 
     fn put(&mut self, spot: Spot, stamp: u64, bytes: Bytes) {
         self.clock += 1;
         self.size += bytes.len();
-        if let Some((_, old, _)) = self.kept.insert(spot, (stamp, bytes, self.clock)) {
-            self.size -= old.len();
+        let kept = Kept {
+            stamp,
+            bytes,
+            used: self.clock,
+            drawn: self.clock,
+        };
+        if let Some(old) = self.kept.insert(spot, kept) {
+            self.size -= old.bytes.len();
         }
         while self.size > PIECES {
-            let oldest = self.kept.iter().min_by_key(|(_, (.., used))| *used);
+            let oldest = self.kept.iter().min_by_key(|(_, kept)| kept.used);
             let Some(spot) = oldest.map(|(spot, _)| spot.clone()) else {
                 break;
             };
@@ -172,15 +189,24 @@ impl Pieces {
         }
     }
 
+    /// Eskiyen parçanın yenisi. İstenmiş sayılmaz: yer açarken sırası değişmez.
+    fn renew(&mut self, spot: Spot, stamp: u64, bytes: Bytes) {
+        let used = self.kept.get(&spot).map(|kept| kept.used);
+        self.put(spot.clone(), stamp, bytes);
+        if let (Some(kept), Some(used)) = (self.kept.get_mut(&spot), used) {
+            kept.used = used;
+        }
+    }
+
     fn remove(&mut self, spot: &Spot) {
-        if let Some((_, old, _)) = self.kept.remove(spot) {
-            self.size -= old.len();
+        if let Some(old) = self.kept.remove(spot) {
+            self.size -= old.bytes.len();
         }
     }
 
     fn drop_server(&mut self, server: &ServerId) {
         self.kept.retain(|spot, _| spot.server != *server);
-        self.size = self.kept.values().map(|(_, bytes, _)| bytes.len()).sum();
+        self.size = self.kept.values().map(|kept| kept.bytes.len()).sum();
     }
 }
 
@@ -399,18 +425,20 @@ impl Maps {
     }
 
     /// Kuşbakışı aynı kalan ama yer altı ya da çatı altı değişen parçaları bulur, karosunu
-    /// duyurur. Yalnızca istenmiş parçalara bakılır, son istenen önce. `told`: zaten duyurulan
+    /// duyurur. Yalnızca istenmiş parçalara bakılır. `told`: zaten duyurulan
     /// karolar; arayüz oradaki parçaları kendisi yeniden isteyecek.
     fn renew_pieces(&self, server: &ServerId, map: &Map, told: HashSet<(World, i32, i32)>) -> bool {
         let mut kept: Vec<_> = (lock(&self.pieces).kept.iter())
             .filter(|(spot, _)| spot.server == *server)
-            .map(|(spot, (stamp, bytes, used))| (*used, spot.clone(), *stamp, bytes.clone()))
+            .map(|(spot, k)| (k.drawn, spot.clone(), k.stamp, k.bytes.clone()))
             .collect();
-        kept.sort_by_key(|(used, ..)| std::cmp::Reverse(*used));
+        // En uzun süredir örülmeyen önce: oyun durmadan yazsa da sıra hepsine gelir.
+        kept.sort_by_key(|(drawn, ..)| *drawn);
+        let start = Instant::now();
         let guess = lock(&self.slot(server).guess).clone();
         let stop = Arc::default();
         let mut changed = HashSet::new();
-        let (mut drawn, mut more) = (0, false);
+        let mut more = false;
         for (_, spot, stamp, old) in kept {
             let guess = guess.as_ref().filter(|_| spot.world == World::Overworld);
             let now = spot.stamp(map, guess);
@@ -422,18 +450,17 @@ impl Maps {
                 lock(&self.pieces).remove(&spot);
                 continue;
             }
-            if drawn == AT_ONCE {
+            if start.elapsed() > RENEW {
                 more = true;
                 break;
             }
-            drawn += 1;
             let new = now.and_then(|now| Some((now, spot.draw(map, guess, &stop)?)));
             if new.as_ref().is_none_or(|(_, bytes)| *bytes != old) {
                 changed.insert(tile);
             }
             let mut pieces = lock(&self.pieces);
             match new {
-                Some((now, bytes)) => pieces.put(spot, now, bytes),
+                Some((now, bytes)) => pieces.renew(spot, now, bytes),
                 None => pieces.remove(&spot),
             }
         }
@@ -456,8 +483,10 @@ impl Maps {
     /// olur. Tek iş parçacığıyla çalışır, bakan kalmayınca durur.
     pub fn prepare(&self, server: &ServerId, folder: &Path, world: World) {
         let slot = self.slot(server);
-        let running = &slot.preparing[WORLDS.iter().position(|w| *w == world).unwrap_or(0)];
-        if running.swap(true, Ordering::SeqCst) {
+        let index = WORLDS.iter().position(|w| *w == world).unwrap_or(0);
+        let recent = lock(&slot.prepared)[index].is_some_and(|at| at.elapsed() < PREPARE);
+        let running = &slot.preparing[index];
+        if recent || running.swap(true, Ordering::SeqCst) {
             return;
         }
         if let Some(Some(map)) = slot.work(|| self.open(server, &slot, folder)) {
@@ -472,6 +501,7 @@ impl Maps {
                     }
                 }
             }
+            lock(&slot.prepared)[index] = Some(Instant::now());
         }
         running.store(false, Ordering::SeqCst);
     }
@@ -842,6 +872,10 @@ pub fn world_folder(folder: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+#[path = "../../slice-mcmap/tests/synth/mod.rs"]
+mod synth;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -870,5 +904,143 @@ mod tests {
         assert_eq!(pieces.size, PIECES);
         pieces.drop_server(&ServerId("a".into()));
         assert_eq!((pieces.size, pieces.kept.len()), (0, 0));
+    }
+
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new() -> Self {
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let name = COUNT.fetch_add(1, Ordering::SeqCst);
+            let name = format!("harita-gecikme-{}-{name}", std::process::id());
+            Self(std::env::temp_dir().join(name))
+        }
+
+        fn region(&self, world: World) -> PathBuf {
+            let name = match world {
+                World::Overworld => "overworld",
+                World::Nether => "the_nether",
+                World::End => "the_end",
+            };
+            let dimensions = self.0.join("world/dimensions/minecraft");
+            dimensions.join(name).join("region")
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// `side` blokluk kare, üstü örtülü: altındaki değişiklik kuşbakışı görünmez.
+    fn roofed(side: i32) -> synth::Synth {
+        let mut land = synth::Synth::new();
+        for (x, z) in (-side..side).flat_map(|x| (-side..side).map(move |z| (x, z))) {
+            land.column(x, z, 0, 40, "stone");
+            // Dar yarıklardan ışık girer: tamamen kapalı yer 3B'de de çizilmez.
+            if x.rem_euclid(4) != 2 {
+                land.column(x, z, 60, 64, "stone");
+            }
+        }
+        land
+    }
+
+    fn ask(maps: &Maps, home: &Home, world: World, (x, z): (i32, i32)) -> Bytes {
+        let request = PieceRequest {
+            server: ServerId("a".into()),
+            folder: home.0.clone(),
+            world,
+            far: false,
+            guess: None,
+            stop: Arc::default(),
+            x,
+            z,
+        };
+        maps.piece(&request).unwrap()
+    }
+
+    /// Karo çizilince yüzey bellekte kalır; görünmeyen değişiklik ancak o zaman ayırt edilir.
+    fn draw(maps: &Maps, home: &Home, world: World, reach: i32) {
+        for (x, z) in (-reach..reach).flat_map(|x| (-reach..reach).map(move |z| (x, z))) {
+            let request = TileRequest {
+                server: ServerId("a".into()),
+                folder: home.0.clone(),
+                world,
+                zoom: 0,
+                x,
+                z,
+            };
+            maps.tile(&request).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_piece_gets_its_turn_while_the_game_keeps_saving() {
+        let (home, world) = (Home::new(), World::Nether);
+        let mut land = roofed(128);
+        land.write(&home.region(world), synth::Format::New);
+        let maps = Maps::new(broadcast::channel(1000).0);
+        let server = ServerId("a".into());
+        let all = || (-4..4).flat_map(|x| (-4..4).map(move |z| (x, z)));
+        draw(&maps, &home, world, 1);
+        all().for_each(|at| drop(ask(&maps, &home, world, at)));
+        maps.refresh(&server, &home.0);
+
+        // Her turda bütün chunk'lar yeniden yazılır; bir tur bütün parçalara yetmese de
+        // birkaç turda hepsi en az bir kez yenilenmeli.
+        let asked = lock(&maps.pieces).clock;
+        let mut late: HashSet<_> = all().collect();
+        let mut rounds = 0;
+        while !late.is_empty() {
+            rounds += 1;
+            assert!(rounds < 60, "{} parça hiç yenilenmedi", late.len());
+            for (x, z) in (-8..8).flat_map(|x| (-8..8).map(move |z| (x, z))) {
+                let block = ["dirt", "gold_block"][rounds % 2];
+                land.set(x * 16 + 3, 41, z * 16 + 3, block);
+                land.save(x, z);
+            }
+            land.write(&home.region(world), synth::Format::New);
+            maps.refresh(&server, &home.0);
+            for (spot, kept) in &lock(&maps.pieces).kept {
+                if kept.drawn > asked {
+                    late.remove(&(spot.x, spot.z));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_change_at_the_edge_renews_both_sides_in_every_world() {
+        for world in WORLDS {
+            let home = Home::new();
+            let mut land = roofed(64);
+            land.write(&home.region(world), synth::Format::New);
+            let (send, mut events) = broadcast::channel(1000);
+            let maps = Maps::new(send);
+            let server = ServerId("a".into());
+            draw(&maps, &home, world, 1);
+            // Chunk, parça ve karo sınırının iki yanı.
+            let sides = [(-1, 0), (0, 0)];
+            let before = sides.map(|at| ask(&maps, &home, world, at));
+            maps.refresh(&server, &home.0);
+            while events.try_recv().is_ok() {}
+            // Sınırdaki blok kırılınca komşu parçadaki bloğun yanı açılır.
+            land.set(0, 39, 8, "air");
+            land.save(0, 0);
+            land.write(&home.region(world), synth::Format::New);
+            assert!(!maps.refresh(&server, &home.0));
+            let mut told = HashSet::new();
+            while let Ok(Event::Tiles {
+                world: of, tiles, ..
+            }) = events.try_recv()
+            {
+                assert_eq!(of, world);
+                told.extend(tiles.iter().map(|t| (t.zoom, t.x, t.z)));
+            }
+            assert_eq!(told, HashSet::from([(0, -1, 0), (0, 0, 0)]), "{world:?}");
+            let after = sides.map(|at| ask(&maps, &home, world, at));
+            assert!(before[0] != after[0] && before[1] != after[1], "{world:?}");
+        }
     }
 }

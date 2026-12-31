@@ -22,7 +22,7 @@ use crate::{
     shell::{Field, LineKind, Page, Shell, for_rust},
     solid::Deep,
     sound::{self, Sound},
-    tiles::Tiles,
+    tiles::{Tiles, zoom_for},
 };
 
 const WIDE: i32 = 2_000_000;
@@ -465,6 +465,15 @@ impl Shell {
         let Some(live) = &mut self.live else { return };
         if live.status == Status::Online && live.current.is_some() {
             let rust = live.server().is_some_and(|s| s.game == Game::Rust);
+            let most = live.most(dim);
+            let near = live.deep.is_some() || most > 0 && zoom_for(view.scale, most) <= 1;
+            if mapped
+                && near
+                && !rust
+                && let Some(server) = live.current.clone()
+            {
+                live.link.look(&server);
+            }
             for dim in 0..if rust { 1 } else { 3 } {
                 // Tohum haritası arka planda hazırlanır, haberi gelmez; bir süre arada bir sorulur.
                 let seeding = live.maps[dim].is_some_and(|m| !m.seeded) && live.patience > 0;

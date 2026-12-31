@@ -41,15 +41,10 @@ pub struct Deep {
     pub picture: Option<Picture>,
     server: ServerId,
     world: World,
-    /// Yolda olan parçalar.
-    road: HashSet<Spotted>,
-    /// Alınamayanlar ve yeniden denenecekleri tur.
-    failed: HashMap<Spotted, u32>,
+    queue: Queue,
     /// Yoldaki zemin karoları ve alınamayanların yeniden isteneceği an.
     drapes: HashSet<(i32, i32)>,
     bare: HashMap<(i32, i32), u32>,
-    /// Değişen ama ekranda duran parçalar.
-    stale: Vec<Spotted>,
     hour: usize,
     /// Haritaya dönülüyor; geçiş bitince kapanır.
     leaving: bool,
@@ -103,8 +98,8 @@ impl Deep {
         if world == self.world {
             let near = tiles.iter().filter(|t| t.zoom == 0);
             for tile in near {
-                self.stale.extend(pieces(*tile).map(|at| (at, false)));
-                self.stale.push(((tile.x, tile.z), true));
+                self.queue.stale.extend(pieces(*tile).map(|at| (at, false)));
+                self.queue.stale.insert(((tile.x, tile.z), true));
             }
         }
     }
@@ -120,7 +115,7 @@ impl Deep {
             return;
         }
         // Dokular değişmeden önce istenmiş parça artık yanlıştır.
-        if !self.road.remove(&at) {
+        if !self.queue.arrive(at) {
             return;
         }
         match got {
@@ -134,7 +129,7 @@ impl Deep {
                 }
             }
             Err(()) => {
-                self.failed.insert(at, turn + 60);
+                self.queue.failed.insert(at, turn + 60);
             }
         }
     }
@@ -165,18 +160,20 @@ impl Deep {
             self.waiting = false;
             // Eski parçalar eski atlasa göre örülmüştü.
             self.viewer.clear();
-            self.road.clear();
+            self.queue = Queue::default();
             self.viewer.set_atlas(atlas);
         }
     }
 
     pub fn new_textures(&mut self) {
         self.waiting = true;
-        self.road.clear();
+        self.queue.road.clear();
     }
 
+    /// Bağlantı koptu. Yoldakilerden ekranda olanlar değiştiği için istenmişti.
     pub fn forget_asks(&mut self) {
-        self.road.clear();
+        let lost = std::mem::take(&mut self.queue.road);
+        self.queue.stale.extend(lost);
         self.drapes.clear();
     }
 
@@ -201,17 +198,6 @@ impl Deep {
         if self.waiting {
             return;
         }
-        self.failed.retain(|_, until| *until > turn);
-        let mut next: Vec<_> = std::mem::take(&mut self.stale);
-        next.sort_unstable();
-        next.dedup();
-        // Önce yakın; ufuk yakın parçalar bitmeye yaklaşınca gelir.
-        let near = self.viewer.wanted();
-        let calm = near.len() < ROAD;
-        next.extend(near.into_iter().map(|at| (at, false)));
-        if calm {
-            next.extend(self.viewer.wanted_far().into_iter().map(|at| (at, true)));
-        }
         // Zemin karoları; Minecraft'ta istenmez.
         for at in self.viewer.wanted_drapes() {
             if self.drapes.len() >= DRAPES {
@@ -222,16 +208,92 @@ impl Deep {
                 link.drape(self.server.clone(), at);
             }
         }
-        for at in next {
-            if self.road.contains(&at) || self.failed.contains_key(&at) {
-                continue;
-            }
-            if self.road.len() >= ROAD {
-                break;
-            }
-            self.road.insert(at);
+        let near = self.viewer.wanted();
+        // Ufuk yakın parçalar bitmeye yaklaşınca gelir.
+        let far = if near.len() < ROAD {
+            self.viewer.wanted_far()
+        } else {
+            Vec::new()
+        };
+        let missing = near.into_iter().map(|at| (at, false));
+        let missing = missing.chain(far.into_iter().map(|at| (at, true)));
+        let eye = self
+            .viewer
+            .pose()
+            .map_or([0.0; 2], |p| [p.pivot.x, p.pivot.z]);
+        let viewer = &self.viewer;
+        let shown = |((x, z), far): Spotted| match far {
+            true => viewer.has_far(x, z),
+            false => viewer.has(x, z),
+        };
+        for at in self.queue.next(missing, shown, eye, turn) {
             link.solid(self.server.clone(), self.world, at.0, at.1);
         }
+    }
+}
+
+/// Servisten istenecek parçaların sırası.
+#[derive(Default)]
+struct Queue {
+    /// Yolda olanlar.
+    road: HashSet<Spotted>,
+    /// Alınamayanlar ve yeniden denenecekleri tur.
+    failed: HashMap<Spotted, u32>,
+    /// Değişen ama ekranda eski hâliyle duran parçalar; istenene kadar burada kalır.
+    stale: HashSet<Spotted>,
+}
+
+impl Queue {
+    /// `false`: yanıt artık beklenmiyor.
+    fn arrive(&mut self, at: Spotted) -> bool {
+        self.road.remove(&at)
+    }
+
+    /// Şimdi istenecekler; yola çıkmış sayılırlar. `missing`: hiç yüklenmemişler, sıralı.
+    /// `shown`: parça hâlâ görünümde mi? `eye`: bakılan yer, blok.
+    fn next(
+        &mut self,
+        missing: impl Iterator<Item = Spotted>,
+        shown: impl Fn(Spotted) -> bool,
+        eye: [f64; 2],
+        turn: u32,
+    ) -> Vec<Spotted> {
+        self.failed.retain(|_, until| *until > turn);
+        // Bırakılmış parça yaklaşınca zaten yeniden istenir. Yoldakinin yanıtı değişiklikten
+        // önce örülmüş olabilir: gelince bir daha istenir.
+        let road = &self.road;
+        self.stale.retain(|at| road.contains(at) || shown(*at));
+        let free = |at: &Spotted| !self.road.contains(at) && !self.failed.contains_key(at);
+
+        let mut stale: Vec<_> = self.stale.iter().copied().filter(free).collect();
+        let away = |((x, z), far): Spotted| {
+            let side = if far {
+                128.0
+            } else {
+                f64::from(slice_proto::solid::SIDE)
+            };
+            let gap = |at: i32, eye: f64| (f64::from(at) + 0.5) * side - eye;
+            gap(x, eye[0]).hypot(gap(z, eye[1]))
+        };
+        stale.sort_by(|a, b| (a.1.cmp(&b.1)).then(away(*a).total_cmp(&away(*b))));
+        let missing: Vec<_> = missing.filter(free).take(ROAD).collect();
+
+        let room = ROAD.saturating_sub(self.road.len());
+        // Uçarken değişenler yeni yerlerin, onlar da değişenlerin önünü kesmesin.
+        let share = if missing.is_empty() {
+            room
+        } else {
+            room.div_ceil(2)
+        };
+        let spare = room.saturating_sub(missing.len());
+        let mut next: Vec<_> = stale.into_iter().take(share.max(spare)).collect();
+        next.extend(missing);
+        next.truncate(room);
+        for at in &next {
+            self.stale.remove(at);
+            self.road.insert(*at);
+        }
+        next
     }
 }
 
@@ -280,11 +342,9 @@ impl Shell {
             picture: None,
             server,
             world: WORLDS[dim],
-            road: HashSet::new(),
-            failed: HashMap::new(),
+            queue: Queue::default(),
             drapes: HashSet::new(),
             bare: HashMap::new(),
-            stale: Vec::new(),
             hour: 0,
             leaving: false,
             lifting: false,
@@ -701,5 +761,92 @@ mod tests {
         let all: HashSet<_> = pieces(tile).collect();
         assert_eq!(all.len(), 16);
         assert!(all.contains(&(-4, 8)) && all.contains(&(-1, 11)));
+    }
+
+    /// Karo haberi gelince 16 yakın ve 1 uzak parça; hepsi ekranda.
+    fn changed(queue: &mut Queue, tile: Tile) {
+        queue.stale.extend(pieces(tile).map(|at| (at, false)));
+        queue.stale.insert(((tile.x, tile.z), true));
+    }
+
+    #[test]
+    fn every_changed_piece_is_asked_again_nearest_first() {
+        let mut queue = Queue::default();
+        let tile = Tile {
+            zoom: 0,
+            x: 0,
+            z: 0,
+        };
+        changed(&mut queue, tile);
+        // Bakılan yer karonun güneydoğusunda: (3, 3) parçası.
+        let eye = [110.0, 110.0];
+        let first = queue.next(std::iter::empty(), |_| true, eye, 1);
+        assert_eq!((first.len(), first[0]), (ROAD, ((3, 3), false)));
+        assert!(queue.next(std::iter::empty(), |_| true, eye, 2).is_empty());
+        let mut asked = first.clone();
+        let mut road = std::collections::VecDeque::from(first);
+        while let Some(at) = road.pop_front() {
+            assert!(queue.arrive(at));
+            let next = queue.next(std::iter::empty(), |_| true, eye, 3);
+            asked.extend(&next);
+            road.extend(next);
+        }
+        assert_eq!(asked.len(), 17);
+        assert_eq!(asked.iter().collect::<HashSet<_>>().len(), 17);
+        assert_eq!(asked[16], ((0, 0), true), "ufuk en son");
+    }
+
+    #[test]
+    fn a_change_during_the_trip_is_not_forgotten() {
+        let mut queue = Queue::default();
+        let at = ((5, -2), false);
+        queue.stale.insert(at);
+        let next =
+            |queue: &mut Queue, turn| queue.next(std::iter::empty(), |_| true, [0.0; 2], turn);
+        assert_eq!(next(&mut queue, 1), [at]);
+        queue.stale.insert(at);
+        assert!(next(&mut queue, 2).is_empty(), "zaten yolda");
+        assert!(queue.arrive(at));
+        assert_eq!(next(&mut queue, 3), [at]);
+        // Alınamadı: süresi dolunca bir daha.
+        assert!(queue.arrive(at));
+        queue.stale.insert(at);
+        queue.failed.insert(at, 60);
+        assert!(next(&mut queue, 4).is_empty());
+        assert_eq!(next(&mut queue, 60), [at]);
+        assert!(queue.arrive(at) && !queue.arrive(at));
+    }
+
+    #[test]
+    fn changes_and_new_places_share_the_road() {
+        let mut queue = Queue::default();
+        changed(
+            &mut queue,
+            Tile {
+                zoom: 0,
+                x: 0,
+                z: 0,
+            },
+        );
+        let missing = || (100..120).map(|x| ((x, 0), false));
+        let next = queue.next(missing(), |_| true, [0.0; 2], 1);
+        assert_eq!(
+            next.iter().filter(|((x, _), _)| *x >= 100).count(),
+            ROAD / 2
+        );
+        // Görünümün bıraktığı parça boşuna istenmez.
+        let mut queue = Queue::default();
+        changed(
+            &mut queue,
+            Tile {
+                zoom: 0,
+                x: 0,
+                z: 0,
+            },
+        );
+        let kept = ((1, 1), false);
+        let next = queue.next(std::iter::empty(), |at| at == kept, [0.0; 2], 1);
+        assert_eq!(next, [kept]);
+        assert!(queue.stale.is_empty());
     }
 }

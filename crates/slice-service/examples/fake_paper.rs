@@ -138,6 +138,19 @@ impl Land {
     }
 }
 
+/// Oyunun belleğinde bekleyen değişiklik: `bekleyen/` içindekiler kayıtla dünyaya geçer.
+fn save_waiting() {
+    let Ok(waiting) = fs::read_dir("bekleyen") else {
+        return;
+    };
+    let region = "world/dimensions/minecraft/the_nether/region";
+    fs::create_dir_all(region).unwrap();
+    for file in waiting.flatten() {
+        let to = std::path::Path::new(region).join(file.file_name());
+        fs::rename(file.path(), to).unwrap();
+    }
+}
+
 /// Dünya ilk kayıtta diske iner: doğuş noktası (-160, 48).
 fn save_world() {
     let region = "world/region/r.0.0.mca";
@@ -417,6 +430,7 @@ fn main() {
             }
             "save-all" | "save-all flush" => {
                 save_world();
+                save_waiting();
                 reply("Saving the game (this may take a moment!)");
                 reply("Saved the game");
             }
