@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const SECTOR: u64 = 4096;
 /// Sıkıştırılmış ve açılmış chunk için üst sınır. Gerçek chunk'lar 1 MB'ı seyrek geçer.
@@ -36,6 +36,14 @@ impl From<io::Error> for ReadError {
 
 /// Dosyanın değişip değişmediğini ucuza anlamak için.
 pub type Stamp = (Option<SystemTime>, u64);
+
+/// Az önce yazılmış dosyaya aynı saat adımında bir daha yazılırsa damgası değişmez. Böyle dosyanın
+/// damgasına güvenilmez, başlığı sonraki yenilemede yeniden okunur.
+pub fn settled((time, size): Stamp) -> Stamp {
+    const FRESH: Duration = Duration::from_secs(2);
+    let old = |at: &SystemTime| at.elapsed().is_ok_and(|age| age > FRESH);
+    (time.filter(old), size)
+}
 
 pub struct Found {
     pub at: (i32, i32),

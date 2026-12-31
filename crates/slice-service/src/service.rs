@@ -555,6 +555,19 @@ pub struct Inner {
 #[derive(Clone)]
 pub struct Service(pub(crate) Arc<Inner>);
 
+/// Dünya dosyalarına iki bakışın başları arasındaki süre. Yakından bakılıyorsa saniyede bir;
+/// bakmak uzun sürüyorsa (büyük dünya, yavaş disk) zamanın en çok beşte biri. Uzaktan bakıldığından
+/// daha seyrek olmaz: ilk bakış mod dokularını da açar, saniyeler sürebilir.
+fn look_gap(near: bool, took: Duration) -> Duration {
+    const NEAR: Duration = Duration::from_millis(900);
+    const FAR: Duration = Duration::from_millis(2900);
+    if near {
+        (took * 5).clamp(NEAR, FAR)
+    } else {
+        FAR
+    }
+}
+
 impl Service {
     /// Kayıtlı sunucuları yükler. Hiçbirini kendiliğinden başlatmaz.
     pub fn open(config: Config) -> Result<Self> {
@@ -787,13 +800,10 @@ impl Service {
                 continue;
             }
             for instance in self.all() {
-                // Yakından bakılıyorsa saniyede bir. Bakmak uzun sürüyorsa (büyük dünya, yavaş
-                // disk) seyrekleşir: zamanın en çok beşte biri.
                 let start = Instant::now();
                 let near = instance.near_watched();
-                let every = Duration::from_millis(if near { 900 } else { 2900 });
                 if let Some((last, took)) = looks.get(&instance.id)
-                    && start - *last < every.max(if near { *took * 5 } else { every })
+                    && start - *last < look_gap(near, *took)
                 {
                     continue;
                 }
@@ -2028,5 +2038,13 @@ mod tests {
         assert!(id(&"uzun ad ".repeat(20)).len() <= 40);
         let second = free_id("Köy", |id| id.0 == "koy").unwrap();
         assert_eq!(second.0, "koy-2");
+    }
+
+    #[test]
+    fn a_slow_first_look_does_not_delay_the_next() {
+        let gap = |near, ms| look_gap(near, Duration::from_millis(ms)).as_millis();
+        assert_eq!((gap(true, 0), gap(true, 100)), (900, 900));
+        assert_eq!(gap(true, 400), 2000);
+        assert_eq!((gap(true, 11_000), gap(false, 11_000)), (2900, 2900));
     }
 }

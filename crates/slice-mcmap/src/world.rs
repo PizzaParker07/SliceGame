@@ -380,7 +380,7 @@ impl Dimension {
                 }
             }
             let known = Known {
-                stamp,
+                stamp: region::settled(stamp),
                 header: region.header,
                 prints,
             };

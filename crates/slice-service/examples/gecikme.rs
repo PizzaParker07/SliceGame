@@ -13,7 +13,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use slice_proto::{Ask, Event, PROTOCOL, ServerId, ToClient, ToService};
+use slice_proto::{Ask, Event, PROTOCOL, Reply, ServerId, ToClient, ToService};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 type Failure = Box<dyn std::error::Error>;
@@ -94,16 +94,48 @@ async fn main() -> Result<(), Failure> {
     let (px, pz) = (x.div_euclid(32), z.div_euclid(32));
     let piece = || get(format!("worlds/{world}/solid/{px}/{pz}.bin"));
     get("look".into()).await?;
-    let mut last = piece().await?;
+    // Harita ilk istekte açılır.
+    piece().await?;
     let dimension = match world.as_str() {
         "overworld" => "overworld",
         "nether" => "the_nether",
         _ => "the_end",
     };
 
+    let players = Ask::Players { server: id.clone() };
+    socket.send(message(players)?).await?;
+    let asked = Instant::now();
+    while asked.elapsed() < Duration::from_secs(5) {
+        let wait = tokio::time::timeout(Duration::from_secs(1), socket.next());
+        let Ok(Some(got)) = wait.await else { continue };
+        if let Message::Text(text) = got?
+            && let Ok(ToClient::Reply {
+                reply: Reply::Players { players },
+                ..
+            }) = serde_json::from_str(&text)
+        {
+            if players.is_empty() {
+                println!(
+                    "UYARI: içeride oyuncu yok. Servis o zaman dünyayı sık kaydettirmez; ölçülen \
+                     yalnızca oyunun kendi yazmasıdır (aynı chunk ~10 sn'de bir)."
+                );
+            }
+            break;
+        }
+    }
+
     println!("adım               disk     haber    parça");
-    // İkinci adım ilkinin hemen ardından gelir: oyunun aynı chunk'ı bekletmesi ölçülür.
+    // İkinci adım ilkinin ardından, 10 sn dolmadan gelir: oyunun aynı chunk'ı bekletmesi ölçülür.
     for (step, block) in ["gold_block", "air", "oak_log", "air"].iter().enumerate() {
+        // Önceki adımın geç gelen haberi bu adımınki sanılmasın.
+        let quiet = Instant::now();
+        while quiet.elapsed() < Duration::from_millis(1500) {
+            let left = Duration::from_millis(1500).saturating_sub(quiet.elapsed());
+            if let Ok(Some(got)) = tokio::time::timeout(left, socket.next()).await {
+                got?;
+            }
+        }
+        let last = piece().await?;
         let before = entry(&region, x, z);
         let line = format!("execute in minecraft:{dimension} run setblock {x} {y} {z} {block}");
         let console = Ask::Console {
@@ -140,7 +172,7 @@ async fn main() -> Result<(), Failure> {
             let heard = start.elapsed();
             let now = piece().await?;
             if now != last {
-                (news, shown, last) = (Some(heard), Some(start.elapsed()), now);
+                (news, shown) = (Some(heard), Some(start.elapsed()));
             }
         }
         let text = |at: Option<Duration>| {

@@ -89,7 +89,7 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 
 Harita diskten okunur. 26.3'ün kodunda aynı chunk en erken 10 sn'de bir yazılır; `save-all` bu beklemeyi kaldırır ve yalnız değişen chunk'ları yazar. Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir yazar.
 
-Arayüz haritaya **yakından** bakarken (3B ya da zoom 0–1) 15 sn'de bir `GET /v1/servers/{server}/look` ister. Son 40 sn'de istenmişse dünya dosyalarına 3 sn yerine saniyede bir bakılır; bakmak uzun sürüyorsa zamanın en çok beşte biri kadar.
+Arayüz haritaya **yakından** bakarken (3B ya da zoom 0–1) 15 sn'de bir `GET /v1/servers/{server}/look` ister. Son 40 sn'de istenmişse dünya dosyalarına 3 sn yerine saniyede bir bakılır; bakmak uzun sürüyorsa zamanın en çok beşte biri kadar, ama 3 sn'den seyrek değil.
 
 `save-all` iki dakikada bir yollanır. Koşulların hepsi aranır:
 

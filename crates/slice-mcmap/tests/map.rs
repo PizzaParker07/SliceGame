@@ -497,6 +497,26 @@ fn old_nether_and_scenes() {
     assert!(old == new);
 }
 
+/// Dosya, bakıldığı saat adımında bir daha yazılınca zamanı da boyu da aynı kalabilir.
+#[test]
+fn a_second_write_in_the_same_instant_is_seen() {
+    let folder = Folder::new();
+    let region = folder.region("overworld");
+    let mut w = flat(0..1, 0..1);
+    w.write(&region, Format::New);
+    let map = folder.open();
+    let file = region.join("r.0.0.mca");
+    let seen = std::fs::metadata(&file).unwrap();
+    w.set(4, 63, 4, "gold_block");
+    w.save(0, 0);
+    w.write(&region, Format::New);
+    let again = std::fs::File::options().write(true).open(&file).unwrap();
+    again.set_modified(seen.modified().unwrap()).unwrap();
+    assert_eq!(again.metadata().unwrap().len(), seen.len());
+    assert!(!map.refresh().is_empty());
+    assert!(map.refresh().is_empty());
+}
+
 /// Tür değişince (Paper → Fabric) iki klasör de kalır; oyunun son yazdığı geçerlidir.
 #[test]
 fn the_folder_in_use_wins() {
