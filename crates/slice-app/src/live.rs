@@ -616,6 +616,11 @@ impl Shell {
             }
             // Mojang'a o an ulaşılamamış olabilir; birkaç dakika sonra yeniden sorulur.
             News::Face(name, None) => live.faceless.push((name, self.turn + 5400)),
+            News::Skin(name, skin) => {
+                if let Some(deep) = &mut live.deep {
+                    deep.skin(name, skin, self.turn);
+                }
+            }
             News::Item(name, picture) => {
                 self.art.real.insert(name, picture);
             }
@@ -1347,6 +1352,7 @@ impl Shell {
             person.placed = true;
             person.dim = dim;
             person.height = at.y as f32;
+            person.told = ([at.x, at.y, at.z], player.yaw);
             self.walkers[i].head_for(spot);
             if let Some(live) = &mut self.live {
                 live.focus[dim].get_or_insert(spot);

@@ -6,13 +6,13 @@ use gpui::{
     AnyElement, Context, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, ScrollEvent, SharedString, Window, div, prelude::*, px,
 };
-use slice_3d::{Quality, Size, Steer, Viewer, World as Sky};
+use slice_3d::{Person, Quality, Size, Steer, Viewer, World as Sky};
 use slice_proto::{Ask, ServerId, Textures, Tile, World, solid::Piece};
 
 use crate::{
     art::Picture,
     icons::icon,
-    link::Link,
+    link::{Link, Skin},
     live::{Status, WORLDS, older},
     map::Spot,
     motion::rise,
@@ -63,6 +63,8 @@ pub struct Deep {
     waiting: bool,
     /// Atlas alınamadıysa yeniden isteneceği tur.
     pub retry: u32,
+    /// Oyuncuların görünümleri; `Err`: yok ya da yolda, o turdan sonra yeniden sorulur.
+    skins: HashMap<SharedString, Result<Skin, u32>>,
 }
 
 fn sky(world: World) -> Sky {
@@ -178,6 +180,23 @@ impl Deep {
         self.drapes.clear();
     }
 
+    pub fn skin(&mut self, name: SharedString, got: Option<Skin>, turn: u32) {
+        // Hesabı yoksa da Mojang'a ulaşılamadıysa da birkaç dakika sade kıyafetle durur.
+        self.skins.insert(name, got.ok_or(turn + 5400));
+    }
+
+    /// Görünümü verir; ilk soruşta ister.
+    fn skin_of(&mut self, link: &Link, name: &SharedString, turn: u32) -> Option<Skin> {
+        match self.skins.get(name) {
+            Some(Ok(skin)) => return Some(skin.clone()),
+            Some(Err(until)) if *until > turn => return None,
+            _ => {}
+        }
+        self.skins.insert(name.clone(), Err(turn + 1800));
+        link.skin(name.clone());
+        None
+    }
+
     fn ask(&mut self, link: &Link, turn: u32) {
         if self.waiting {
             return;
@@ -275,6 +294,7 @@ impl Shell {
             landing: Some((center, per_pixel, self.turn + 120)),
             waiting: true,
             retry: u32::MAX,
+            skins: HashMap::new(),
         });
         window.focus(&self.wings, cx);
         sound::play(Sound::Open);
@@ -367,7 +387,48 @@ impl Shell {
             }
             deep.ask(&live.link, turn);
         }
+        self.deep_people();
         true
+    }
+
+    /// Bu dünyadaki oyuncuları gövdeleriyle gösterir. Liste değişmediyse görünüm bir şey yapmaz.
+    fn deep_people(&mut self) {
+        let (rust, turn) = (self.on_rust(), self.turn);
+        let who: Vec<usize> = self.online().collect();
+        let Some(live) = &mut self.live else { return };
+        let Some(deep) = &mut live.deep else { return };
+        let mut people = Vec::new();
+        for i in who {
+            let person = &self.people[i];
+            if !person.placed || WORLDS[person.dim] != deep.world {
+                continue;
+            }
+            // Rust'ta görünüm dosyası yoktur, gövde sade kıyafetlidir.
+            let skin = (!rust)
+                .then(|| deep.skin_of(&live.link, &person.name, turn))
+                .flatten();
+            people.push(Person {
+                id: i as u64,
+                at: person.told.0,
+                yaw: person.told.1,
+                slim: skin.as_ref().is_some_and(|s| s.1),
+                skin: skin.map(|s| s.0),
+                picked: self.selected == Some(i),
+            });
+        }
+        deep.viewer.set_people(people);
+    }
+
+    /// Oyuncunun simgesinin yeri: 3B'de gövdenin başının üstü, haritada durduğu yer.
+    pub fn spot_of_person(&self, i: usize) -> Option<Spot> {
+        let body = self.deep().filter(|d| d.picture.is_some());
+        let body = body.and_then(|d| Some((d, d.viewer.person_at(i as u64)?)));
+        let Some((deep, [x, y, z])) = body else {
+            return self.spot_of(self.walkers[i].at, self.people[i].height);
+        };
+        let spot = deep.viewer.project([x, y + 2.0, z])?;
+        // Simge ve altındaki ad gövdenin üstünde kalsın.
+        Some((spot.at[0], spot.at[1] - 48.0))
     }
 
     /// Dünya noktasının ekrandaki yeri; 3B kapalıyken haritadaki yeri.

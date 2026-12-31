@@ -1,0 +1,225 @@
+//! Oyuncular deneme köyünde, kendi ürettiğimiz görünümlerle:
+//!
+//! `cargo run -p slice-3d --example oyuncular -- <klasör> [ad...]`
+//!
+//! `SAYI=50` hız ölçer: o kadar kişi yürürken ve hiç kimse yokken ortanca kare süresi.
+
+mod demo;
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use demo::Demo;
+use image::{Rgba, RgbaImage};
+use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Viewer, World};
+
+/// Yüzlerin yerini belli eden görünüm: önü sarı ve yüzlü, arkası mor, kişinin sağı kırmızı, solu
+/// mavi, üstü yeşil; şapkası ve ceketi delikli turkuaz.
+fn marked() -> RgbaImage {
+    let mut skin = RgbaImage::new(64, 64);
+    let mut fill = |x: u32, y: u32, wide: u32, tall: u32, color: [u8; 4]| {
+        for (x, y) in (y..y + tall).flat_map(|y| (x..x + wide).map(move |x| (x, y))) {
+            skin.put_pixel(x, y, Rgba(color));
+        }
+    };
+    let parts = [
+        (0, 0, 8, 8, 8),
+        (16, 16, 8, 12, 4),
+        (40, 16, 4, 12, 4),
+        (32, 48, 4, 12, 4),
+        (0, 16, 4, 12, 4),
+        (16, 48, 4, 12, 4),
+    ];
+    for (x, y, wide, tall, deep) in parts {
+        fill(x + deep, y, wide, deep, [70, 170, 80, 255]);
+        fill(x + deep + wide, y, wide, deep, [60, 60, 60, 255]);
+        let side = y + deep;
+        fill(x, side, deep, tall, [200, 60, 60, 255]);
+        fill(x + deep, side, wide, tall, [230, 200, 90, 255]);
+        fill(x + deep + wide, side, deep, tall, [60, 90, 210, 255]);
+        fill(x + 2 * deep + wide, side, wide, tall, [140, 80, 170, 255]);
+    }
+    // Gözler ve ağız; kişinin sağ gözü yeşil, sol gözü mavi.
+    fill(9, 12, 2, 1, [30, 150, 60, 255]);
+    fill(13, 12, 2, 1, [30, 60, 200, 255]);
+    fill(11, 14, 2, 1, [120, 40, 40, 255]);
+    // Şapkanın siperi ve ceketin yakası.
+    fill(32, 8, 32, 2, [40, 190, 190, 255]);
+    fill(40, 0, 8, 8, [40, 190, 190, 255]);
+    fill(20, 36, 2, 12, [40, 190, 190, 255]);
+    fill(26, 36, 2, 12, [40, 190, 190, 255]);
+    skin
+}
+
+fn settle(viewer: &Viewer) -> Frame {
+    let start = Instant::now();
+    loop {
+        if let Some(why) = viewer.trouble() {
+            panic!("{why}");
+        }
+        if let Some(frame) = viewer.frame()
+            && frame.settled
+        {
+            return frame;
+        }
+        assert!(start.elapsed() < Duration::from_secs(300), "durulmadı");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn save(mut frame: Frame, path: &str) {
+    for p in frame.image.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    frame.image.save(path).expect("kayıt");
+    println!("{path}");
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let folder = args.next().unwrap_or_else(|| ".".into());
+    let names: Vec<String> = args.collect();
+    let size = std::env::var("SIZE").unwrap_or_else(|_| "960x600".into());
+    let (width, height) = size.split_once('x').expect("SIZE=genişlikxyükseklik");
+    let viewer = Viewer::start(Size {
+        width: width.parse().expect("genişlik"),
+        height: height.parse().expect("yükseklik"),
+        scale: 1.0,
+    });
+    viewer.set_quality(Quality::Low);
+    viewer.animate(false);
+    viewer.set_atlas(demo::atlas());
+    let demo = Demo::new(World::Overworld, 8);
+    for (x, z) in demo.places() {
+        viewer.put(x, z, demo.piece(x, z));
+    }
+    let ground = |x: f64, z: f64| f64::from(demo.top(x.floor() as i32, z.floor() as i32) + 1);
+    let skin = Arc::new(marked());
+    let person = |id: u64, x: f64, z: f64, yaw: f32| Person {
+        id,
+        at: [x, ground(x, z), z],
+        yaw: Some(yaw),
+        skin: None,
+        slim: false,
+        picked: false,
+    };
+
+    if let Some(count) = std::env::var("SAYI").ok().and_then(|n| n.parse().ok()) {
+        measure(&viewer, count, &person);
+        return;
+    }
+
+    let pose = |x: f64, z: f64, yaw: f64, pitch: f64, distance: f64| Pose {
+        pivot: DVec3::new(x, ground(x, z) + 1.0, z),
+        yaw,
+        pitch,
+        distance,
+        ..Pose::default()
+    };
+    let mut own = person(1, 2.0, 11.5, 0.0);
+    own.skin = Some(skin.clone());
+    let mut slim = person(2, 4.0, 11.5, 180.0);
+    (slim.skin, slim.slim) = (Some(skin.clone()), true);
+    let mut picked = person(3, 0.0, 11.5, 20.0);
+    picked.picked = true;
+    let row = vec![
+        own.clone(),
+        slim,
+        picked,
+        person(4, 6.0, 11.5, -30.0),
+        person(5, 7.6, 11.5, 90.0),
+    ];
+    // Evin içindeki, arkasındaki ve yolda yürüyen.
+    let mut inside = person(12, -10.5, -3.0, 0.0);
+    inside.at[1] = 58.0;
+    let mut behind = person(13, 27.5, -1.5, 0.0);
+    behind.picked = true;
+    let village = vec![
+        inside,
+        behind,
+        person(11, 2.5, 6.0, 0.0),
+        person(14, 10.0, 7.5, -90.0),
+        person(15, -4.0, 7.5, 90.0),
+        own,
+    ];
+    let shots = [
+        ("sira", row.clone(), pose(3.6, 11.5, 0.0, 0.16, 8.0), 0.42),
+        ("sira-arka", row, pose(3.6, 11.5, 2.7, 0.35, 8.0), 0.42),
+        (
+            "koy",
+            village.clone(),
+            pose(4.0, 6.0, 0.35, 0.45, 40.0),
+            0.40,
+        ),
+        ("gece", village, pose(2.0, 8.0, 0.35, 0.32, 17.0), 0.02),
+    ];
+    for (name, people, pose, hour) in shots {
+        if !names.is_empty() && !names.iter().any(|n| n == name) {
+            continue;
+        }
+        viewer.set_hour(hour);
+        viewer.jump(pose);
+        viewer.set_people(people.clone());
+        settle(&viewer);
+        viewer.set_quality(Quality::High);
+        if name == "koy" {
+            // Yürürken: haber gelmiş, yolun yarısındalar.
+            let mut next = people;
+            for p in &mut next[2..5] {
+                p.at[0] += 3.0;
+                p.yaw = None;
+            }
+            viewer.set_people(next);
+            let start = Instant::now();
+            loop {
+                let Some(frame) = viewer.frame() else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                let walked = viewer.person_at(11).is_some_and(|at| at[0] > 3.6);
+                assert!(start.elapsed() < Duration::from_secs(100), "yürümedi");
+                if walked {
+                    save(frame, &format!("{folder}/{name}.png"));
+                    break;
+                }
+            }
+        } else {
+            save(settle(&viewer), &format!("{folder}/{name}.png"));
+        }
+    }
+}
+
+fn measure(viewer: &Viewer, count: u64, person: &impl Fn(u64, f64, f64, f32) -> Person) {
+    viewer.jump(Pose {
+        pivot: DVec3::new(4.0, 59.0, 8.0),
+        pitch: 0.5,
+        distance: 45.0,
+        ..Pose::default()
+    });
+    settle(viewer);
+    viewer.set_quality(Quality::High);
+    settle(viewer);
+    for crowd in [0, count, 0, count] {
+        let mut times = Vec::new();
+        for turn in 0..14 {
+            let step = f64::from(turn) * 0.4;
+            let people = (0..crowd)
+                .map(|i| {
+                    let (x, z) = ((i % 10) as f64 * 3.0 - 11.0, (i / 10) as f64 * 3.0 - 2.0);
+                    person(i, x + step, z, 0.0)
+                })
+                .collect();
+            viewer.set_people(people);
+            viewer.look(2.0, 0.0);
+            let from = Instant::now();
+            while viewer.frame().is_none() {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            times.push(from.elapsed());
+        }
+        times.sort_unstable();
+        println!("{crowd} kişi: {:?}", times[times.len() / 2]);
+    }
+}

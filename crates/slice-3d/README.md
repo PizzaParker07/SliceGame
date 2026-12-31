@@ -15,6 +15,7 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 | `viewer.rs` | Arayüzün gördüğü yüz, çizim döngüsü |
 | `camera.rs` | Uçma, dönme, takip, iniş; ekran ile dünya arası |
 | `guard.rs` | Kamera yerin içine girmesin: üstüne kalkma, önüne gelme, duvarda kayma |
+| `people.rs`, `crowd.rs` | Oyuncular: gövde, yürüyüş; ekran kartı tarafı |
 | `scene.rs` | Köşeleri paketleme, çizim öbekleri, imleç için dolu bloklar |
 | `render.rs`, `shaders/` | Ekran kartı geçişleri |
 | `shadow.rs`, `sky.rs`, `detail.rs`, `atlas.rs` | Gölge basamakları, hava, kalite, atlasın küçük kopyaları |
@@ -25,6 +26,18 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 - `clear` içindeki su `spare = 1` taşır. Taşımazsa boyanmış (tint'i beyaz olmayan) yüz su sayılır.
 - Işık yayan bloğun yüzleri `spare = 2` taşır ya da blok ışığı 15'tir; ışıma buna bakar.
 - `spare`'in yalnızca alt iki biti okunur.
+
+## Oyuncular
+
+![Sıra](ornekler/oyuncular.jpg)
+![Köy](ornekler/oyuncular-koy.jpg)
+
+- `set_people(liste)`: gövde oyunun ölçüsünde (1,8 blok), kendi 64×64 görünümü ve dış katmanıyla. Görünümü olmayana kodla çizilen sekiz sade kıyafetten biri düşer.
+- Konum bir iki saniyede bir gelse de yürüyüş aralıksızdır. 8 bloktan uzak **ve** saniyede 9 bloktan hızlı sıçrama ışınlanmadır: yalnızca uzaklığa bakılsa iki saniyede bir bildirilen koşucu da ışınlanırdı.
+- Bloğun arkasında kalan yarı saydam siluetle görünür; `picked` olanın çevresinde açık bir çizgi vardır.
+- Hepsi tek gövdenin çoğaltılmasıdır. Gölgeleri ayrı, küçük bir haritadadır; dünyanın gölgesi yürüyen biri yüzünden yeniden çizilmez.
+- Ad etiketi için yer `person_at(id)`'dedir, ekrandaki gövdeyle aynı andandır.
+- İlk oyuncu gelene kadar bir şey ayrılmaz.
 
 ## Giydirme (Rust arazisi)
 
@@ -54,6 +67,7 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 ```
 cargo run -p slice-3d --example snapshot -- <klasör> gunduz gece inis
 cargo run --release -p slice-3d --example bench
+cargo run --release -p slice-3d --example oyuncular -- <klasör>
 cargo run --release -p slice-3d --example arazi -- <klasör> [dosya.map]
 cargo run --release -p slice-3d --example dunya -- <dünya klasörü> <çıktı.png>
 ```

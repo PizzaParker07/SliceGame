@@ -6,7 +6,7 @@ mod demo;
 use std::time::{Duration, Instant};
 
 use demo::Demo;
-use slice_3d::{DVec3, Frame, Pose, Quality, Size, Viewer, World};
+use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Viewer, World};
 use slice_proto::solid::{Piece, Vertex};
 
 const SIZE: Size = Size {
@@ -388,6 +388,118 @@ fn shallow_water_shows_the_bed_and_deep_water_hides_it() {
         let red = |x: u32| i32::from(frame.image.get_pixel(x, 100).0[2]);
         let (shallow, deep) = (red(120), red(200));
         assert!(shallow > deep + 50, "{spare}: sığ {shallow}, derin {deep}");
+    }
+}
+
+/// Düz çim ve üstünde, kameranın önünü kesen isteğe bağlı bir duvar.
+fn lawn(wall: bool) -> Piece {
+    let quad = |at: [[i16; 3]; 4], face: u8, tint: [u8; 3]| {
+        at.map(|p| Vertex {
+            at: p.map(|n| n * 16),
+            uv: [8, 8],
+            tint,
+            face: face | 3 << 3,
+            light: 0xF0,
+            spare: 0,
+        })
+    };
+    let mut solid = quad(
+        [[0, 64, 0], [0, 64, 32], [32, 64, 32], [32, 64, 0]],
+        3,
+        [60, 60, 60],
+    )
+    .to_vec();
+    if wall {
+        let at = [[8, 72, 20], [8, 64, 20], [24, 64, 20], [24, 72, 20]];
+        solid.extend(quad(at, 5, [60, 60, 60]));
+    }
+    Piece {
+        solid,
+        clear: Vec::new(),
+    }
+}
+
+fn person(id: u64, x: f64) -> Person {
+    // Baştan ayağa parlak kırmızı.
+    let red = image::RgbaImage::from_pixel(64, 64, image::Rgba([230, 20, 20, 255]));
+    Person {
+        id,
+        at: [x, 64.0, 16.0],
+        yaw: Some(0.0),
+        skin: Some(std::sync::Arc::new(red)),
+        slim: false,
+        picked: false,
+    }
+}
+
+#[test]
+fn people_stand_where_they_should_and_show_through_walls() {
+    for quality in [Quality::Low, Quality::High] {
+        let viewer = Viewer::start(SIZE);
+        viewer.set_quality(quality);
+        viewer.animate(false);
+        viewer.jump(Pose {
+            pivot: DVec3::new(16.0, 65.0, 16.0),
+            yaw: 0.0,
+            pitch: 0.3,
+            distance: 9.0,
+            ..Pose::default()
+        });
+        // Kesit açıkken kamera duvarın üstünden aşmaz, arkasında kalır.
+        viewer.set_ceiling(Some(200.0));
+        viewer.put(0, 0, lawn(false));
+        let people = vec![person(1, 16.0), person(2, 18.0)];
+        viewer.set_people(people.clone());
+        let Some(frame) = wait(&viewer, |f| f.settled && viewer.stats().pieces > 0) else {
+            return;
+        };
+        assert_eq!(viewer.person_at(1), Some([16.0, 64.0, 16.0]));
+        assert_eq!(viewer.person_at(9), None);
+        // Göğsünün ekrandaki yeri kırmızıdır; yanı çimdir.
+        let color = |frame: &Frame, point: [f64; 3]| {
+            let at = viewer.project(point).expect("önde").at;
+            let [b, g, r, _] = frame.image.get_pixel(at[0] as u32, at[1] as u32).0;
+            [i32::from(r), i32::from(g), i32::from(b)]
+        };
+        let chest = [16.0, 65.0, 16.1];
+        let [r, g, b] = color(&frame, chest);
+        assert!(r > g + 60 && r > b + 60, "{quality:?}: {r} {g} {b}");
+        let [r, g, _] = color(&frame, [14.5, 65.0, 16.0]);
+        assert!((r - g).abs() < 30);
+
+        // Aynı liste yeni kare istemez.
+        viewer.set_people(people.clone());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(viewer.frame().is_none());
+
+        // Duvarın arkasında kırmızı görünmez, ama siluet duvarın renginden ayrılır.
+        viewer.put(0, 0, lawn(true));
+        let behind = wait(&viewer, |f| f.settled).expect("çizdi");
+        let wall = color(&behind, [14.0, 65.0, 20.0]);
+        let [x, y] = viewer.project(chest).expect("önde").at.map(|n| n as u32);
+        // Kaba kalitede siluet bir dolu bir boş pikseldir: küçük bir alana bakılır.
+        let mut ghost = [0; 3];
+        for (i, j) in (0..4).flat_map(|i| (0..4).map(move |j| (i, j))) {
+            let p = behind.image.get_pixel(x + i - 2, y + j - 2).0;
+            (0..3).for_each(|c| ghost[c] += i32::from(p[2 - c]) / 16);
+        }
+        assert!(ghost[0] < ghost[2], "siluet mavimsi: {ghost:?}");
+        assert!(ghost[2] > wall[2] + 15, "{quality:?}: {ghost:?} {wall:?}");
+
+        // Listeden çıkan söner, `clear` herkesi siler.
+        viewer.set_people(vec![people[1].clone()]);
+        wait(&viewer, |f| f.settled);
+        assert_eq!(viewer.person_at(1), None);
+        assert!(viewer.person_at(2).is_some());
+        viewer.clear();
+        wait(&viewer, |f| f.settled);
+        assert_eq!(viewer.person_at(2), None);
+        viewer.set_people(vec![people[1].clone()]);
+        wait(&viewer, |f| f.settled);
+        assert!(
+            viewer.person_at(2).is_some(),
+            "silinince aynı liste yeniden geçerlidir"
+        );
     }
 }
 

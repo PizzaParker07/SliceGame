@@ -20,6 +20,7 @@ use crate::{
     detail::{Quality, Tuner},
     drape::{self, Sheet},
     guard::Guard,
+    people::{Crowd, Person},
     render::{Pending, Renderer, Shot},
     scene::{Distant, FAR_SIDE, Hit, Loaded, Place, Prepared, place_of},
     sky::{Sky, World},
@@ -96,6 +97,15 @@ pub struct Stats {
     pub quads: u32,
 }
 
+/// Alınmayı bekleyen kare ve çizildiği an.
+struct Done {
+    frame: Frame,
+    view: View,
+    /// O ana kadar işlenmiş komut.
+    orders: u64,
+    people: Vec<(u64, DVec3)>,
+}
+
 /// Serilmeyi bekleyen karo.
 struct Raw {
     place: Place,
@@ -109,8 +119,7 @@ type Notify = Box<dyn Fn() + Send>;
 #[derive(Default)]
 struct Shared {
     loaded: Loaded,
-    /// Kare, bakışı ve o ana kadar işlenmiş komut sayısı.
-    latest: Option<(Frame, View, u64)>,
+    latest: Option<Done>,
     trouble: Option<String>,
     stats: Stats,
     /// Verilen karolar; `true` tam boy (ya da orada karo yok, daha iyisi gelmez).
@@ -139,6 +148,10 @@ pub struct Viewer {
     shared: Arc<Mutex<Shared>>,
     /// Arayüzün elindeki kare hangi bakıştan çizildi, görünümün boyutu ve kesit.
     seen: Mutex<(Option<View>, Size, Option<f64>)>,
+    /// Son alınan karedeki oyuncuların yeri.
+    met: Mutex<Vec<(u64, DVec3)>>,
+    /// Son verilen oyuncu listesi; aynısı yeniden verilince kare istenmez.
+    told: Mutex<Vec<Person>>,
     thread: Option<JoinHandle<()>>,
     /// Karoları küçültüp hazırlayan iş parçacığı; ilk karoda açılır.
     press: OnceLock<Sender<Raw>>,
@@ -177,6 +190,8 @@ impl Viewer {
             sent: AtomicU64::new(0),
             shared,
             seen: Mutex::new((None, size, None)),
+            met: Mutex::default(),
+            told: Mutex::default(),
             thread,
             press: OnceLock::new(),
         }
@@ -206,7 +221,13 @@ impl Viewer {
 
     /// Son alınandan beri yeni kare varsa verir. Kare alınmadıkça yenisi çizilmez.
     pub fn frame(&self) -> Option<Frame> {
-        let (mut frame, view, done) = lock(&self.shared).latest.take()?;
+        let Done {
+            mut frame,
+            view,
+            orders: done,
+            people,
+        } = lock(&self.shared).latest.take()?;
+        *lock(&self.met) = people;
         // Kare yoldayken verilen komut (yeni parça, kamera) bu karede yoktur.
         frame.settled &= done == self.sent.load(Ordering::SeqCst);
         lock(&self.seen).0 = Some(view);
@@ -242,7 +263,7 @@ impl Viewer {
         self.order(move |s| s.forget((x, z)));
     }
 
-    /// Bütün parçaları siler (başka dünyaya geçerken).
+    /// Bütün parçaları ve oyuncuları siler (başka dünyaya geçerken).
     pub fn clear(&self) {
         {
             let mut shared = lock(&self.shared);
@@ -250,9 +271,11 @@ impl Viewer {
             shared.drapes.clear();
             shared.epoch += 1;
         }
+        lock(&self.told).clear();
         self.order(|s| {
             s.queue.clear();
             s.far_queue.clear();
+            s.crowd.clear();
             s.renderer.clear();
         });
     }
@@ -329,6 +352,26 @@ impl Viewer {
             return f32::from(matches!(shared.loaded.near.get(&place), Some(Some(_))));
         }
         have as f32 / seen as f32
+    }
+
+    // --- Oyuncular ---
+
+    /// Bu dünyadaki oyuncular. Konum bir iki saniyede bir gelse de aradaki yürüyüşü görünüm
+    /// tamamlar; uzağa sıçrayan ışınlanır, listeden çıkan söner. Aynı liste yeniden verilirse
+    /// bir şey yapmaz, her karede çağrılabilir.
+    pub fn set_people(&self, people: Vec<Person>) {
+        let mut told = lock(&self.told);
+        if *told != people {
+            told.clone_from(&people);
+            self.order(move |s| s.crowd.set(people));
+        }
+    }
+
+    /// Oyuncunun son alınan karedeki yeri (ayakları); ad etiketi gövdeden kaymasın. `project`'e
+    /// 2 blok üstü verilirse başının üstüne düşer.
+    pub fn person_at(&self, id: u64) -> Option<[f64; 3]> {
+        let met = lock(&self.met);
+        met.iter().find(|m| m.0 == id).map(|m| m.1.into())
     }
 
     // --- Giydirme ---
@@ -632,6 +675,7 @@ struct Studio {
     /// Görüntünün sise eridiği uzaklık; kaba parçalar gelince ağır ağır açılır.
     reach: f64,
     tuner: Tuner,
+    crowd: Crowd,
     /// İşlenen komut sayısı.
     done: u64,
     frame_ms: f32,
@@ -645,6 +689,7 @@ struct Flying {
     settled: bool,
     /// Bu kareye giren komut sayısı.
     done: u64,
+    people: Vec<(u64, DVec3)>,
     since: Instant,
 }
 
@@ -686,6 +731,7 @@ fn run(inbox: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, size: Size) {
         far_queue: VecDeque::new(),
         reach: 0.0,
         tuner: tuner.unwrap_or_else(|| Tuner::new(true)),
+        crowd: Crowd::default(),
         done: 0,
         frame_ms: 0.0,
         delivered: Instant::now(),
@@ -879,7 +925,7 @@ impl Studio {
             }
 
             let taken = lock(&self.shared).latest.is_none();
-            let calm = self.animate && self.renderer.water_seen;
+            let calm = self.animate && (self.renderer.water_seen || self.renderer.people_seen);
             let due = calm && drawn_at.elapsed() >= CALM_STEP;
             let wants =
                 dirty || moving || due || !self.queue.is_empty() || !self.far_queue.is_empty();
@@ -933,6 +979,10 @@ impl Studio {
         self.time = (self.time + if self.animate { dt } else { 0.0 }) % 7200.0;
         let mut moving = self.mover.step(dt, self.clearance);
         moving |= self.turn_clock(dt) | self.upload();
+        if !self.crowd.is_empty() {
+            let shared = lock(&self.shared);
+            moving |= self.crowd.step(dt, |at| shared.loaded.light(at));
+        }
         moving |= self.renderer.grow(dt as f32);
         moving |= !self.queue.is_empty() || !self.far_queue.is_empty();
         moving |= self.open_up(dt);
@@ -963,6 +1013,7 @@ impl Studio {
             view,
             sky: &sky,
             time: self.time as f32,
+            crowd: &self.crowd,
             focus,
             reach: self.reach,
             ceiling: self.ceiling,
@@ -975,6 +1026,7 @@ impl Studio {
             gliding: self.mover.gliding(),
             settled: !moving,
             done: self.done,
+            people: self.crowd.iter().map(|w| (w.person.id, w.at)).collect(),
             since,
         };
         (flying, moving)
@@ -997,7 +1049,12 @@ impl Studio {
                 gliding: done.gliding,
                 settled: done.settled,
             };
-            shared.latest = Some((frame, done.view, done.done));
+            shared.latest = Some(Done {
+                frame,
+                view: done.view,
+                orders: done.done,
+                people: done.people,
+            });
         }
         if self.tuner.note(ms) {
             self.retune();

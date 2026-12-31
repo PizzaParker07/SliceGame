@@ -59,6 +59,8 @@ enum Want {
     Icon(String),
     Item(SharedString),
     Face(SharedString),
+    /// Oyuncunun 3B gövdesi için bütün görünümü.
+    Skin(SharedString),
     Harm(ServerId, Shot),
     /// Son alan: 128 blokluk kaba, uzak parça mı?
     Solid(ServerId, World, (i32, i32), bool),
@@ -66,6 +68,9 @@ enum Want {
     Drape(ServerId, (i32, i32)),
     Atlas(ServerId),
 }
+
+/// 64×64 görünüm; `true`: kollar ince.
+pub type Skin = (Arc<RgbaImage>, bool);
 
 pub enum News {
     Online,
@@ -83,6 +88,8 @@ pub enum News {
     Item(SharedString, Option<Picture>),
     /// Oyuncunun kendi yüzü. `None`: hesabı yok ya da şu an alınamadı.
     Face(SharedString, Option<Picture>),
+    /// Görünüm ve kolların ince olup olmadığı. `None`: yüzdeki gibi.
+    Skin(SharedString, Option<Skin>),
     /// Zararın resmi.
     Harm(ServerId, Shot, Option<Picture>),
     /// 3B parça. `Ok(None)`: orada dünya yok.
@@ -142,6 +149,10 @@ impl Link {
                             // 8×8 piksel; büyürken keskin kalsın.
                             let sharp = |small: RgbaImage| crisp(&small, 16);
                             News::Face(name, got.ok().flatten().map(sharp))
+                        }
+                        Want::Skin(name) => {
+                            let got = door.and_then(|door| skin(&door, &name));
+                            News::Skin(name, got.ok().flatten())
                         }
                         Want::Harm(server, shot) => {
                             let step = shot.1.map_or("now".into(), |s| s.to_string());
@@ -236,6 +247,10 @@ impl Link {
 
     pub fn face(&self, name: SharedString) {
         let _ = self.wants.send(Want::Face(name));
+    }
+
+    pub fn skin(&self, name: SharedString) {
+        let _ = self.wants.send(Want::Skin(name));
     }
 
     pub fn icon(&self, project: String) {
@@ -530,7 +545,22 @@ fn fetch(door: &Door, path: &str) -> Result<Option<RgbaImage>, ()> {
     Ok(Some(image.map_err(drop)?.into_rgba8()))
 }
 
+fn skin(door: &Door, name: &str) -> Result<Option<Skin>, ()> {
+    let answer = answer(door, &format!("/v1/skins/{name}.png"))?;
+    let Some(png) = body(&answer)? else {
+        return Ok(None);
+    };
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png);
+    let image = image.map_err(drop)?.into_rgba8();
+    Ok(Some((Arc::new(image), says(&answer, "x-slim: 1"))))
+}
+
 fn download(door: &Door, path: &str) -> Result<Option<Vec<u8>>, ()> {
+    let answer = answer(door, path)?;
+    Ok(body(&answer)?.map(<[u8]>::to_vec))
+}
+
+fn answer(door: &Door, path: &str) -> Result<Vec<u8>, ()> {
     let mut stream = dial(door).map_err(drop)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     write!(
@@ -544,7 +574,7 @@ fn download(door: &Door, path: &str) -> Result<Option<Vec<u8>>, ()> {
         .take(80 << 20)
         .read_to_end(&mut answer)
         .map_err(drop)?;
-    Ok(body(&answer)?.map(<[u8]>::to_vec))
+    Ok(answer)
 }
 
 pub fn drawn(full: RgbaImage, zoom: u8) -> Drawn {
@@ -577,9 +607,23 @@ fn body(answer: &[u8]) -> Result<Option<&[u8]>, ()> {
     }
 }
 
+/// Başlıklarda bu satır var mı?
+fn says(answer: &[u8], line: &str) -> bool {
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n");
+    let head = end.and_then(|end| std::str::from_utf8(&answer[..end]).ok());
+    head.is_some_and(|h| h.lines().any(|l| l.eq_ignore_ascii_case(line)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headers_are_read_apart_from_the_picture() {
+        let answer = |head: &str| format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\nx-slim: 1\r\n");
+        assert!(says(answer("X-Slim: 1").as_bytes(), "x-slim: 1"));
+        assert!(!says(answer("x-slim: 0").as_bytes(), "x-slim: 1"));
+    }
 
     #[test]
     fn answers_are_split_by_status() {

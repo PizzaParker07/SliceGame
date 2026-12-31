@@ -18,8 +18,10 @@ use image::RgbaImage;
 use crate::{
     atlas,
     camera::{FOV, View},
+    crowd::{self, Lines, Rows, Stage},
     detail::Detail,
     drape::{Drapes, Sheet},
+    people::Crowd,
     scene::{Distant, FAR_SIDE, Packed, Place, Prepared},
     shadow::{self, Cascade},
     sky::Sky,
@@ -74,6 +76,7 @@ pub struct Shot<'a> {
     pub view: View,
     pub sky: &'a Sky,
     pub time: f32,
+    pub crowd: &'a Crowd,
     pub focus: DVec3,
     /// Görüntünün sise eridiği uzaklık, blok.
     pub reach: f64,
@@ -179,6 +182,8 @@ struct Pipelines {
 
 struct Shadows {
     layers: Vec<wgpu::TextureView>,
+    /// Kişilerin gölgesi, basamak basamak; kimse gelmediyse boş.
+    people: Vec<wgpu::TextureView>,
     group: wgpu::BindGroup,
     cascades: Vec<Cascade>,
     matrices: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
@@ -213,6 +218,10 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     atlas: wgpu::TextureView,
+    /// Oyuncular; ilki gelince kurulur. Çizim hatları kaliteye bağlıdır.
+    stage: Option<Stage>,
+    lines: Option<Lines>,
+    pub people_seen: bool,
     drapes: Drapes,
     atlas_group: wgpu::BindGroup,
     linear: wgpu::Sampler,
@@ -357,6 +366,7 @@ impl Layouts {
                         Stage::FRAGMENT,
                         wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     ),
+                    entry(2, Stage::FRAGMENT, depth_picture(true, false)),
                 ],
             ),
             matrix: layout("ışık", &[entry(0, Stage::VERTEX, UNIFORM)]),
@@ -380,10 +390,11 @@ impl Layouts {
     }
 }
 
-/// Gölgelendirici kaynakları; kalite değerleri başa sabit olarak yazılır.
-pub fn sources(detail: &Detail) -> [(&'static str, String); 4] {
-    let head = format!(
-        "const CASCADES: i32 = {};\nconst STEPS: i32 = {};\nconst BLOOM: f32 = {};\nconst SMOOTH: i32 = {};\nalias DepthMap = {};\n",
+/// Kalite değerleri: kaynakların başına sabit olarak yazılır.
+fn head(detail: &Detail) -> String {
+    format!(
+        "const COVERAGE: bool = {};\nconst CASCADES: i32 = {};\nconst STEPS: i32 = {};\nconst BLOOM: f32 = {};\nconst SMOOTH: i32 = {};\nalias DepthMap = {};\n",
+        detail.samples > 1,
         detail.cascades,
         detail.steps,
         if detail.bloom { "0.55" } else { "0.0" },
@@ -393,7 +404,12 @@ pub fn sources(detail: &Detail) -> [(&'static str, String); 4] {
         } else {
             "texture_depth_2d"
         },
-    );
+    )
+}
+
+/// Gölgelendirici kaynakları.
+pub fn sources(detail: &Detail) -> [(&'static str, String); 4] {
+    let head = head(detail);
     let common = include_str!("shaders/common.wgsl");
     let vertex = include_str!("shaders/vertex.wgsl");
     let read = include_str!("shaders/shadow_read.wgsl");
@@ -691,7 +707,7 @@ fn plain(texture: &wgpu::Texture) -> wgpu::TextureView {
 }
 
 impl Shadows {
-    fn new(device: &wgpu::Device, layouts: &Layouts, detail: &Detail) -> Self {
+    fn new(device: &wgpu::Device, layouts: &Layouts, detail: &Detail, crowded: bool) -> Self {
         let map = texture(
             device,
             Paint {
@@ -706,16 +722,32 @@ impl Shadows {
                     | wgpu::TextureUsages::TEXTURE_BINDING,
             },
         );
-        let layers = (0..detail.cascades as u32)
-            .map(|layer| {
-                map.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: layer,
-                    array_layer_count: Some(1),
-                    ..Default::default()
+        let each = |map: &wgpu::Texture| {
+            (0..detail.cascades as u32)
+                .map(|layer| {
+                    map.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_array_layer: layer,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
+        let side = if crowded { crowd::SHADOW } else { 1 };
+        let people = texture(
+            device,
+            Paint {
+                label: "kişilerin gölgesi",
+                size: (side, side),
+                layers: detail.cascades.max(2) as u32,
+                levels: 1,
+                samples: 1,
+                format: DEPTH,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+            },
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("gölge"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -723,10 +755,12 @@ impl Shadows {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let view = map.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+        let whole = |map: &wgpu::Texture| {
+            map.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            })
+        };
         let matrices = (0..detail.cascades)
             .map(|_| {
                 let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -745,14 +779,16 @@ impl Shadows {
             })
             .collect();
         Self {
-            layers,
+            layers: each(&map),
+            people: if crowded { each(&people) } else { Vec::new() },
             group: group(
                 device,
                 "gölge",
                 &layouts.shadow,
                 &[
-                    wgpu::BindingResource::TextureView(&view),
+                    wgpu::BindingResource::TextureView(&whole(&map)),
                     wgpu::BindingResource::Sampler(&sampler),
+                    wgpu::BindingResource::TextureView(&whole(&people)),
                 ],
             ),
             cascades: Vec::new(),
@@ -1023,9 +1059,12 @@ impl Renderer {
             ),
             atlas_group: atlas_group(&device, &layouts, &atlas, &drapes),
             atlas,
+            stage: None,
+            lines: None,
+            people_seen: false,
             drapes,
             pipelines: Pipelines::new(&device, &layouts, &detail),
-            shadows: Shadows::new(&device, &layouts, &detail),
+            shadows: Shadows::new(&device, &layouts, &detail, false),
             linear: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("yumuşak"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -1067,9 +1106,10 @@ impl Renderer {
         }
         self.layouts.behind = Layouts::new(&self.device, detail.samples).behind;
         self.pipelines = Pipelines::new(&self.device, &self.layouts, &detail);
-        self.shadows = Shadows::new(&self.device, &self.layouts, &detail);
+        self.shadows = Shadows::new(&self.device, &self.layouts, &detail, self.stage.is_some());
         self.targets = None;
         self.detail = detail;
+        self.lines = None;
     }
 
     fn bind_atlas(&mut self) {
@@ -1368,6 +1408,10 @@ impl Renderer {
             ));
             self.spare.clear();
         }
+        if self.stage.is_none() && !shot.crowd.is_empty() {
+            self.stage = Some(Stage::new(&self.device, &self.queue));
+            self.shadows = Shadows::new(&self.device, &self.layouts, &self.detail, true);
+        }
         let view = shot.view;
         let anchor = (view.eye / SIDE).floor() * SIDE;
 
@@ -1451,11 +1495,13 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.pieces, 0, bytes);
         self.sort_clear(&shown, view.eye);
+        let people = self.seat_people(shot, anchor, &planes);
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for i in (0..self.shadows.cascades.len()).filter(|i| redraw >> i & 1 == 1) {
             self.draw_shadow(&mut encoder, i, anchor, &slots, &far);
         }
+        self.people_shadows(&mut encoder, anchor, &people);
         let mut drawn = 0;
         let targets = self.targets.as_ref().expect("az önce kuruldu");
         let base = plain(&targets.base);
@@ -1512,6 +1558,11 @@ impl Renderer {
                 drawn += quads.end - quads.start;
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.draw_indexed(quads.start * 6..quads.end * 6, 0, draw.slot..draw.slot + 1);
+            }
+            if let (Some(stage), Some(lines)) = (&self.stage, &self.lines)
+                && !people.is_empty()
+            {
+                stage.draw(&mut pass, lines, &people);
             }
             pass.set_pipeline(&self.pipelines.sky);
             pass.draw(0..3, 0..1);
@@ -1628,6 +1679,64 @@ impl Renderer {
             size: full,
             index,
             done,
+        }
+    }
+
+    /// Kişilerin satırlarını yazar.
+    fn seat_people(&mut self, shot: &Shot, anchor: DVec3, planes: &[Vec4]) -> Rows {
+        self.people_seen = false;
+        let Some(stage) = &mut self.stage else {
+            return Rows::default();
+        };
+        if self.lines.is_none() {
+            let layouts = [
+                &self.layouts.globals,
+                &self.layouts.shadow,
+                &self.layouts.matrix,
+            ];
+            let head = head(&self.detail);
+            self.lines =
+                Some(stage.lines(&self.device, &head, &self.detail, layouts, [LIGHT, DEPTH]));
+        }
+        let eye = shot.view.eye;
+        let rows = stage.prepare(
+            &self.device,
+            &self.queue,
+            (shot.crowd, shot.time),
+            anchor,
+            eye,
+            |low, high| in_sight(planes, eye, (low, high)),
+        );
+        self.people_seen = !rows.is_empty();
+        rows
+    }
+
+    /// Kişilerin gölgesi her karede baştan çizilir; birkaç yüz dörtgendir.
+    fn people_shadows(&self, encoder: &mut wgpu::CommandEncoder, anchor: DVec3, people: &Rows) {
+        let (Some(stage), Some(lines)) = (&self.stage, &self.lines) else {
+            return;
+        };
+        for (i, cascade) in self.shadows.cascades.iter().enumerate() {
+            let Some(view) = self.shadows.people.get(i) else {
+                return;
+            };
+            let (buffer, bound) = &self.shadows.matrices[i];
+            let matrix = cascade.matrix(anchor);
+            self.queue.write_buffer(buffer, 0, bytes_of(&matrix));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("kişilerin gölgesi"),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(2, bound, &[]);
+            stage.draw_shadow(&mut pass, lines, people);
         }
     }
 
@@ -1873,7 +1982,10 @@ mod tests {
     #[test]
     fn shaders_translate_for_windows_and_mac() {
         for detail in &LEVELS {
-            for (name, source) in sources(detail) {
+            for (name, source) in sources(detail)
+                .into_iter()
+                .chain(crowd::sources(&head(detail)))
+            {
                 let module = front::wgsl::parse_str(&source)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
                 let info = valid::Validator::new(

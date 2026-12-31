@@ -155,6 +155,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         .route("/v1/plugins/{file}", get(plugin_icon))
         .route("/v1/items/{file}", get(item_icon))
         .route("/v1/faces/{file}", get(face))
+        .route("/v1/skins/{file}", get(skin))
         .with_state(api)
         .layer(middleware::from_fn(refuse_browsers))
 }
@@ -382,6 +383,27 @@ async fn face(
         return StatusCode::NOT_FOUND.into_response();
     };
     picture(api.service.face(name).await)
+}
+
+/// 64×64 görünüm. Kolların ince olduğunu `x-slim: 1` başlığı söyler.
+async fn skin(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(file): Path<String>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(name) = file.strip_suffix(".png") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(skin) = api.service.skin(name).await else {
+        return picture(None);
+    };
+    let mut answer = picture(Some(skin.png));
+    let slim = header::HeaderValue::from_static(if skin.slim { "1" } else { "0" });
+    answer.headers_mut().insert("x-slim", slim);
+    answer
 }
 
 async fn harm_picture(

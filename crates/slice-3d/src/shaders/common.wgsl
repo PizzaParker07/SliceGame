@@ -59,6 +59,12 @@ fn kept(per_block: f32, pixel: f32) -> f32 {
 }
 
 
+fn torch(level: f32) -> f32 {
+    // Kaynağa yakın hızla parlayan, uzakta yumuşakça sönen eğri.
+    let l = clamp(level, 0.0, 1.0);
+    return l * l * (0.35 + 0.65 * l * l) * 1.15;
+}
+
 // Güneşsiz, bulutsuz gök. Sis de buna erir, böylece ufukta çizgi olmaz.
 fn air(dir: vec3<f32>) -> vec3<f32> {
     let h = max(dir.y, 0.0);
