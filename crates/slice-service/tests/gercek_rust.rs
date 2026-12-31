@@ -597,3 +597,26 @@ fn the_real_server_knows_its_staff() {
         stop(&service, &mut events, &id).await;
     });
 }
+
+#[test]
+#[ignore = "gerçek sunucuyu açar"]
+fn the_real_server_restarts_as_planned() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        start(&service, &mut events, &id).await;
+        let soon = Ask::RestartIn {
+            server: id.clone(),
+            minutes: 1,
+        };
+        service.answer(soon).await.unwrap();
+        tokio::spawn(service.clone().keep_restarts());
+        let before = saved(&id);
+        until(&mut events, &id, |s| *s == State::Stopping).await;
+        until(&mut events, &id, |s| *s == State::Stopped).await;
+        assert!(saved(&id) > before, "dünya kaydedilmeden kapandı");
+        until(&mut events, &id, |s| matches!(s, State::Running { .. })).await;
+        stop(&service, &mut events, &id).await;
+    });
+}

@@ -127,6 +127,8 @@ pub struct Record {
     /// Oyundan en son okunanlar.
     #[serde(default)]
     pub rust_seen: slice_proto::RustSettings,
+    #[serde(default)]
+    pub upkeep: crate::restart::Upkeep,
 }
 
 fn paper() -> Software {
@@ -177,6 +179,8 @@ pub struct Data {
     pub steam: Option<bool>,
     /// Rust: sunucu en son yalnız bu bilgisayara açılarak mı başlatıldı?
     pub open_here: Option<bool>,
+    /// Süren yeniden başlatma sayımı.
+    pub count: crate::restart::Count,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -361,9 +365,9 @@ impl Instance {
         let version = (record.installed.as_ref().map(|i| &i.version)).or(record.wanted.as_ref());
         let version = version.filter(|version| !version.is_empty());
         Server {
-            restarts: None,
-            restart_at_ms: None,
-            alarms: Default::default(),
+            restarts: record.upkeep.restarts.clone(),
+            restart_at_ms: data.count.at(),
+            alarms: record.upkeep.alarms,
             id: self.id.clone(),
             name: record.name.clone(),
             game: record.game,
@@ -889,9 +893,6 @@ impl Service {
             }),
             Ask::Items { .. }
             | Ask::Give { .. }
-            | Ask::PlanRestarts { .. }
-            | Ask::RestartIn { .. }
-            | Ask::CancelRestart { .. }
             | Ask::StatsPast { .. }
             | Ask::SetAlarms { .. } => Err("Bu özellik henüz hazır değil.".into()),
             Ask::ReadPlugin { server, path } => self.read_plugin(&server, path).await,
@@ -976,6 +977,9 @@ impl Service {
             Ask::Start { server } => self.start(&self.instance(&server)?),
             Ask::Stop { server } => self.stop(&self.instance(&server)?, false),
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
+            Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
+            Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
+            Ask::CancelRestart { server } => self.cancel_restart(&server),
             Ask::Console { server, line } => self.console(&server, &line),
             Ask::History { server, limit } => {
                 let instance = self.instance(&server)?;
@@ -1045,6 +1049,7 @@ impl Service {
                 ..Default::default()
             },
             rust_seen: Default::default(),
+            upkeep: Default::default(),
         };
         let instance = Arc::new(Instance {
             id: id.clone(),
@@ -1141,6 +1146,7 @@ impl Service {
         (record.wipe_at, record.wipes) = (data.record.wipe_at, data.record.wipes);
         record.rust.clone_from(&data.record.rust);
         record.rust_seen.clone_from(&data.record.rust_seen);
+        record.upkeep.clone_from(&data.record.upkeep);
         instance.save(&record)?;
         data.record = record;
         let state = data.state.clone();
@@ -1722,6 +1728,7 @@ impl Data {
             outdated: None,
             steam: None,
             open_here: None,
+            count: Default::default(),
             invite_only: false,
             tps: None,
             restart: false,

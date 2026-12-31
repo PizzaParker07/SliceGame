@@ -4054,3 +4054,71 @@ async fn deeds_are_remembered() {
     let again = Service::open(config(&w.home.0, sources)).unwrap();
     assert_eq!(again.answer(ask).await, Ok(Reply::Deeds { deeds }));
 }
+
+#[tokio::test]
+async fn players_see_the_restart_coming() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    start(&mut w.client, &id).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let log = || fs::read_to_string(folder.join("komutlar.txt")).unwrap_or_default();
+    let plan = RestartPlan {
+        days: Vec::new(),
+        times: vec![(4, 0)],
+        warn: vec![5],
+        message: "\"Ara\" @a {dakika}".into(),
+    };
+    let set = Ask::PlanRestarts {
+        server: id.clone(),
+        plan: Some(plan),
+    };
+    assert_eq!(w.client.ask(set).await, Ok(Reply::Done));
+    let at = w.service.servers()[0].restart_at_ms.unwrap();
+    // Kimse yokken oyuna yazılmaz: `@a` hata yazdırırdı.
+    w.service.restarts_due(at - 300_000);
+    w.client.console(&id, "gir").await;
+    let joined = |event: &Event| match event {
+        Event::Players { players, .. } => (!players.is_empty()).then_some(()),
+        _ => None,
+    };
+    w.client.event(joined).await;
+    assert!(!log().contains("tellraw"));
+
+    for left in [10_000, 9_000, 8_000] {
+        w.service.restarts_due(at - left);
+    }
+    let shown = async |w: &mut World1, wanted: &str| {
+        w.client
+            .event(|event| match event {
+                Event::Line { line, .. } => {
+                    assert!(!line.text.contains("title"), "{line:?}");
+                    line.text.contains(wanted).then_some(())
+                }
+                _ => None,
+            })
+            .await;
+    };
+    shown(&mut w, "Duyuru: \"Ara\" @a 10 saniye").await;
+    w.client.console(&id, "son").await;
+    shown(&mut w, "komut: son").await;
+    let said = log();
+    assert!(
+        said.contains(r#"tellraw @a {"color":"gold","text":"\"Ara\" @a 10 saniye"}"#),
+        "{said}"
+    );
+    assert_eq!(said.matches("tellraw").count(), 1, "{said}");
+    for left in [10, 9, 8] {
+        assert!(
+            said.contains(&format!(
+                r#"title @a title {{"color":"gold","text":"{left}"}}"#
+            )),
+            "{said}"
+        );
+    }
+
+    w.service.restarts_due(at);
+    w.client.states(|s| *s == State::Stopped).await;
+    w.client
+        .states(|s| matches!(s, State::Running { .. }))
+        .await;
+}

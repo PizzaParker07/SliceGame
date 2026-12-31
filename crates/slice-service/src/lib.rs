@@ -31,6 +31,7 @@ mod plugwork;
 mod process;
 mod rcon;
 pub mod replace;
+mod restart;
 pub mod rules;
 mod rustdeath;
 mod rustmaps;
