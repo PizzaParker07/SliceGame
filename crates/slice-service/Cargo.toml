@@ -32,6 +32,8 @@ md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
 getrandom = "0.3"
+# Modem aramasının doğru ağ kartından çıkması için; tokio da bunu kullanır.
+socket2 = "0.6"
 # Tohum haritası çizilirken oyun sunucusu yavaşlamasın.
 thread-priority = "3"
 # Mojang profilindeki görünüm bilgisi; reqwest de bunu kullanır.
@@ -40,7 +42,7 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # gpui'nin çektiği 0.31, Linux'ta tek sürecin işlemci kullanımını hep 0 veriyor.
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["network", "system"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 # Sıfırlama takvimi: yerel saat ve yaz saati. Arayüz de bunu kullanır.
 jiff = "0.2"

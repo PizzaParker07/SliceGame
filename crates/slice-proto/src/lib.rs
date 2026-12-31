@@ -15,7 +15,7 @@ pub mod solid;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 9;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -178,6 +178,39 @@ pub struct Server {
     pub state: State,
 }
 
+/// Sunucuya nereden girilir. Dış bir hizmete sorulmaz; hepsi bu bilgisayardan ve modemden öğrenilir.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reach {
+    /// Evdeki ağda bu bilgisayarın adresi: "192.168.1.20". Ağ yoksa `None`.
+    pub home: Option<String>,
+    /// Modemin internetteki adresi. Modem söylemediyse ya da henüz sorulmadıysa `None`.
+    pub internet: Option<String>,
+    pub port: u16,
+    pub gate: Gate,
+}
+
+/// Modemdeki kapının durumu. Kapı yalnız kullanıcı isterse açılır ([`Ask::OpenGate`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gate {
+    /// İstenmedi.
+    Shut,
+    /// İstendi, sunucu açılınca açılacak.
+    Waiting,
+    Opening,
+    /// Modem portu açtı. Dışarıdan girilebildiği denenmiş değildir.
+    Open,
+    /// Modem bulunamadı ya da UPnP kapalı; port elle açılabilir.
+    NoAnswer,
+    /// Modemin kendisi de ortak bir adresin arkasında (CGNAT ya da ikinci modem): port açmak
+    /// yetmez, dışarıdan girilemez.
+    Shared,
+    /// Modem istemedi, port başkasında ya da güvenlik duvarı izin vermiyor.
+    Refused {
+        reason: String,
+    },
+}
+
 /// Rust sunucusunun ayarları. Okurken `None`: henüz bilinmiyor. Değiştirirken `None`: dokunma,
 /// boş yazı: sil. `only_here` dışındakiler açık sunucuda hemen geçerli olur.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -299,6 +332,16 @@ pub struct Position {
     pub z: f64,
 }
 
+/// Oyuncunun o anki yeri. Yalnızca yer değişince ve harita izlenirken gelir; saniyede en çok 10.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Move {
+    pub player: String,
+    #[serde(flatten)]
+    pub at: Position,
+    /// [`Player::yaw`] ile aynı.
+    pub yaw: Option<f32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GameMode {
@@ -314,6 +357,13 @@ pub struct Item {
     pub id: String,
     pub count: u32,
     pub slot: i32,
+}
+
+/// Bir yere konacak ya da orada görülen eşya.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stack {
+    pub id: String,
+    pub count: u32,
 }
 
 /// Bilinmeyen değer `None` olur; servis uydurmaz, arayüz o alanı göstermez.
@@ -960,6 +1010,17 @@ pub enum Ask {
         server: ServerId,
         alarms: Alarms,
     },
+    /// Adresler. Modeme yalnızca kapı istenmişse ya da `ask_router` ise sorulur.
+    Reach {
+        server: ServerId,
+        ask_router: bool,
+    },
+    /// Modemde sunucunun portunu aç ya da kapat. İstek kalıcıdır: sunucu her açıldığında açılır,
+    /// kapanınca kapatılır. Sonuç `Event::Reach` ile gelir.
+    OpenGate {
+        server: ServerId,
+        on: bool,
+    },
     /// Sunucunun yetkilileri. Minecraft'ta oyunun `ops.json`'ı.
     Staff {
         server: ServerId,
@@ -1023,6 +1084,23 @@ pub enum Ask {
     Inventory {
         server: ServerId,
         player: String,
+    },
+    /// Minecraft: oyuncunun `slot`'una koy; `None` boşaltır. Orada ne varsa yerine geçer. `was`:
+    /// arayüzün o yerde gördüğü; oyuncu o arada değiştirdiyse dokunulmaz, hata döner.
+    PutItem {
+        server: ServerId,
+        player: String,
+        slot: i32,
+        item: Option<Stack>,
+        was: Option<Stack>,
+    },
+    /// Minecraft: eşyayı bütün özellikleriyle (büyü, ad, içindekiler) taşır; `to` doluysa yer
+    /// değiştirirler. Hiçbir durumda eşya kaybolmaz: yapılamıyorsa hata döner.
+    MoveItem {
+        server: ServerId,
+        player: String,
+        from: i32,
+        to: i32,
     },
     Backups {
         server: ServerId,
@@ -1208,6 +1286,9 @@ pub enum Reply {
     StatsPast {
         points: Vec<StatPoint>,
     },
+    Reach {
+        reach: Reach,
+    },
     /// İstek kabul edildi. Durum değişikliği `Event::Server` ile gelir.
     Done,
     Servers {
@@ -1331,6 +1412,22 @@ pub enum Event {
     Deed {
         server: ServerId,
         deed: Deed,
+    },
+    Reach {
+        server: ServerId,
+        reach: Reach,
+    },
+    /// Bakılan oyuncunun çantası değişti. Oyunla canlı bağlantı varken gelir; yoksa
+    /// [`Ask::Inventory`] ile sorulur.
+    Inventory {
+        server: ServerId,
+        player: String,
+        items: Vec<Item>,
+    },
+    /// Yeri değişen oyuncular. Listede olmayan yerinde duruyordur.
+    Moves {
+        server: ServerId,
+        moves: Vec<Move>,
     },
     /// Eşik aşıldı (`on`) ya da geri dönüldü.
     Alarm {

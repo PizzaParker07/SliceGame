@@ -1,22 +1,26 @@
 //! SliceGame arka plan servisi: oyun sunucularını kurar, çalıştırır, izler ve
 //! arayüze `slice-proto` diliyle anlatır. Ayrıntılar: docs/mimari.md
 
+mod agent;
 mod allow;
 pub mod api;
 pub mod backup;
 pub mod carbon;
 mod carbonwork;
+pub mod card;
 pub mod console;
 pub mod deeds;
 mod facepunch;
 mod faces;
 pub mod files;
 mod flood;
+pub mod gate;
 mod gauge;
 mod give;
 pub mod harm;
 mod harmwork;
 mod hold;
+mod igd;
 pub mod install;
 mod itemlist;
 mod itempic;

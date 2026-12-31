@@ -4,7 +4,7 @@ members = ["crates/*", "tools/harita"]
 default-members = ["crates/slice-app", "crates/slice-service"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 publish = false
 

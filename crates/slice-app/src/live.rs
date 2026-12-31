@@ -5,9 +5,9 @@ use std::{collections::HashMap, time::SystemTime};
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Ban, Cause, Change, Death, Deed, Event, Game, GameMode, GameSettings, GameVersion, Harm,
-    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Recorder,
-    Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint, State, Stats,
-    Textures, Thing, Tile, ToClient, World,
+    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Reach,
+    Recorder, Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint, State,
+    Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -72,6 +72,7 @@ pub enum Wait {
     Reports,
     /// Yetki yazıldı; liste yeniden okunur.
     StaffSet,
+    Reach,
     StatsPast,
     Deeds,
     Bans,
@@ -117,6 +118,7 @@ pub struct Live {
     pub deeds: Vec<Deed>,
     pub bans: Vec<Ban>,
     pub stats_past: Option<Vec<StatPoint>>,
+    pub reach: Option<Reach>,
     /// Eşiği aşılan ölçümler, `AlarmKind` sırasıyla.
     pub alarmed: [bool; 2],
     /// Verilebilecek eşyalar; istenmediyse `None`.
@@ -250,6 +252,7 @@ impl Live {
             deeds: Vec::new(),
             bans: Vec::new(),
             stats_past: None,
+            reach: None,
             alarmed: [false; 2],
             items: None,
             boosts: None,
@@ -671,67 +674,69 @@ impl Shell {
                     *place = picture;
                 }
             }
-            News::Message(ToClient::Reply { id, reply }) => {
-                let wait = live.waits.remove(&id);
-                self.answered(wait, reply);
-            }
-            News::Message(ToClient::Failed { id, message }) => {
-                let wait = live.waits.remove(&id);
-                live.creating &= !matches!(wait, Some(Wait::Create));
-                if matches!(wait, Some(Wait::Find(..))) {
-                    live.plugins.looking = false;
+            News::Message(message) => match *message {
+                ToClient::Reply { id, reply } => {
+                    let wait = live.waits.remove(&id);
+                    self.answered(wait, reply);
                 }
-                if matches!(wait, Some(Wait::Harms)) {
-                    let reason = message.clone();
-                    self.take_harms(Recorder::Broken { reason }, Vec::new());
-                    return;
+                ToClient::Failed { id, message } => {
+                    let wait = live.waits.remove(&id);
+                    live.creating &= !matches!(wait, Some(Wait::Create));
+                    if matches!(wait, Some(Wait::Find(..))) {
+                        live.plugins.looking = false;
+                    }
+                    if matches!(wait, Some(Wait::Harms)) {
+                        let reason = message.clone();
+                        self.take_harms(Recorder::Broken { reason }, Vec::new());
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::PluginFile)) {
+                        live.mods.path = None;
+                    }
+                    if matches!(wait, Some(Wait::StatsPast)) {
+                        live.stats_past = Some(Vec::new());
+                    }
+                    if matches!(wait, Some(Wait::Items)) {
+                        live.items = Some(Vec::new());
+                    }
+                    // Yazılamayan ayarın gerçek hâli gösterilsin.
+                    if matches!(wait, Some(Wait::BoostSet)) {
+                        self.tell(message);
+                        self.ask_boosts();
+                        return;
+                    }
+                    if let Some(Wait::SettingsSaved(file)) = wait {
+                        self.tell(message);
+                        self.open_settings(file);
+                        return;
+                    }
+                    if let Some(Wait::Versions(software)) = wait {
+                        // Boş liste "alınamadı" demek; kullanıcı isteyince yeniden sorulur.
+                        live.versions.insert(software, Vec::new());
+                    }
+                    if matches!(wait, Some(Wait::Offer)) {
+                        live.plugins.wanted = None;
+                    }
+                    // Arka plan soruları kullanıcıyı ilgilendirmez.
+                    if matches!(
+                        wait,
+                        Some(
+                            Wait::Create
+                                | Wait::Find(..)
+                                | Wait::Offer
+                                | Wait::PluginFile
+                                | Wait::PluginSettings(_)
+                                | Wait::StaffSet
+                                | Wait::Given(_)
+                                | Wait::Other
+                        )
+                    ) {
+                        sound::play(Sound::Fail);
+                        self.tell(message);
+                    }
                 }
-                if matches!(wait, Some(Wait::PluginFile)) {
-                    live.mods.path = None;
-                }
-                if matches!(wait, Some(Wait::StatsPast)) {
-                    live.stats_past = Some(Vec::new());
-                }
-                if matches!(wait, Some(Wait::Items)) {
-                    live.items = Some(Vec::new());
-                }
-                // Yazılamayan ayarın gerçek hâli gösterilsin.
-                if matches!(wait, Some(Wait::BoostSet)) {
-                    self.tell(message);
-                    self.ask_boosts();
-                    return;
-                }
-                if let Some(Wait::SettingsSaved(file)) = wait {
-                    self.tell(message);
-                    self.open_settings(file);
-                    return;
-                }
-                if let Some(Wait::Versions(software)) = wait {
-                    // Boş liste "alınamadı" demek; kullanıcı isteyince yeniden sorulur.
-                    live.versions.insert(software, Vec::new());
-                }
-                if matches!(wait, Some(Wait::Offer)) {
-                    live.plugins.wanted = None;
-                }
-                // Arka plan soruları kullanıcıyı ilgilendirmez.
-                if matches!(
-                    wait,
-                    Some(
-                        Wait::Create
-                            | Wait::Find(..)
-                            | Wait::Offer
-                            | Wait::PluginFile
-                            | Wait::PluginSettings(_)
-                            | Wait::StaffSet
-                            | Wait::Given(_)
-                            | Wait::Other
-                    )
-                ) {
-                    sound::play(Sound::Fail);
-                    self.tell(message);
-                }
-            }
-            News::Message(ToClient::Event { event }) => self.happened(event),
+                ToClient::Event { event } => self.happened(event),
+            },
         }
     }
 
@@ -788,6 +793,7 @@ impl Shell {
                 self.name_gifts();
             }
             (Reply::Bans { bans }, Some(Wait::Bans)) => live.bans = bans,
+            (Reply::Reach { reach }, Some(Wait::Reach)) => live.reach = Some(reach),
             (Reply::StatsPast { points }, Some(Wait::StatsPast)) => live.stats_past = Some(points),
             (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),
             (Reply::Done, Some(Wait::Given(told))) => self.tell(told),
@@ -901,6 +907,16 @@ impl Shell {
             {
                 live.boosts = Some(modules);
             }
+            Event::Inventory {
+                server,
+                player,
+                items,
+            } if mine(&server) => {
+                if let Some(person) = self.people.iter_mut().find(|p| p.name == player) {
+                    fill_bags(person, items);
+                }
+            }
+            Event::Reach { server, reach } if mine(&server) => live.reach = Some(reach),
             Event::Alarm {
                 server,
                 kind,
@@ -1085,6 +1101,7 @@ impl Shell {
             live.deeds.clear();
             live.bans.clear();
             live.stats_past = None;
+            live.reach = None;
             live.alarmed = [false; 2];
             live.items = None;
             live.boosts = None;
@@ -1174,6 +1191,7 @@ impl Shell {
         }
         (0..if rust { 1 } else { 3 }).for_each(|dim| live.ask_map(dim));
         self.ask_staff();
+        self.ask_reach();
         if rust {
             self.dim = 0;
             self.ask_mods();
