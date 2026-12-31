@@ -17,7 +17,7 @@ enum Tag {
     /// Tohum 64 bittir, ondalığa çevrilirse bozulur.
     Int(i64),
     Float,
-    Text,
+    Text(String),
     List(Vec<Tag>),
     Map(BTreeMap<String, Tag>),
 }
@@ -69,7 +69,7 @@ impl Reader<'_> {
             4 => Tag::Int(i64::from_be_bytes(self.take()?)),
             5 => self.take::<4>().map(|_| Tag::Float)?,
             6 => self.take::<8>().map(|_| Tag::Float)?,
-            8 => self.text().map(|_| Tag::Text)?,
+            8 => Tag::Text(self.text()?),
             // Sayı dizileri ve listeler; uzunluğa güvenip yer ayrılmaz.
             7 | 9 | 11 | 12 => {
                 let kind = match kind {
@@ -118,6 +118,39 @@ fn read(path: &Path) -> Option<Tag> {
 /// Dünyanın ana dosyası; varlığı dünyanın kurulduğunu gösterir.
 pub fn file(world: &Path) -> PathBuf {
     world.join("level.dat")
+}
+
+/// Forge'un dünyaya kaydettiği eşya kimlikleri, 1.7 – 1.20.1. NeoForge'un yenileri ve Fabric
+/// kaydetmez: boş.
+pub fn forge_items(world: &Path) -> Vec<String> {
+    let Some(root) = read(&file(world)) else {
+        return Vec::new();
+    };
+    let own = root.get("fml").or_else(|| root.get("FML"));
+    let table = own.and_then(|own| own.get("Registries")).and_then(|all| {
+        let table = all
+            .get("minecraft:item")
+            .or_else(|| all.get("minecraft:items"));
+        table?.get("ids")
+    });
+    // 1.7: bloklar ve eşyalar tek listede, başlarında `\u{1}` ya da `\u{2}`.
+    let mixed = own.and_then(|own| own.get("ItemData"));
+    let entries = |list: Option<&Tag>| match list {
+        Some(Tag::List(list)) => list.clone(),
+        _ => Vec::new(),
+    };
+    let old = table.is_none();
+    let mut found: Vec<String> = (entries(table.or(mixed)).iter())
+        .filter_map(|entry| match entry.get("K")? {
+            Tag::Text(key) if old => key.strip_prefix('\u{2}').map(str::to_owned),
+            Tag::Text(key) => Some(key.clone()),
+            _ => None,
+        })
+        .filter(|id| crate::itemlist::valid_id(id))
+        .collect();
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// Doğuş noktası, blok. Dünya henüz yoksa ya da okunamıyorsa `None`.

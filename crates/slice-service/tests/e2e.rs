@@ -136,14 +136,22 @@ fn client_jar() -> Vec<u8> {
         "assets/minecraft/textures/item/apple.png",
         "assets/minecraft/textures/block/../../../../../kacak.png",
         "net/minecraft/Main.class",
+        "assets/minecraft/items/apple.json",
     ];
     let others = others.map(|name| (name.to_owned(), png.clone()));
-    for (name, body) in stone.into_iter().chain(others) {
+    let words = br#"{"item.minecraft.apple": "Apple", "block.minecraft.stone": "Stone"}"#;
+    let words = (
+        "assets/minecraft/lang/en_us.json".to_owned(),
+        words.to_vec(),
+    );
+    for (name, body) in stone.into_iter().chain(others).chain([words]) {
         zip.start_file(name, options).unwrap();
         zip.write_all(&body).unwrap();
     }
     zip.finish().unwrap().into_inner()
 }
+
+const TURKISH: &str = r#"{"item.minecraft.apple": "Elma"}"#;
 
 /// `corrupt` açıkken jar'ın içeriği özetiyle tutmaz, `newer` açıkken 10. yapı da vardır.
 async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
@@ -256,7 +264,15 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
                     .unwrap();
                 return std::future::ready(png.into_inner().into_response());
             }
+            "/cevirler.json" => {
+                let hash = files::hex(&sha1::Sha1::digest(TURKISH));
+                serde_json::json!({"objects": {"minecraft/lang/tr_tr.json": {"hash": hash}}})
+            }
+            path if path.ends_with(&files::hex(&sha1::Sha1::digest(TURKISH))) => {
+                return std::future::ready(TURKISH.into_response());
+            }
             "/26.3.json" => serde_json::json!({"javaVersion": {"majorVersion": 25},
+                "assetIndex": {"url": format!("{base}/cevirler.json")},
                 "downloads": {"server": {"url": format!("{base}/jar"), "size": JAR.len(),
                     "sha1": files::hex(&sha1::Sha1::digest(JAR))},
                     "client": {"url": format!("{base}/client.jar"), "size": client.len(),
@@ -297,6 +313,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         paper: root.clone(),
         mojang: root.clone(),
         mojang_files: root.clone(),
+        mojang_assets: root.clone(),
         adoptium: root.clone(),
         // Eklenti testleri kendi sahte Modrinth'ini kurar; ötekiler ağa çıkmasın.
         profiles: root.clone(),
@@ -4015,6 +4032,101 @@ async fn a_mod_is_added_from_a_file() {
     c.plugin_work().await.unwrap();
     assert_eq!(names(&mods), ["Benim-2.jar"]);
     assert_eq!(c.backups(&id).await[0].reason, BackupReason::BeforeUpdate);
+}
+
+#[tokio::test]
+async fn items_are_listed_and_given() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let list = Ask::Items { server: id.clone() };
+    w.corrupt.store(true, Ordering::SeqCst);
+    assert!(c.ask(list.clone()).await.is_err());
+    w.corrupt.store(false, Ordering::SeqCst);
+    let Ok(Reply::Items { items }) = c.ask(list.clone()).await else {
+        panic!("eşyalar gelmedi")
+    };
+    let apple = ItemKind {
+        id: "minecraft:apple".into(),
+        name: "Elma".into(),
+        alias: Some("Apple".into()),
+        stack: 64,
+    };
+    assert_eq!(items, [apple]);
+    // İkinci kez ağ gerekmez.
+    w.corrupt.store(true, Ordering::SeqCst);
+    assert_eq!(c.ask(list).await, Ok(Reply::Items { items }));
+
+    let give = |player: &str, item: &str, count| Ask::Give {
+        server: id.clone(),
+        player: player.into(),
+        item: item.into(),
+        count,
+    };
+    assert!(c.ask(give("Ali", "minecraft:apple", 1)).await.is_err());
+    w.corrupt.store(false, Ordering::SeqCst);
+    start(c, &id).await;
+    let away = c.ask(give("Ali", "minecraft:apple", 1)).await;
+    assert!(away.unwrap_err().contains("oyunda değil"));
+    c.console(&id, "gir").await;
+    c.event(|e| match e {
+        Event::Players { players, .. } => (!players.is_empty()).then_some(()),
+        _ => None,
+    })
+    .await;
+    c.done(give("ali", "minecraft:apple", 100)).await;
+    let unknown = c.ask(give("Ali", "dis:yok", 1)).await.unwrap_err();
+    assert!(unknown.contains("böyle bir eşya yok"), "{unknown}");
+    for (item, count) in [
+        ("minecraft:apple\nstop", 1),
+        ("minecraft:apple[a=b]", 1),
+        ("apple", 1),
+        ("minecraft:apple", 0),
+        ("minecraft:apple", 6401),
+    ] {
+        assert!(c.ask(give("Ali", item, count)).await.is_err(), "{item}");
+    }
+    let folder = w.home.0.join("servers").join(&id.0);
+    let typed = fs::read_to_string(folder.join("komutlar.txt")).unwrap();
+    let typed: Vec<&str> = typed.lines().filter(|l| l.starts_with("give")).collect();
+    assert_eq!(
+        typed,
+        ["give Ali minecraft:apple 100", "give Ali dis:yok 1"]
+    );
+    let Ok(Reply::Deeds { deeds }) = c.ask(Ask::Deeds { server: id.clone() }).await else {
+        panic!()
+    };
+    let told: Vec<_> = deeds.iter().map(|d| (d.kind, d.note.as_deref())).collect();
+    assert_eq!(told, [(DeedKind::Give, Some("100 minecraft:apple"))]);
+
+    // Modun simgesi kendi jar'ından gelir.
+    let mut jar = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let png = vanilla_block("stone", [0, 200, 200, 255])[0].1.clone();
+    let model =
+        br#"{"parent": "minecraft:item/generated", "textures": {"layer0": "dis:item/dis"}}"#;
+    for (name, body) in [
+        ("assets/dis/models/item/dis.json", &model[..]),
+        ("assets/dis/textures/item/dis.png", &png),
+    ] {
+        jar.start_file(name, options).unwrap();
+        jar.write_all(body).unwrap();
+    }
+    fs::create_dir(folder.join("mods")).unwrap();
+    let jar = jar.finish().unwrap().into_inner();
+    fs::write(folder.join("mods/dis.jar"), jar).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let icon = async |name: &str| {
+        let url = format!("http://{}/v1/items/{name}.png", w.address);
+        let got = client.get(url).bearer_auth(TOKEN).send().await.unwrap();
+        (got.status().as_u16(), got.bytes().await.unwrap())
+    };
+    let (status, png) = icon("dis:dis").await;
+    assert_eq!(status, 200);
+    let picture = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(picture.get_pixel(5, 5).0, [0, 200, 200, 255]);
+    assert_eq!(icon("dis:yok").await.0, 404);
+    assert_eq!(icon("dis:..%2F..%2Fa").await.0, 404);
 }
 
 /// Oyunda ve konsoldan yapılan işlemler geçmişe yazılır, servis kapanınca da durur.

@@ -910,6 +910,40 @@ async fn players_are_followed_and_can_be_thrown_out() {
     assert_eq!((at.x, at.z), (0.0, 300.0), "z güneye artmalı");
     assert_eq!(b.view(&id).version, "Rust 2638");
 
+    // Eşya listesi oyunun kendi dosyalarından; verince geçmişe yazılır.
+    let Ok(Reply::Items { items }) = b.service.answer(Ask::Items { server: id.clone() }).await
+    else {
+        panic!("eşyalar gelmedi");
+    };
+    assert_eq!(
+        (items[0].id.as_str(), items[0].name.as_str(), items[0].stack),
+        ("wood", "Wood", 1000)
+    );
+    let give = |player: &str, item: &str, count| Ask::Give {
+        server: id.clone(),
+        player: player.into(),
+        item: item.into(),
+        count,
+    };
+    let done = b.service.answer(give(ALI, "wood", 500)).await;
+    assert_eq!(done, Ok(Reply::Done));
+    for (player, item, count) in [
+        (ALI, "yok", 1),
+        (ALI, "wood", 6400),
+        (ALI, "wood", 0),
+        (ALI, "wood 1\nquit", 1),
+        ("76561198000000009", "wood", 1),
+    ] {
+        let refused = b.service.answer(give(player, item, count)).await;
+        assert!(refused.is_err(), "{player} {item} {count}");
+    }
+    let Ok(Reply::Deeds { deeds }) = b.service.answer(Ask::Deeds { server: id.clone() }).await
+    else {
+        panic!("geçmiş gelmedi");
+    };
+    let told: Vec<_> = deeds.iter().map(|d| (d.kind, d.note.as_deref())).collect();
+    assert_eq!(told, [(DeedKind::Give, Some("500 wood"))]);
+
     let stats = async {
         loop {
             if let Ok(Event::Stats { stats, .. }) = b.events.recv().await

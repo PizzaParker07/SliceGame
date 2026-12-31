@@ -549,10 +549,8 @@ enum Kind {
     Mod,
 }
 
-type Jar = zip::ZipArchive<io::BufReader<File>>;
-
 /// Jar'ın içindeki metin dosyası. Bildirilen boyuta güvenilmez, açılırken de sınırlanır.
-fn inside(jar: &mut Jar, name: &str) -> Option<String> {
+fn inside<R: Read + io::Seek>(jar: &mut zip::ZipArchive<R>, name: &str) -> Option<String> {
     let mut bytes = Vec::new();
     let entry = jar.by_name(name).ok()?;
     entry.take(MAX_MANIFEST).read_to_end(&mut bytes).ok()?;
@@ -600,6 +598,30 @@ fn manifest(path: &Path) -> Option<(Kind, Manifest)> {
     };
     // Kütüphanenin beklemediği bir bozukluk bütün listeyi düşürmesin.
     std::panic::catch_unwind(read).ok().flatten()
+}
+
+/// Jar'ın getirdiği modların kimlikleri. Yükleyicinin kendisi ve öteki jar'lar sayılmaz.
+pub(crate) fn mod_ids<R: Read + io::Seek>(jar: &mut zip::ZipArchive<R>) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Some(text) = inside(jar, "fabric.mod.json")
+        && let Ok(about) = serde_json::from_str::<serde_json::Value>(&text)
+    {
+        let also = about.get("provides").and_then(|list| list.as_array());
+        let all = about
+            .get("id")
+            .into_iter()
+            .chain(also.into_iter().flatten());
+        found.extend(all.filter_map(|id| id.as_str()).map(str::to_owned));
+    }
+    for name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        let about = inside(jar, name).and_then(|text| text.parse::<toml::Table>().ok());
+        let mods = about
+            .as_ref()
+            .and_then(|about| about.get("mods")?.as_array());
+        let ids = mods.into_iter().flatten().filter_map(|m| m.get("modId"));
+        found.extend(ids.filter_map(|id| id.as_str()).map(str::to_owned));
+    }
+    found
 }
 
 fn fabric(text: &str) -> Option<Manifest> {
