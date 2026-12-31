@@ -286,6 +286,7 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Give { .. }
                             | Ask::PutItem { .. }
                             | Ask::MoveItem { .. }
+                            | Ask::SetVitals { .. }
                             | Ask::Modules { .. }
                             | Ask::SetModules { .. },
                         ..

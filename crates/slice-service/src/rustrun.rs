@@ -24,7 +24,7 @@ use crate::{
     flood::Skipped,
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
-    rustdeath,
+    rustdeath, rustlive,
     rustmaps::data_folder,
     rustmapsource,
     rustplus::{self, Told},
@@ -184,6 +184,7 @@ fn spawn(
     args: &[OsString],
     carbon: Launch,
     wine: Option<&Wine>,
+    door: Option<OsString>,
 ) -> Result<tokio::process::Child> {
     let program = steam::program(game);
     let (mut command, extra) = match wine {
@@ -202,6 +203,7 @@ fn spawn(
         .args(args)
         .args(extra)
         .envs(carbon.env)
+        .envs(door.map(|door| (rustlive::DOOR, door)))
         .current_dir(place)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -238,6 +240,7 @@ impl Service {
         let end = supervise(instance, child, input, &access, self.config()).await;
         after.abort();
         instance.show_companion(None);
+        instance.agent.end();
         instance.forget();
         self.rest_wine().await;
         if end.spoiled {
@@ -325,7 +328,8 @@ impl Service {
             wine.prepare(self.web(), &mut show).await?;
         }
         instance.show_step("Oyun dosyaları yükleniyor");
-        let child = spawn(&place, &game, &args, carbon, wine.as_ref())?;
+        let door = instance.attach_rust(&game, wine.as_ref()).await;
+        let child = spawn(&place, &game, &args, carbon, wine.as_ref(), door)?;
         // Kilit bırakılmadan: kapanan başka sunucu Wine'ı bunun altından kapatmasın.
         instance.remember(child.id());
         Ok((child, access))
@@ -917,6 +921,7 @@ impl Watch<'_> {
             }
         }
         self.tracker.slow_info = self.instance.slow_pace();
+        self.tracker.follow(&self.instance.agent, Instant::now());
         for what in (self.tracker).questions(Instant::now(), self.instance.watched()) {
             if let Some((id, _)) = ROUTINE.iter().find(|(_, own)| *own == what) {
                 link.ask(*id, what.command());

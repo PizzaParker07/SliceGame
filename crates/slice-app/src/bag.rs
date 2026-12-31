@@ -604,7 +604,25 @@ impl Shell {
                     .bg(white(0.13))
                     .text_size(px(15.5))
                     .child(icon("magnifying-glass", 18., gpui::white()))
-                    .child(self.input(Field::Item, "Eşya ara", window, cx)),
+                    .child(self.input(Field::Item, "Eşya ara", window, cx))
+                    .when(!self.text(Field::Item).is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("wares-clear")
+                                .flex_none()
+                                .p(px(6.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .taps()
+                                .hover(|s| s.bg(white(0.2)))
+                                .tooltip(tip("Temizle"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.take_text(Field::Item);
+                                    cx.notify();
+                                }))
+                                .child(icon("x", 14., gpui::white())),
+                        )
+                    }),
             )
             .child(
                 div()

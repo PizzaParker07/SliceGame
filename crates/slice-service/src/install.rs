@@ -25,6 +25,8 @@ pub struct Sources {
     pub sessions: String,
     /// Görünüm dosyaları.
     pub skins: String,
+    /// Steam'in profil sayfaları.
+    pub steam_site: String,
     pub modrinth: String,
     /// Eklentiler ve simgeler yalnızca buradan iner.
     pub modrinth_files: String,
@@ -59,6 +61,7 @@ impl Default for Sources {
             profiles: "https://api.minecraftservices.com".into(),
             sessions: "https://sessionserver.mojang.com".into(),
             skins: "https://textures.minecraft.net".into(),
+            steam_site: "https://steamcommunity.com".into(),
             modrinth: "https://api.modrinth.com/v2".into(),
             modrinth_files: "https://cdn.modrinth.com".into(),
             fabric: "https://meta.fabricmc.net".into(),

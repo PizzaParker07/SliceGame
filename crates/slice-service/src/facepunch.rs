@@ -397,9 +397,6 @@ impl Service {
                 Some(Ok(Reply::Allowed { names: Vec::new() }))
             }
             Ask::Allow { server, .. } if rust(server) => no("Rust sunucusunda izin listesi yok."),
-            Ask::Inventory { server, .. } if rust(server) => {
-                no("Rust sunucusu oyuncunun eşyalarını söylemiyor.")
-            }
             Ask::Textures { server } if rust(server) => Some(Ok(Reply::Textures {
                 textures: Textures::Missing,
             })),
