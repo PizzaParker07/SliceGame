@@ -1,6 +1,10 @@
 //! Örnek Minecraft verisi. Servis bağlanınca bu dosya kalkacak.
 
+use std::time::Instant;
+
 use gpui::SharedString;
+use slice_3d::Track;
+use slice_proto::Position;
 
 use crate::{art::Thing, map::Spot};
 use Thing::*;
@@ -60,8 +64,8 @@ pub struct Person {
     /// Yeri biliniyor mu? Bilinmiyorsa haritada görünmez.
     pub placed: bool,
     pub height: f32,
-    /// Servisin son bildirdiği yer ve yön; 3B görünüm yürüyüşü bundan kendisi yumuşatır.
-    pub told: ([f64; 3], Option<f32>),
+    /// Bildirilen yerlerden çıkan yol; haritadaki simge de 3B'deki gövde de bunu izler.
+    pub track: Track,
     pub home: Spot,
     pub hearts: Option<usize>,
     pub food: Option<usize>,
@@ -76,6 +80,8 @@ pub struct Person {
     pub bag: Vec<Option<Stack>>,
     /// Baştan ayağa.
     pub armour: [Option<Stack>; 4],
+    /// Sol el.
+    pub left: Option<Stack>,
 }
 
 impl Person {
@@ -85,7 +91,7 @@ impl Person {
             dim: 0,
             placed: false,
             height: 64.0,
-            told: ([0.0, 64.0, 0.0], None),
+            track: Track::new([0.0, 64.0, 0.0], None, Instant::now()),
             home: (0.0, 0.0),
             hearts: None,
             food: None,
@@ -98,7 +104,30 @@ impl Person {
             hotbar: Default::default(),
             bag: vec![None; 27],
             armour: Default::default(),
+            left: None,
         }
+    }
+
+    /// Bildirilen yer. `live`: anlık akıştan; değilse iki saniyede bir gelen listeden. İlk
+    /// kez göründüyse ya da başka dünyaya geçtiyse `true`: yolu baştan başlar.
+    pub fn stand(&mut self, at: &Position, yaw: Option<f32>, live: bool, now: Instant) -> bool {
+        // Akış sürerken listedeki yer ve dünya daha eskidir.
+        if !live && self.placed && self.track.is_live(now) {
+            return false;
+        }
+        let (dim, spot) = (at.world as usize, [at.x, at.y, at.z]);
+        let fresh = !self.placed || self.dim != dim;
+        if fresh {
+            self.track = Track::new(spot, yaw, now);
+            self.height = at.y as f32;
+        }
+        if live {
+            self.track.go(spot, yaw, now);
+        } else {
+            self.track.report(spot, yaw, now);
+        }
+        (self.placed, self.dim) = (true, dim);
+        fresh
     }
 }
 
@@ -235,6 +264,31 @@ pub const BACKUPS: [(&str, &str, &str, Spot); 5] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_world_starts_a_new_path() {
+        use slice_proto::World;
+        use std::time::Duration;
+        let at = |world, x| Position {
+            world,
+            x,
+            y: 64.0,
+            z: 0.0,
+        };
+        let start = Instant::now();
+        let mut person = Person::stranger("Deniz");
+        assert!(person.stand(&at(World::Overworld, 800.0), None, false, start));
+        let later = |ms| start + Duration::from_millis(ms);
+        assert!(!person.stand(&at(World::Overworld, 800.4), None, true, later(500)));
+        // Kapıdan geçti: aradaki yol yürünmez.
+        assert!(person.stand(&at(World::Nether, 100.0), None, true, later(600)));
+        assert_eq!((person.dim, person.track.at(later(600)).at[0]), (1, 100.0));
+        // Geçişten önce okunmuş liste onu geri götürmez; akış susunca liste yine geçerlidir.
+        assert!(!person.stand(&at(World::Overworld, 800.4), None, false, later(700)));
+        assert_eq!(person.dim, 1);
+        assert!(person.stand(&at(World::Overworld, 790.0), None, false, later(9000)));
+        assert_eq!(person.dim, 0);
+    }
 
     #[test]
     fn items_get_the_closest_picture() {

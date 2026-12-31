@@ -13,7 +13,7 @@ use std::{
 
 use demo::Demo;
 use image::{Rgba, RgbaImage};
-use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Viewer, World};
+use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Track, Viewer, World};
 
 /// Yüzlerin yerini belli eden görünüm: önü sarı ve yüzlü, arkası mor, kişinin sağı kırmızı, solu
 /// mavi, üstü yeşil; şapkası ve ceketi delikli turkuaz.
@@ -99,8 +99,7 @@ fn main() {
     let skin = Arc::new(marked());
     let person = |id: u64, x: f64, z: f64, yaw: f32| Person {
         id,
-        at: [x, ground(x, z), z],
-        yaw: Some(yaw),
+        track: Track::new([x, ground(x, z), z], Some(yaw), Instant::now()),
         skin: None,
         slim: false,
         picked: false,
@@ -133,7 +132,7 @@ fn main() {
     ];
     // Evin içindeki, arkasındaki ve yolda yürüyen.
     let mut inside = person(12, -10.5, -3.0, 0.0);
-    inside.at[1] = 58.0;
+    inside.track = Track::new([-10.5, 58.0, -3.0], Some(0.0), Instant::now());
     let mut behind = person(13, 27.5, -1.5, 0.0);
     behind.picked = true;
     let village = vec![
@@ -155,6 +154,11 @@ fn main() {
         ),
         ("gece", village, pose(2.0, 8.0, 0.35, 0.32, 17.0), 0.02),
     ];
+    if names.iter().any(|n| n == "hareket") {
+        let start = [-6.0, ground(-6.0, 7.5), 7.5];
+        stroll(&viewer, &folder, start, pose(-0.5, 7.5, 0.0, 0.42, 8.0));
+        return;
+    }
     for (name, people, pose, hour) in shots {
         if !names.is_empty() && !names.iter().any(|n| n == name) {
             continue;
@@ -166,10 +170,11 @@ fn main() {
         viewer.set_quality(Quality::High);
         if name == "koy" {
             // Yürürken: haber gelmiş, yolun yarısındalar.
-            let mut next = people;
+            let (mut next, now) = (people, Instant::now());
             for p in &mut next[2..5] {
-                p.at[0] += 3.0;
-                p.yaw = None;
+                let [x, y, z] = p.track.told();
+                p.track = Track::new([x, y, z], None, now);
+                p.track.report([x + 3.0, y, z], None, now);
             }
             viewer.set_people(next);
             let start = Instant::now();
@@ -187,6 +192,58 @@ fn main() {
             }
         } else {
             save(settle(&viewer), &format!("{folder}/{name}.png"));
+        }
+    }
+}
+
+/// Saniyede on kez, sarsak aralıkla ve ara sıra kayıpla bildirilen koşu: kareler ve çizilen yer.
+/// Yolda bir kez zıplar.
+fn stroll(viewer: &Viewer, folder: &str, [x, y, z]: [f64; 3], pose: Pose) {
+    let mut track = Track::new([x, y, z], Some(-90.0), Instant::now());
+    let who = |track: &Track| Person {
+        id: 2,
+        track: track.clone(),
+        skin: Some(Arc::new(marked())),
+        slim: false,
+        picked: false,
+    };
+    let mut person = who(&track);
+    viewer.jump(pose);
+    viewer.set_people(vec![person.clone()]);
+    settle(viewer);
+    let start = Instant::now();
+    let late = [0, 30, 10, 45, 5, 25];
+    let (mut told, mut shot, mut last) = (0_u64, 0, x);
+    while told < 40 {
+        let due = told * 100 + late[told as usize % late.len()];
+        if start.elapsed() >= Duration::from_millis(due) {
+            if told % 9 != 5 {
+                let walked = (told as f64 * 0.1).min(3.0);
+                let leap = (walked - 1.2).clamp(0.0, 0.6) / 0.6;
+                let up = 1.25 * 4.0 * leap * (1.0 - leap);
+                let at = [x + walked * 4.3, y + up, z];
+                track.go(at, Some(-90.0), Instant::now());
+                person.track = track.clone();
+                viewer.set_people(vec![person.clone()]);
+            }
+            told += 1;
+        }
+        let Some(frame) = viewer.frame() else {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        let at = viewer.person_at(2).expect("sahnede");
+        let clock = start.elapsed().as_millis();
+        println!(
+            "{clock} ms: x {:.2} (+{:.2}) y {:.2}",
+            at[0],
+            at[0] - last,
+            at[1] - y
+        );
+        last = at[0];
+        if clock > 1150 && shot < 8 {
+            save(frame, &format!("{folder}/hareket-{shot}.png"));
+            shot += 1;
         }
     }
 }

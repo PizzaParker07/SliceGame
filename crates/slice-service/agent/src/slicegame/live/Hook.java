@@ -4,6 +4,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,8 +25,11 @@ public final class Hook {
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
     private static final Queue<String[]> MOVES = new ConcurrentLinkedQueue<>();
     private static final Map<String, String> PLACES = new HashMap<>();
+    private static final Set<String> WALKING = new HashSet<>();
 
     private static volatile boolean watched;
+    /** Hat koptu ya da bir şey ters gitti. */
+    private static volatile boolean silent;
     private static volatile String selected;
     private static Set<Spot> spots = new LinkedHashSet<>();
     private static Constructor<?> pos;
@@ -38,6 +42,15 @@ public final class Hook {
         watched = on;
     }
 
+    static void end() {
+        silent = true;
+        watched = false;
+        selected = null;
+        synchronized (Hook.class) {
+            spots.clear();
+        }
+    }
+
     static void select(String player) {
         selected = player;
     }
@@ -48,7 +61,7 @@ public final class Hook {
 
     /** {@code LevelChunk.setBlockState}'in başı; blok birazdan değişecek. */
     public static void block(Object chunk, Object at) {
-        if (!watched) return;
+        if (silent) return;
         try {
             Spot spot = new Spot(chunk, number(at, "getX"), number(at, "getY"), number(at, "getZ"));
             if (pos == null) pos = blockPos(at);
@@ -64,21 +77,18 @@ public final class Hook {
     public static void tick(Object server) {
         try {
             ticks++;
-            if (watched) blocks();
-            else forget();
+            // Bloklar uygulama kapalıyken de söylenir: açılınca harita doğru olsun.
+            if (!silent) blocks();
+            if (!watched && !PLACES.isEmpty()) {
+                // Yeniden bakılınca herkesin yeri baştan söylensin.
+                PLACES.clear();
+                WALKING.clear();
+            }
             for (String[] move; (move = MOVES.poll()) != null; ) swap(server, move);
             if (watched && ticks % 2 == 0) people(server);
             if (ticks % 4 == 0) bag(server);
         } catch (Throwable e) {
             fail("tick", e);
-        }
-    }
-
-    /** Bakan yok; yeniden bakılınca herkesin yeri baştan söylensin. */
-    private static void forget() {
-        PLACES.clear();
-        synchronized (Hook.class) {
-            spots.clear();
         }
     }
 
@@ -123,7 +133,10 @@ public final class Hook {
                 world(call(player, "level")), call(player, "getX"), call(player, "getY"),
                 call(player, "getZ"), call(player, "getYRot"));
             seen.put(name, place);
-            if (place.equals(PLACES.get(name))) continue;
+            boolean still = place.equals(PLACES.get(name));
+            // Durduğu yer bir kez daha söylenir: izleyen, yürüyüşü boşuna sürdürmesin.
+            if (still && !WALKING.remove(name)) continue;
+            if (!still) WALKING.add(name);
             Wire.send("P\t" + name + "\t" + place);
             moved = true;
         }
@@ -234,8 +247,7 @@ public final class Hook {
 
     /** Bir kez söylenir ve o kanca susar: aynı hata her tikte yinelenirdi. */
     private static void fail(String where, Throwable e) {
-        watched = false;
-        selected = null;
+        end();
         Wire.send("X\t" + where + "\t" + String.valueOf(e).replace('\n', ' ').replace('\t', ' '));
     }
 

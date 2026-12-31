@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use slice_proto::solid::Piece;
 use slice_proto::{Place, World};
@@ -21,6 +22,7 @@ use crate::guess::{self, Guess};
 use crate::guess_solid::Ground;
 use crate::nbt::Broken;
 use crate::numbers::Registry;
+use crate::overlay::{Overlay, Pending, Snapshot};
 use crate::places::Places;
 use crate::png_file;
 use crate::region::{self, Header, ReadError, Region, Stamp};
@@ -59,6 +61,8 @@ struct Kept {
 
 #[derive(Default)]
 struct State {
+    /// Diske yazılmamış bloklar.
+    live: Overlay,
     dir: PathBuf,
     regions: HashMap<At, Known>,
     /// Zoom başına karo → iz.
@@ -89,6 +93,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn blend(hash: u64, value: u64) -> u64 {
     let hash = (hash ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     hash ^ hash >> 29
+}
+
+/// Diskteki girdi ile bekleyen blokların birleşik izi.
+fn with_live(header: u64, serial: Option<u64>) -> u64 {
+    match serial {
+        Some(serial) if header != 0 => blend(header, serial).max(1),
+        _ => header,
+    }
+}
+
+/// Chunk'ın göründüğü zoom 0 karoları; komşu karoların gölgesini de etkiler.
+fn touched((x, z): At) -> impl Iterator<Item = At> {
+    let near = |v: i32| [v - draw::MARGIN, v + draw::MARGIN].map(|v| v.div_euclid(CHUNKS));
+    let ([x0, x1], [z0, z1]) = (near(x), near(z));
+    (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x, z)))
 }
 
 fn region_of((x, z): At) -> At {
@@ -312,33 +331,38 @@ impl Dimension {
 
         // Yeniden kaydedilen chunk'ların çoğunda görünen bir şey değişmez (otomatik kayıt).
         // Yüzeyi bellekte olanları karşılaştır ki karoları boşuna çizilmesin.
+        // Bekleyen bloğu olan chunk da okunur: diske geçenler bırakılacak.
         let mut again = Vec::new();
         {
-            let state = lock(&self.state);
+            let mut state = lock(&self.state);
+            let state = &mut *state;
             for (at, (_, region)) in &fresh {
                 let Some(known) = state.regions.get(at) else {
                     continue;
                 };
                 for i in 0..1024 {
                     let chunk = (at.0 * 32 + i as i32 % 32, at.1 * 32 + i as i32 / 32);
+                    let kept = state.surfaces.get(&chunk).map(|k| k.surface.clone());
+                    let waits = state.live.serial(chunk).is_some();
                     if region.header[i] != 0
                         && region.header[i] != known.header[i]
-                        && let Some(kept) = state.surfaces.get(&chunk)
+                        && (kept.is_some() || waits)
                     {
-                        again.push((chunk, kept.surface.clone()));
+                        again.push((chunk, kept));
                     }
                 }
             }
         }
-        let mut same = HashSet::new();
+        let mut same = HashMap::new();
         let mut reread = Vec::new();
         for (chunk, old) in again {
             let (_, region) = fresh.get_mut(&region_of(chunk)).expect("yukarıda bulundu");
-            if let Ok(Some(surface)) = self.load(region, chunk) {
-                if surface == *old {
-                    same.insert(chunk);
+            let header = region.header[region::index(chunk)];
+            if let Ok(Some((surface, serial))) = self.load(region, chunk, Some(header as u32)) {
+                if old.is_some_and(|old| surface == *old) {
+                    same.insert(chunk, serial);
                 }
-                reread.push((chunk, region.header[region::index(chunk)], surface));
+                reread.push((chunk, with_live(header, serial), surface));
             }
         }
 
@@ -346,14 +370,7 @@ impl Dimension {
         let state = &mut *state;
         state.dir = dir;
         let mut dirty: HashSet<At> = HashSet::new();
-        let mut touch = |chunk: At| {
-            // Chunk, komşu karoların gölgesini de etkiler.
-            for x in (chunk.0 - draw::MARGIN)..=(chunk.0 + draw::MARGIN) {
-                for z in (chunk.1 - draw::MARGIN)..=(chunk.1 + draw::MARGIN) {
-                    dirty.insert((x.div_euclid(CHUNKS), z.div_euclid(CHUNKS)));
-                }
-            }
-        };
+        let mut touch = |chunk: At| dirty.extend(touched(chunk));
         let place = |at: At, i: usize| (at.0 * 32 + i as i32 % 32, at.1 * 32 + i as i32 / 32);
 
         let gone: Vec<At> = state.regions.keys().copied().collect();
@@ -371,10 +388,16 @@ impl Dimension {
                 let old = known.map_or((0, 0), |k| (k.header[i], k.prints[i]));
                 if region.header[i] == old.0 {
                     prints[i] = old.1;
-                } else if same.contains(&place(at, i)) {
+                } else if same
+                    .get(&place(at, i))
+                    // Karşılaştırmadan beri yeni blok geldiyse artık aynı değildir.
+                    .is_some_and(|serial| *serial == state.live.serial(place(at, i)))
+                {
                     prints[i] = old.1;
                     state.surfaces.remove(&place(at, i));
                 } else {
+                    let live = state.live.serial(place(at, i));
+                    prints[i] = with_live(prints[i], live);
                     touch(place(at, i));
                     state.surfaces.remove(&place(at, i));
                 }
@@ -387,9 +410,25 @@ impl Dimension {
             state.regions.insert(at, known);
         }
         for (chunk, entry, surface) in reread {
-            state.keep(chunk, entry, Arc::new(surface));
+            if state.entry(chunk) == entry {
+                state.keep(chunk, entry, Arc::new(surface));
+            }
         }
         state.reprint(dirty)
+    }
+
+    // ---- Diske yazılmamış bloklar ----
+
+    pub fn overlay(&self, changes: &[BlockChange], when: SystemTime) -> Vec<(u8, At)> {
+        let mut state = lock(&self.state);
+        let changed = state.live.put(changes, when);
+        state.renew(changed)
+    }
+
+    pub fn clear_overlay(&self) -> Vec<(u8, At)> {
+        let mut state = lock(&self.state);
+        let changed = state.live.clear();
+        state.renew(changed)
     }
 
     // ---- Karo ----
@@ -535,11 +574,13 @@ impl Dimension {
             state.dir.clone()
         };
         let (fresh, whole) = read_chunks(&dir, missing, |region, chunk| {
-            Ok(self.load(region, chunk)?.map(Arc::new))
+            let found = self.load(region, chunk, None)?;
+            Ok(found.map(|(surface, serial)| (serial, Arc::new(surface))))
         });
 
         let mut state = lock(&self.state);
-        for (chunk, entry, surface) in fresh {
+        for (chunk, header, (serial, surface)) in fresh {
+            let entry = with_live(header, serial);
             // Son yenilemeden yeni olanı saklama: yenileme eskisiyle karşılaştırdığını sanır.
             if state.entry(chunk) == entry {
                 state.keep(chunk, entry, surface.clone());
@@ -553,14 +594,31 @@ impl Dimension {
         lock(&self.state).registry.clone()
     }
 
-    fn load(&self, region: &mut Region, chunk: At) -> Result<Option<Surface>, ReadError> {
+    /// Bekleyen bloklarla birlikte yüzey ve hangi hâllerinin konduğu. `written`: chunk yeni
+    /// yazılmış, artık diskte de olanlar önce bırakılır.
+    fn load(
+        &self,
+        region: &mut Region,
+        chunk: At,
+        written: Option<u32>,
+    ) -> Result<Option<(Surface, Option<u64>)>, ReadError> {
         let registry = self.registry();
         let Some(bytes) = region.chunk(chunk)? else {
             return Ok(None);
         };
         let read = || {
-            let chunk = surface::read(&bytes, chunk, self.kind, &registry)?;
-            chunk.map(|c| c.surface(&Edits::new())).transpose()
+            let Some(disk) = surface::read(&bytes, chunk, self.kind, &registry)? else {
+                return Ok(None);
+            };
+            let live = {
+                let mut state = lock(&self.state);
+                if let Some(written) = written {
+                    state.live.settle(chunk, &disk, written);
+                }
+                state.live.snapshot(chunk)
+            };
+            let (serial, edits) = live.map_or((None, Arc::default()), |(s, e)| (Some(s), e));
+            Ok(Some((disk.surface(&edits)?, serial)))
         };
         read().map_err(|_: Broken| ReadError::Broken)
     }
@@ -642,6 +700,14 @@ impl Dimension {
         let registry = self.registry();
         let dir = region_dir(&self.world, self.kind);
         let corner = (x * 2 - 1, z * 2 - 1);
+        // Diskten önce alınır: arada bırakılan blok zaten okunacak dosyadadır.
+        let live: [Option<Snapshot>; 16] = {
+            let state = lock(&self.state);
+            std::array::from_fn(|i| {
+                let i = i as i32;
+                state.live.snapshot((corner.0 + i % 4, corner.1 + i / 4))
+            })
+        };
         let load = |region: &mut Region, at: At| {
             let Some(bytes) = region.chunk(at)? else {
                 return Ok(None);
@@ -675,13 +741,17 @@ impl Dimension {
             }
             _ => None,
         };
+        // Tahmini chunk'a konmaz: arazisi başka olabilir.
+        let live = Pending::new(&std::array::from_fn(|i| {
+            live[i].clone().filter(|_| chunks[i].is_some())
+        }));
         let blocks = ground.as_ref().map(Ground::palette);
         if let (Some(ground), Some(blocks)) = (&ground, &blocks) {
             for (i, chunk) in chunks.iter_mut().enumerate() {
                 chunk.get_or_insert_with(|| ground.chunk(i, blocks));
             }
         }
-        solid::piece(&chunks, self.kind, atlas)
+        solid::piece(&chunks, &live, self.kind, atlas)
     }
 
     // ---- Sahne ----
@@ -825,9 +895,28 @@ impl State {
         self.levels.get(zoom as usize)?.get(&at).copied()
     }
 
+    /// Chunk'ın diskteki ve üstüne konanlarla birlikte hâli; chunk yoksa 0.
     fn entry(&self, chunk: At) -> u64 {
         let known = self.regions.get(&region_of(chunk));
-        known.map_or(0, |known| known.header[region::index(chunk)])
+        let header = known.map_or(0, |known| known.header[region::index(chunk)]);
+        with_live(header, self.live.serial(chunk))
+    }
+
+    /// Bekleyen blokları değişen chunk'ların izlerini ve karolarını yeniler.
+    fn renew(&mut self, chunks: impl IntoIterator<Item = At>) -> Vec<(u8, At)> {
+        let mut dirty = HashSet::new();
+        for chunk in chunks {
+            let entry = self.entry(chunk);
+            if entry == 0 {
+                continue;
+            }
+            if let Some(known) = self.regions.get_mut(&region_of(chunk)) {
+                known.prints[region::index(chunk)] = entry;
+            }
+            self.surfaces.remove(&chunk);
+            dirty.extend(touched(chunk));
+        }
+        self.reprint(dirty)
     }
 
     fn surface(&mut self, chunk: At) -> Option<Arc<Surface>> {

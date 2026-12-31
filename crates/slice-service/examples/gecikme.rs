@@ -124,7 +124,8 @@ async fn main() -> Result<(), Failure> {
         }
     }
 
-    println!("adım               disk     haber    parça");
+    // İstek: haberden parçanın indirilmesine kadar. Arayüz buna kendi karelerini ekler.
+    println!("adım               disk     haber    istek    parça");
     // İkinci adım ilkinin ardından, 10 sn dolmadan gelir: oyunun aynı chunk'ı bekletmesi ölçülür.
     for (step, block) in ["gold_block", "air", "oak_log", "air"].iter().enumerate() {
         // Önceki adımın geç gelen haberi bu adımınki sanılmasın.
@@ -146,7 +147,12 @@ async fn main() -> Result<(), Failure> {
         let start = Instant::now();
         let (mut disk, mut news, mut shown) = (None, None, None);
         let mut looked = Instant::now();
-        while shown.is_none() && start.elapsed() < PATIENCE {
+        // Haber geldi ama parça aynı: birkaç saniye daha bak, sonra adımı bitir.
+        let mut same = None::<Instant>;
+        while shown.is_none()
+            && start.elapsed() < PATIENCE
+            && same.is_none_or(|at| at.elapsed() < Duration::from_secs(5))
+        {
             if looked.elapsed() > Duration::from_secs(15) {
                 looked = Instant::now();
                 get("look".into()).await?;
@@ -171,18 +177,27 @@ async fn main() -> Result<(), Failure> {
             }
             let heard = start.elapsed();
             let now = piece().await?;
+            news.get_or_insert(heard);
             if now != last {
                 (news, shown) = (Some(heard), Some(start.elapsed()));
+            } else if same.is_none() {
+                same = Some(Instant::now());
             }
         }
         let text = |at: Option<Duration>| {
-            at.map_or("-".into(), |at| format!("{:.1} sn", at.as_secs_f32()))
+            at.map_or("-".into(), |at| format!("{:.2} sn", at.as_secs_f32()))
         };
         println!(
-            "{step}. {block:<12} {:>8} {:>8} {:>8}",
+            "{step}. {block:<12} {:>8} {:>8} {:>8} {:>8}{}",
             text(disk),
             text(news),
-            text(shown)
+            text(shown.zip(news).map(|(shown, news)| shown - news)),
+            text(shown),
+            if same.is_some() && shown.is_none() {
+                "  parça aynı (yer görünmüyor olabilir)"
+            } else {
+                ""
+            }
         );
         if step == 1 {
             tokio::time::sleep(Duration::from_secs(12)).await;

@@ -25,6 +25,7 @@ mod guess_solid;
 mod model;
 mod nbt;
 mod numbers;
+mod overlay;
 mod places;
 mod png_file;
 mod region;
@@ -37,6 +38,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::SystemTime;
 
 pub use atlas::Atlas;
 pub use guess::{Guess, GuessColumn, VOID, guess_tile};
@@ -190,6 +192,31 @@ impl Map {
         let each = self.dimensions.iter().zip(WORLDS);
         each.flat_map(|(dimension, world)| {
             let changed = dimension.refresh().into_iter();
+            changed.map(move |(zoom, (x, z))| Tile { world, zoom, x, z })
+        })
+        .collect()
+    }
+
+    /// Oyunun belleğinde değişen ama belki henüz diske yazılmayan bloklar. Bundan sonra karolar,
+    /// 3B parçalar ve kimlikleri (`stamp`...) bunları diskin üstüne konmuş görür. Değişen karoları
+    /// bütün zoom'larıyla döndürür, bir şey çizmez.
+    ///
+    /// `when`: değişikliğin anı. Blok, chunk ondan sonra yazılınca (ya da diskte aynısı görününce)
+    /// [`Map::refresh`] içinde bırakılır. Dünya başına en çok 200.000 blok tutulur, taşınca en
+    /// eskiler atılır. Diskte hiç olmayan chunk'takiler, chunk yazılınca görünür.
+    pub fn overlay(&self, world: World, changes: &[BlockChange], when: SystemTime) -> Vec<Tile> {
+        let changed = self.dimension(world).overlay(changes, when).into_iter();
+        changed
+            .map(|(zoom, (x, z))| Tile { world, zoom, x, z })
+            .collect()
+    }
+
+    /// Bekleyen bütün blokları bırakır (sunucu kapandı): yalnız diske güvenilir. Değişen karoları
+    /// döndürür.
+    pub fn clear_overlay(&self) -> Vec<Tile> {
+        let each = self.dimensions.iter().zip(WORLDS);
+        each.flat_map(|(dimension, world)| {
+            let changed = dimension.clear_overlay().into_iter();
             changed.map(move |(zoom, (x, z))| Tile { world, zoom, x, z })
         })
         .collect()

@@ -61,8 +61,35 @@ pub fn badge(i: usize) -> Picture {
     crisp(&grid, 14)
 }
 
-/// 8×8 oyuncu yüzü.
+/// Yüzünü bilmediğimiz oyuncunun simgesi.
 pub fn face(i: usize) -> Picture {
+    crisp(&features(i).0, 14)
+}
+
+/// Aynı oyuncunun 3B'deki görünümü: yüzü simgesindekidir, saçı ve teni ona uyar.
+pub fn figure(i: usize) -> RgbaImage {
+    let (face, [skin, hair], long, band) = features(i);
+    let paint = |hex: u32| {
+        let [r, g, b, _] = rgba(hex).0;
+        [r, g, b]
+    };
+    let mut body = slice_3d::outfit(i, paint(skin), paint(hair));
+    imageops::replace(&mut body, &face, 8, 8);
+    // Başın iki yanı ve arkası: uzun saç aşağı iner, bant çepeçevre dolanır.
+    for (x, y) in (8..16).flat_map(|y| (0..32).map(move |x| (x, y))) {
+        let color = match (x, y) {
+            (8..16, _) => continue,
+            (_, 10) if band => 0xE23B3B,
+            (0..8 | 16..24, _) if long && y < 15 => hair,
+            _ => continue,
+        };
+        body.put_pixel(x, y, rgba(color));
+    }
+    body
+}
+
+/// 8×8 yüz; ten ve saç rengi, uzun saçlı mı, bantlı mı.
+fn features(i: usize) -> (RgbaImage, [u32; 2], bool, bool) {
     const SKIN: [u32; 5] = [0xF0C39A, 0xD9A077, 0xB9784F, 0x8A5636, 0xF7D5B5];
     const HAIR: [u32; 8] = [
         0x3B2414, 0x1D1A1A, 0xA8642A, 0xD8B04A, 0xB8341F, 0x5F3F8F, 0x2A5F8F, 0xE6E0D6,
@@ -90,7 +117,7 @@ pub fn face(i: usize) -> Picture {
     });
     let mut face = face;
     face.pixels_mut().for_each(|p| p.0[3] = 255);
-    crisp(&face, 14)
+    (face, [skin, hair], long, band)
 }
 
 fn sprite(rows: &[&str], colors: &[(char, u32)]) -> Picture {
@@ -378,6 +405,21 @@ pub fn frosted(map: &RgbaImage) -> Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_body_wears_the_face_of_the_icon() {
+        for i in 0..40 {
+            let (body, (face, [skin, hair], ..)) = (figure(i), features(i));
+            assert_eq!(body.dimensions(), (64, 64));
+            assert_eq!(*imageops::crop_imm(&body, 8, 8, 8, 8).to_image(), *face);
+            // Tepesi saç, eli ten renginde (hafif tonla).
+            let near = |x: u32, y: u32, hex: u32| {
+                let (a, b) = (body.get_pixel(x, y).0, rgba(hex).0);
+                (0..3).all(|c| a[c].abs_diff(b[c]) < 16)
+            };
+            assert!(near(12, 4, hair) && near(45, 30, skin), "{i}");
+        }
+    }
 
     #[test]
     fn every_thing_has_a_picture() {

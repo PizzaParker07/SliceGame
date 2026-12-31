@@ -1,6 +1,10 @@
 //! Haritanın 3B hâli: aynı yere yumuşakça inilir, uçulur, oyuncular üstünde görünür.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, Context, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
@@ -10,14 +14,15 @@ use slice_3d::{Person, Quality, Size, Steer, Viewer, World as Sky};
 use slice_proto::{Ask, ServerId, Textures, Tile, World, solid::Piece};
 
 use crate::{
-    art::Picture,
+    art::{Picture, figure},
     icons::icon,
     link::{Link, Skin},
-    live::{Status, WORLDS, older},
+    live::{Status, WORLDS, older, seed},
     map::Spot,
     motion::rise,
     shell::Shell,
     sound::{self, Sound, Taps},
+    tiles::CLOSE,
     ui::{LIME, bar, bold, c, pill, soft, tip, white},
 };
 
@@ -60,6 +65,10 @@ pub struct Deep {
     pub retry: u32,
     /// Oyuncuların görünümleri; `Err`: yok ya da yolda, o turdan sonra yeniden sorulur.
     skins: HashMap<SharedString, Result<Skin, u32>>,
+    /// Görünümü olmayanlara çizdiklerimiz; yüzleri simgelerindekiyle aynıdır.
+    figures: HashMap<SharedString, Arc<image::RgbaImage>>,
+    /// Kareler art arda geliyor: bu ana kadar ekran her tazelenişte bakar.
+    awake: Instant,
 }
 
 fn sky(world: World) -> Sky {
@@ -92,15 +101,30 @@ fn pieces(tile: Tile) -> impl Iterator<Item = (i32, i32)> {
     (0..side * side).map(move |i| (x + i % side, z + i / side))
 }
 
+/// Haberdeki karoların eskittiği parçalar. Az önce değişen bloklarda parçalar tek tek yazar; ufuk
+/// o zaman beklemez, uzak zoom'ların seyrek haberiyle yenilenir.
+fn changed(tiles: &[Tile]) -> HashSet<Spotted> {
+    let precise = tiles.iter().any(|t| t.zoom == CLOSE);
+    let each = tiles.iter().flat_map(|tile| -> Vec<Spotted> {
+        let far = ((tile.x, tile.z), true);
+        match tile.zoom {
+            CLOSE => vec![((tile.x, tile.z), false)],
+            0 if precise => Vec::new(),
+            0 => pieces(*tile).map(|at| (at, false)).chain([far]).collect(),
+            1 => (0..4)
+                .map(|i| ((tile.x * 2 + i % 2, tile.z * 2 + i / 2), true))
+                .collect(),
+            _ => Vec::new(),
+        }
+    });
+    each.collect()
+}
+
 impl Deep {
     /// Karolar değişince üstlerindeki parçalar yeniden istenir.
     pub fn stale(&mut self, world: World, tiles: &[Tile]) {
         if world == self.world {
-            let near = tiles.iter().filter(|t| t.zoom == 0);
-            for tile in near {
-                self.queue.stale.extend(pieces(*tile).map(|at| (at, false)));
-                self.queue.stale.insert(((tile.x, tile.z), true));
-            }
+            self.queue.stale.extend(changed(tiles));
         }
     }
 
@@ -163,6 +187,11 @@ impl Deep {
             self.queue = Queue::default();
             self.viewer.set_atlas(atlas);
         }
+    }
+
+    /// Ekranın çizilmesini gerektiren bir şey var mı?
+    pub fn has_news(&self) -> bool {
+        self.leaving || self.viewer.has_news()
     }
 
     pub fn new_textures(&mut self) {
@@ -355,6 +384,8 @@ impl Shell {
             waiting: true,
             retry: u32::MAX,
             skins: HashMap::new(),
+            figures: HashMap::new(),
+            awake: Instant::now(),
         });
         window.focus(&self.wings, cx);
         sound::play(Sound::Open);
@@ -393,7 +424,8 @@ impl Shell {
         }
     }
 
-    /// Her karede: yeni resmi alır, eksik parçaları ister. Çizim sürecekse `true`.
+    /// Her karede: yeni resmi alır, eksik parçaları ister. Sonraki tazelenişte de bakılacaksa
+    /// `true`; durgun görünümü `has_news` uyandırır.
     pub fn deep_step(&mut self, window: &Window) -> bool {
         let (area, turn) = (self.area, self.turn);
         let Some(live) = &mut self.live else {
@@ -423,6 +455,9 @@ impl Shell {
         }
         if let Some(frame) = deep.viewer.frame() {
             done |= deep.leaving && !frame.gliding;
+            if frame.moving {
+                deep.awake = Instant::now() + Duration::from_millis(250);
+            }
             let new = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(frame.image)]));
             if let Some((center, per_pixel, late)) = deep.landing {
                 if deep.viewer.loaded_near() > 0.9 || turn > late {
@@ -447,12 +482,11 @@ impl Shell {
             }
             deep.ask(&live.link, turn);
         }
-        self.deep_people();
-        true
+        live.deep.as_ref().is_some_and(|d| d.awake > Instant::now())
     }
 
     /// Bu dünyadaki oyuncuları gövdeleriyle gösterir. Liste değişmediyse görünüm bir şey yapmaz.
-    fn deep_people(&mut self) {
+    pub fn deep_people(&mut self) {
         let (rust, turn) = (self.on_rust(), self.turn);
         let who: Vec<usize> = self.online().collect();
         let Some(live) = &mut self.live else { return };
@@ -467,12 +501,19 @@ impl Shell {
             let skin = (!rust)
                 .then(|| deep.skin_of(&live.link, &person.name, turn))
                 .flatten();
+            let slim = skin.as_ref().is_some_and(|s| s.1);
+            let drawn = || {
+                let figures = &mut deep.figures;
+                let place = figures.entry(person.name.clone());
+                let figure = place.or_insert_with(|| Arc::new(figure(seed(&person.name))));
+                figure.clone()
+            };
+            let skin = skin.map(|s| s.0);
             people.push(Person {
                 id: i as u64,
-                at: person.told.0,
-                yaw: person.told.1,
-                slim: skin.as_ref().is_some_and(|s| s.1),
-                skin: skin.map(|s| s.0),
+                track: person.track.clone(),
+                slim,
+                skin: skin.or_else(|| (!rust).then(drawn)),
                 picked: self.selected == Some(i),
             });
         }
@@ -764,7 +805,7 @@ mod tests {
     }
 
     /// Karo haberi gelince 16 yakın ve 1 uzak parça; hepsi ekranda.
-    fn changed(queue: &mut Queue, tile: Tile) {
+    fn mark(queue: &mut Queue, tile: Tile) {
         queue.stale.extend(pieces(tile).map(|at| (at, false)));
         queue.stale.insert(((tile.x, tile.z), true));
     }
@@ -777,7 +818,7 @@ mod tests {
             x: 0,
             z: 0,
         };
-        changed(&mut queue, tile);
+        mark(&mut queue, tile);
         // Bakılan yer karonun güneydoğusunda: (3, 3) parçası.
         let eye = [110.0, 110.0];
         let first = queue.next(std::iter::empty(), |_| true, eye, 1);
@@ -820,7 +861,7 @@ mod tests {
     #[test]
     fn changes_and_new_places_share_the_road() {
         let mut queue = Queue::default();
-        changed(
+        mark(
             &mut queue,
             Tile {
                 zoom: 0,
@@ -836,7 +877,7 @@ mod tests {
         );
         // Görünümün bıraktığı parça boşuna istenmez.
         let mut queue = Queue::default();
-        changed(
+        mark(
             &mut queue,
             Tile {
                 zoom: 0,
@@ -848,5 +889,20 @@ mod tests {
         let next = queue.next(std::iter::empty(), |at| at == kept, [0.0; 2], 1);
         assert_eq!(next, [kept]);
         assert!(queue.stale.is_empty());
+    }
+
+    #[test]
+    fn precise_news_ask_only_for_the_pieces_named() {
+        let tile = |zoom, x, z| Tile { zoom, x, z };
+        let all = changed(&[tile(0, 1, 0), tile(3, 0, 0)]);
+        assert_eq!(all.len(), 17);
+        assert!(all.contains(&((1, 0), true)) && all.contains(&((7, 3), false)));
+        // Canlı bloklar: yalnızca adı geçen parça; komşu karo 2B gölge içindir.
+        let one = changed(&[tile(0, 0, 0), tile(0, -1, 0), tile(CLOSE, 0, 2)]);
+        assert_eq!(one, HashSet::from([((0, 2), false)]));
+        // Uzak zoom'ların haberi ufku yeniler.
+        let far = changed(&[tile(1, -1, 0), tile(2, -1, 0)]);
+        let places = [(-2, 0), (-1, 0), (-2, 1), (-1, 1)];
+        assert_eq!(far, places.map(|at| (at, true)).into_iter().collect());
     }
 }

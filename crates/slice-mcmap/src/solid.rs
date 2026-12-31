@@ -13,6 +13,7 @@ use slice_proto::solid::{Piece, UNIT, Vertex};
 
 use crate::atlas::{Atlas, REPEAT};
 use crate::model::{self, CROSS, DOWN, Fluid, Model, Paint, Spot, State, UP, opposite};
+use crate::overlay::Pending;
 use crate::surface::{Block, Chunk, Key};
 use crate::world::spread;
 
@@ -46,6 +47,11 @@ const OPAQUE: u8 = 1;
 const OTHER: u8 = 4;
 const LEAFY: u8 = 8;
 
+/// Işığın iki türü: `Grid::light` içindeki yeri ve bayttaki kayması.
+const SKY: usize = 0;
+const LAMP: usize = 1;
+const SHIFT: [u8; 2] = [4, 0];
+
 struct Light<'a> {
     block: &'a [u8],
     sky: Sky<'a>,
@@ -77,6 +83,8 @@ struct Grid<'a> {
     /// Kapalı yerde: `REACH` − gökten uzaklık; 0 ulaşılmaz.
     near: Vec<u8>,
     light: Vec<Vec<Light<'a>>>,
+    /// Bekleyen bloklar yüzünden aydınlanan yerler, `light` ile aynı biçimde; hiç yoksa boş.
+    lifted: Vec<u8>,
     /// Eski dünyalarda bağlantısı yazılmamış çit, duvar ve levhalar.
     loose: HashMap<u16, &'a str>,
 }
@@ -117,17 +125,24 @@ impl Face {
 }
 
 /// `chunks`: 4×4, `z * 4 + x`. Ortadaki dördünün hiçbiri yoksa `None`.
-pub fn piece(chunks: &[Option<Chunk>; 16], world: World, atlas: &Atlas) -> Option<Piece> {
+/// `live`: diske yazılmamış, chunk'ların üstüne konacak bloklar.
+pub fn piece(
+    chunks: &[Option<Chunk>; 16],
+    live: &Pending,
+    world: World,
+    atlas: &Atlas,
+) -> Option<Piece> {
     if [5, 6, 9, 10].iter().all(|i| chunks[*i].is_none()) {
         return None;
     }
-    let mut grid = Grid::fill(chunks, atlas)?;
+    let mut grid = Grid::fill(chunks, live, atlas)?;
     if world == World::Nether {
         grid.open_nether();
     }
     grid.fill_pits();
     grid.find_sky();
     grid.creep_in();
+    grid.relight(live);
     // Altı yön ve küp olmayanlar birbirinden bağımsızdır.
     let parts: [Mutex<Piece>; 7] = Default::default();
     spread(parts.len(), |job| {
@@ -158,13 +173,16 @@ pub fn piece(chunks: &[Option<Chunk>; 16], world: World, atlas: &Atlas) -> Optio
 }
 
 impl<'a> Grid<'a> {
-    fn fill(chunks: &'a [Option<Chunk>; 16], atlas: &Atlas) -> Option<Self> {
+    fn fill(chunks: &'a [Option<Chunk>; 16], live: &'a Pending, atlas: &Atlas) -> Option<Self> {
         // Konumlar 16 bite sığmalı: ±2048 blok.
         let usable = |y: i32| (-127..=126).contains(&y);
         let sections = || chunks.iter().flatten().flat_map(|c| c.sections());
         let filled = sections().filter(|s| usable(s.y) && !s.palette().is_empty());
-        let (low, high) = filled.fold((i32::MAX, i32::MIN), |(low, high), s| {
-            (low.min(s.y), high.max(s.y))
+        let placed = live.cells.iter().filter(|(.., state)| state.is_some());
+        let placed = placed.map(|(_, y, ..)| y >> 4).filter(|y| usable(*y));
+        let heights = filled.map(|s| s.y).chain(placed);
+        let (low, high) = heights.fold((i32::MAX, i32::MIN), |(low, high), y| {
+            (low.min(y), high.max(y))
         });
         if low > high {
             return None;
@@ -181,6 +199,7 @@ impl<'a> Grid<'a> {
             sky: vec![0; LAYER],
             near: vec![0; height * LAYER],
             light: Vec::with_capacity(16),
+            lifted: Vec::new(),
             loose: HashMap::new(),
         };
         let mut known: HashMap<Key, u16> = HashMap::new();
@@ -208,8 +227,106 @@ impl<'a> Grid<'a> {
             }
             grid.light.push(light(sections, low, high));
         }
+        let ids: Vec<u16> = (live.states.iter())
+            .map(|state| grid.intern(&mut known, &Block::from_state(state), atlas))
+            .collect();
+        for &(chunk, y, column, state) in &live.cells {
+            if let Some(at) = grid.place(chunk, y, column) {
+                grid.cells[at] = state.map_or(0, |state| ids[state]);
+            }
+        }
         grid.join_fences(atlas);
         Some(grid)
+    }
+
+    /// Bekleyen bloğun ızgaradaki yeri.
+    fn place(&self, chunk: usize, y: i32, column: usize) -> Option<usize> {
+        let y = usize::try_from(y - self.bottom).ok()?;
+        let (x, z) = (chunk % 4 * 16 + column % 16, chunk / 4 * 16 + column / 16);
+        (y + 1 < self.height).then_some(y * LAYER + z * WIDE + x)
+    }
+
+    /// Kayıtlı ışık eski bloklara göredir: kırılan taşın yerinde hep karanlık yazar. Açılan yerlere
+    /// komşusundan ve gökten, konan ışıklardan çevresine ışık yayar. Kararan yerler kayda kadar
+    /// eski ışığında kalır.
+    fn relight(&mut self, live: &Pending) {
+        if live.cells.is_empty() {
+            return;
+        }
+        let spots = live.cells.iter();
+        let spots = spots.filter_map(|&(chunk, y, column, _)| self.place(chunk, y, column));
+        let spots: Vec<usize> = spots.collect();
+        self.lifted = vec![0; self.cells.len()];
+        for kind in [SKY, LAMP] {
+            // Işık düzeyine göre sıra: her yere en parlak hâliyle bir kez varılır.
+            let mut waiting: [Vec<usize>; 16] = Default::default();
+            for &at in &spots {
+                // Gök ışığı kayıtlı olmayan dünyada o zaten yeni bloklara göre hesaplandı.
+                let chunk = at / WIDE % WIDE / 16 * 4 + at % WIDE / 16;
+                let light = self.light[chunk].first();
+                if kind == SKY && light.is_some_and(|l| matches!(l.sky, Sky::Unknown)) {
+                    continue;
+                }
+                let model = &self.models[self.cells[at] as usize];
+                if kind == LAMP && model.glows {
+                    waiting[14].push(at);
+                } else if kind == SKY && self.open(at) {
+                    // Çatı açıldı: gün ışığı ilk engele kadar iner.
+                    let mut at = at;
+                    while self.open(at) && !self.opaque(at) {
+                        waiting[15].push(at);
+                        if at < LAYER {
+                            break;
+                        }
+                        at -= LAYER;
+                    }
+                }
+                if !self.opaque(at) {
+                    let near = self.beside(at).filter(|next| !self.opaque(*next));
+                    let best = near.map(|next| self.light(next)[kind]).max();
+                    waiting[best.unwrap_or(0).saturating_sub(1) as usize].push(at);
+                }
+            }
+            for level in (1..16u8).rev() {
+                while let Some(at) = waiting[level as usize].pop() {
+                    let source = self.opaque(at);
+                    if !source {
+                        if self.light(at)[kind] >= level && self.lifted[at] >> SHIFT[kind] & 15 != 0
+                        {
+                            continue;
+                        }
+                        self.lift(at, kind, level);
+                    }
+                    for next in self.beside(at) {
+                        if !self.opaque(next) && self.light(next)[kind] < level - 1 {
+                            waiting[level as usize - 1].push(next);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn lift(&mut self, at: usize, kind: usize, level: u8) {
+        let old = self.lifted[at] >> SHIFT[kind] & 15;
+        if level > old {
+            self.lifted[at] += (level - old) << SHIFT[kind];
+        }
+    }
+
+    /// Izgaranın içindeki komşular.
+    fn beside(&self, at: usize) -> impl Iterator<Item = usize> + use<> {
+        let (x, z, end) = (at % WIDE, at / WIDE % WIDE, self.cells.len());
+        let inside = [
+            x > 0,
+            x < WIDE - 1,
+            at >= LAYER,
+            at + LAYER < end,
+            z > 0,
+            z < WIDE - 1,
+        ];
+        let near = (0..6).filter(move |dir| inside[*dir]);
+        near.map(move |dir| at.wrapping_add_signed(STEP[dir]))
     }
 
     fn intern(
@@ -461,7 +578,11 @@ impl<'a> Grid<'a> {
         } else {
             nibble(light.block, cell)
         };
-        [sky, block]
+        let lifted = self.lifted.get(at).copied().unwrap_or(0);
+        [
+            sky.max(lifted >> SHIFT[SKY]),
+            block.max(lifted >> SHIFT[LAMP] & 15),
+        ]
     }
 
     /// Tam küplerin (ve düz su yüzeyinin) `dir` yönündeki yüzleri; aynı olanlar birleşir.

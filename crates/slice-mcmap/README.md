@@ -141,6 +141,15 @@ aynıdır. Hesabı `Guess`'i uygulayan yapar; `slice-mcmap` yalnızca çizer.
 - Ağaç, çiçek ve otların yeri tahmin değildir; konuma bağlı dokudur. Yapılar çizilmez.
 - Karo diske saklanmaz.
 
+### Diske yazılmamış bloklar
+
+`map.overlay(world, &[BlockChange], SystemTime::now())` oyunun belleğindeki değişikliği diskin üstüne koyar; karo, parça ve kimlikler onu görür. Değişen karolar döner.
+
+- Blok, chunk yeniden yazılınca bırakılır: diskte aynısı görünüyorsa hemen, dosya bazı özellikleri yazmamışsa 2 sn, her durumda değişiklikten 15 sn sonraki kayıtta. Aynı saniyede yazılmış eski blok geri gelmez.
+- Dünya başına 200.000 blok; taşınca en eskiler gider. `clear_overlay` hepsini bırakır.
+- Açılan yere gök ve blok ışığı yayılır, konan ışık çevresini aydınlatır. Kararan yer kayda kadar eski ışığında kalır.
+- Bedeli: `--example canli`. Burada 4913 blok koymak 1 ms, parçayı örmek 9 ms.
+
 ### Tahminin 3B'si
 
 ```rust

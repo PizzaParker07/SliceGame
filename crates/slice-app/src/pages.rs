@@ -137,19 +137,7 @@ impl Shell {
                 .taps()
                 .when(on, |d| d.bg(gpui::white()).text_color(ink()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.live.is_some() {
-                        let name = &this.people[i].name;
-                        this.run(&format!("gamemode {} {name}", MODE_WORDS[m]));
-                        // Doğrusu sunucudan gelene kadar.
-                        this.people[i].mode = Some(m);
-                        cx.notify();
-                        return;
-                    }
-                    this.people[i].mode = Some(m);
-                    this.say(
-                        format!("{} artık {} modunda", this.people[i].name, MODES[m]),
-                        LineKind::Info,
-                    );
+                    this.set_mode(i, m);
                     cx.notify();
                 }))
                 .child(bold(15.5, *label))
@@ -228,7 +216,18 @@ impl Shell {
                                     }),
                                 )
                                 .mt(px(6.)),
-                            ),
+                            )
+                            .when(self.bag_opens() && !mute, |d| {
+                                let (heart, food) = (&self.art.heart, &self.art.food);
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .gap(px(22.))
+                                        .mt(px(9.))
+                                        .child(meter(&heart[0], &heart[1], person.hearts, 15.))
+                                        .child(meter(&food[0], &food[1], person.food, 15.)),
+                                )
+                            }),
                     )
                     .when(!mute && person.placed, |d| {
                         d.child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
@@ -250,6 +249,13 @@ impl Shell {
         }
         if self.on_rust() {
             let detail = detail.child(self.facts(i, cx));
+            return on_stage(
+                1368.,
+                vec![list.into_any_element(), detail.into_any_element()],
+            );
+        }
+        if self.bag_opens() && !mute {
+            let detail = detail.child(self.bag_page(i, window, cx));
             return on_stage(
                 1368.,
                 vec![list.into_any_element(), detail.into_any_element()],
@@ -312,6 +318,21 @@ impl Shell {
             1368.,
             vec![list.into_any_element(), detail.into_any_element()],
         )
+    }
+
+    pub fn set_mode(&mut self, i: usize, m: usize) {
+        if self.live.is_some() {
+            let name = &self.people[i].name;
+            self.run(&format!("gamemode {} {name}", MODE_WORDS[m]));
+            // Doğrusu sunucudan gelene kadar.
+            self.people[i].mode = Some(m);
+            return;
+        }
+        self.people[i].mode = Some(m);
+        self.say(
+            format!("{} artık {} modunda", self.people[i].name, MODES[m]),
+            LineKind::Info,
+        );
     }
 
     /// Oyuncunun yeri: Minecraft'ta boyut, Rust'ta ızgaradaki hücre.

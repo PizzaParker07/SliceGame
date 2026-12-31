@@ -1,7 +1,7 @@
 //! Haritayı `slice-mcmap`'e çizdirir: ne zaman açılır, yenilenir ve önceden hazırlanır.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Component, Path, PathBuf},
@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use axum::body::Bytes;
@@ -210,9 +210,64 @@ impl Pieces {
     }
 }
 
+/// Canlı değişiklikler en çok bu sıklıkta duyurulur: patlama tek haber olur, pistonlu makine
+/// parçaları saniyede sekiz kezden çok ördürmez.
+const TELL: Duration = Duration::from_millis(125);
+const TELL_FAR: Duration = Duration::from_secs(3);
+/// Harita hiç açılmamışken tutulan blok.
+const EARLY: usize = 50_000;
+/// `Event::Tiles` içinde tek bir 3B parça: 32×32 blokluk yakın karonun ızgarası.
+const PIECE: u8 = u8::MAX;
+
+/// Oyunun içindeki aracıdan gelen değişiklikler.
+#[derive(Default)]
+struct Feed {
+    waiting: Mutex<Waiting>,
+}
+
+#[derive(Default)]
+struct Waiting {
+    early: VecDeque<(SystemTime, World, Vec<BlockChange>)>,
+    /// Duyurulacak yakın karolar ve parçalar, uzak karolar; dünya başına.
+    near: [HashSet<Tile>; 3],
+    far: [HashSet<Tile>; 3],
+    told: Option<Instant>,
+    told_far: Option<Instant>,
+    /// Bir iş parçacığı süresi dolunca duyuracak.
+    telling: bool,
+}
+
+impl Waiting {
+    fn keep(&mut self, when: SystemTime, world: World, changes: Vec<BlockChange>) {
+        self.early.push_back((when, world, changes));
+        let mut count: usize = self.early.iter().map(|(.., all)| all.len()).sum();
+        while count > EARLY
+            && let Some((.., old)) = self.early.pop_front()
+        {
+            count -= old.len();
+        }
+    }
+}
+
+fn place_of(world: World) -> usize {
+    WORLDS.iter().position(|w| *w == world).unwrap_or(0)
+}
+
+/// Bloğun göründüğü 3B parçalar: kenardaysa komşununki de, yan yüzü ve köşe gölgesi değişir.
+/// Işığı daha uzağa düşerse o parçayı sıradaki yenileme bulur.
+fn pieces_of(change: &BlockChange) -> impl Iterator<Item = Tile> + use<> {
+    let near = |v: i32| (v.saturating_sub(1) >> 5)..=(v.saturating_add(1) >> 5);
+    let (xs, zs) = (near(change.x), near(change.z));
+    zs.flat_map(move |z| {
+        let xs = xs.clone();
+        xs.map(move |x| Tile { zoom: PIECE, x, z })
+    })
+}
+
 /// Bütün sunucuların haritaları. Çağrılar beklemelidir.
 pub struct Maps {
     slots: Mutex<HashMap<ServerId, Arc<Slot>>>,
+    feeds: Mutex<HashMap<ServerId, Arc<Feed>>>,
     pieces: Mutex<Pieces>,
     /// Aynı sürümdeki sunucular atlası paylaşır.
     atlases: Mutex<HashMap<Vec<PathBuf>, Weak<Atlas>>>,
@@ -231,6 +286,7 @@ impl Maps {
     pub fn new(events: broadcast::Sender<Event>) -> Self {
         Self {
             slots: Mutex::default(),
+            feeds: Mutex::default(),
             pieces: Mutex::default(),
             atlases: Mutex::default(),
             unpacked: Mutex::default(),
@@ -275,6 +331,11 @@ impl Maps {
                 let map = Arc::new(map);
                 if !textures.is_empty() {
                     map.set_atlas(self.load_atlas(&textures));
+                }
+                // Harita açılmadan önce değişip belki hâlâ yazılmamış olanlar.
+                let feed = self.feed(server);
+                for (when, world, changes) in lock(&feed.waiting).early.drain(..) {
+                    map.overlay(world, &changes, when);
                 }
                 *open = Some(Open {
                     world,
@@ -418,6 +479,7 @@ impl Maps {
                 });
                 self.announce(server, world, tiles.collect());
             }
+            self.tell_far(server);
             let near = changed.iter().filter(|t| t.zoom == 0);
             self.renew_pieces(server, &map, near.map(|t| (t.world, t.x, t.z)).collect())
         });
@@ -434,12 +496,116 @@ impl Maps {
         world: World,
         changes: Vec<BlockChange>,
     ) {
-        let _ = (server, folder, world, changes);
+        if changes.is_empty() {
+            return;
+        }
+        let when = SystemTime::now();
+        let slot = lock(&self.slots).get(server).cloned();
+        let feed = self.feed(server);
+        // Kilit sırası `open` ile aynı: önce harita, sonra akış. Harita bu arada açılırsa
+        // bekleyenleri ya o alır ya da değişiklik doğrudan ona gider.
+        let open = slot.as_ref().map(|slot| lock(&slot.map));
+        let map = open.as_deref().and_then(Option::as_ref);
+        let map = map.filter(|open| world_folder(folder).as_ref() == Some(&open.world));
+        let mut waiting = lock(&feed.waiting);
+        let Some(map) = map.map(|open| open.map.clone()) else {
+            waiting.keep(when, world, changes);
+            return;
+        };
+        drop(open);
+        let tiles = map.overlay(world, &changes, when);
+        let index = place_of(world);
+        for tile in tiles {
+            let tile = Tile {
+                zoom: tile.zoom,
+                x: tile.x,
+                z: tile.z,
+            };
+            let list = if tile.zoom == 0 {
+                &mut waiting.near
+            } else {
+                &mut waiting.far
+            };
+            list[index].insert(tile);
+        }
+        if waiting.near[index].is_empty() {
+            return;
+        }
+        waiting.near[index].extend(changes.iter().flat_map(pieces_of));
+        if waiting.telling {
+            return;
+        }
+        let rest = waiting
+            .told
+            .map_or(Duration::ZERO, |at| TELL.saturating_sub(at.elapsed()));
+        if rest.is_zero() {
+            self.tell(server, &mut waiting);
+            return;
+        }
+        waiting.telling = true;
+        drop(waiting);
+        let (maps, name) = (Arc::downgrade(self), server.clone());
+        let server = name.clone();
+        let later = move || {
+            std::thread::sleep(rest);
+            let mut waiting = lock(&feed.waiting);
+            waiting.telling = false;
+            if let Some(maps) = maps.upgrade() {
+                maps.tell(&server, &mut waiting);
+            }
+        };
+        let thread = std::thread::Builder::new().name("harita-haber".into());
+        if thread.spawn(later).is_err() {
+            // Sıradaki değişiklik duyurur.
+            lock(&self.feed(&name).waiting).telling = false;
+        }
+    }
+
+    fn feed(&self, server: &ServerId) -> Arc<Feed> {
+        lock(&self.feeds).entry(server.clone()).or_default().clone()
+    }
+
+    /// Biriken yakın değişiklikleri duyurur.
+    fn tell(&self, server: &ServerId, waiting: &mut Waiting) {
+        waiting.told = Some(Instant::now());
+        for (world, tiles) in WORLDS.into_iter().zip(&mut waiting.near) {
+            self.announce(server, world, tiles.drain().collect());
+        }
+    }
+
+    /// Canlı değişikliklerin uzak zoom'ları; yakını kadar sık çizilmez.
+    fn tell_far(&self, server: &ServerId) {
+        let feed = self.feed(server);
+        let mut waiting = lock(&feed.waiting);
+        if waiting.told_far.is_some_and(|at| at.elapsed() < TELL_FAR) {
+            return;
+        }
+        waiting.told_far = Some(Instant::now());
+        for (world, tiles) in WORLDS.into_iter().zip(&mut waiting.far) {
+            self.announce(server, world, tiles.drain().collect());
+        }
     }
 
     /// Sunucu kapandı ya da aracıyla bağlantı koptu: bundan sonra yalnız diske güvenilir.
     pub fn live_end(&self, server: &ServerId, folder: &Path) {
-        let _ = (server, folder);
+        *lock(&self.feed(server).waiting) = Waiting::default();
+        let slot = lock(&self.slots).get(server).cloned();
+        let Some(slot) = slot.filter(|slot| lock(&slot.map).is_some()) else {
+            return;
+        };
+        // Diske geçenler görünüşü değiştirmeden bırakılsın.
+        self.refresh(server, folder);
+        let open = lock(&slot.map).as_ref().map(|open| open.map.clone());
+        let gone = open.map(|map| map.clear_overlay()).unwrap_or_default();
+        for world in WORLDS {
+            let tiles = gone.iter().filter(|t| t.world == world);
+            let tiles = tiles.map(|t| Tile {
+                zoom: t.zoom,
+                x: t.x,
+                z: t.z,
+            });
+            self.announce(server, world, tiles.collect());
+        }
     }
 
     /// Kuşbakışı aynı kalan ama yer altı ya da çatı altı değişen parçaları bulur, karosunu
@@ -676,6 +842,7 @@ impl Maps {
     /// Kapatılan kayıt atılır; sunucu duruyorsa harita sonraki istekte yeniden açılır.
     pub fn forget(&self, server: &ServerId) {
         lock(&self.slots).remove(server);
+        lock(&self.feeds).remove(server);
         self.islands.forget(server);
     }
 }
@@ -1053,6 +1220,114 @@ mod tests {
                 "{world:?} {high}"
             );
         }
+    }
+
+    fn stone(x: i32, y: i32, z: i32) -> BlockChange {
+        BlockChange {
+            x,
+            y,
+            z,
+            block: Some("minecraft:gold_block".into()),
+        }
+    }
+
+    fn told(events: &mut broadcast::Receiver<Event>) -> Vec<(World, HashSet<Tile>)> {
+        let mut all = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Event::Tiles { world, tiles, .. } = event {
+                all.push((world, tiles.into_iter().collect()));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn live_blocks_are_told_at_once_with_the_pieces_they_touch() {
+        for world in WORLDS {
+            let home = Home::new();
+            roofed(64).write(&home.region(world), synth::Format::New);
+            let (send, mut events) = broadcast::channel(1000);
+            let maps = Arc::new(Maps::new(send));
+            let server = ServerId("a".into());
+            let sides = [(-1, 0), (0, 0)];
+            let before = sides.map(|at| ask(&maps, &home, world, at));
+            told(&mut events);
+            // Karo sınırındaki parçanın kenarı.
+            let hole = BlockChange {
+                block: None,
+                ..stone(0, 39, 8)
+            };
+            maps.live_blocks(&server, &home.0, world, vec![hole]);
+            let [(of, tiles)] = &told(&mut events)[..] else {
+                panic!("{world:?}: tek haber");
+            };
+            assert_eq!(*of, world);
+            let pieces = tiles.iter().filter(|t| t.zoom == PIECE);
+            let pieces: HashSet<_> = pieces.map(|t| (t.x, t.z)).collect();
+            assert_eq!(pieces, HashSet::from(sides));
+            assert!(tiles.iter().all(|t| t.zoom == 0 || t.zoom == PIECE));
+            let after = sides.map(|at| ask(&maps, &home, world, at));
+            assert!(before[0] != after[0] && before[1] != after[1], "{world:?}");
+
+            // Uzak zoom'lar yenilemeyle, seyrek.
+            maps.refresh(&server, &home.0);
+            let far = told(&mut events);
+            assert!(
+                far.iter()
+                    .any(|(_, tiles)| tiles.iter().any(|t| t.zoom == 8))
+            );
+
+            // Sunucu kapandı, blok hiç yazılmadı: diskteki hâl geri gelir.
+            maps.live_end(&server, &home.0);
+            assert!(!told(&mut events).is_empty());
+            assert!(sides.map(|at| ask(&maps, &home, world, at)) == before);
+        }
+    }
+
+    #[test]
+    fn a_busy_machine_is_told_a_few_times_a_second() {
+        let (home, world) = (Home::new(), World::Nether);
+        roofed(32).write(&home.region(world), synth::Format::New);
+        let (send, mut events) = broadcast::channel(1000);
+        let maps = Arc::new(Maps::new(send));
+        let server = ServerId("a".into());
+        let before = ask(&maps, &home, world, (0, 0));
+        let start = Instant::now();
+        let mut y = 0;
+        while start.elapsed() < Duration::from_secs(1) {
+            y += 1;
+            let mut piston = stone(8, 70, 8);
+            piston.block = piston.block.filter(|_| y % 2 == 0);
+            maps.live_blocks(&server, &home.0, world, vec![piston]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let last = stone(20, 90, 20);
+        maps.live_blocks(&server, &home.0, world, vec![last]);
+        let before_last = told(&mut events).len();
+        assert!((5..=9).contains(&before_last), "{before_last}");
+        std::thread::sleep(TELL * 2);
+        assert!(!told(&mut events).is_empty(), "sonuncusu da duyurulur");
+        assert!(ask(&maps, &home, world, (0, 0)) != before);
+    }
+
+    #[test]
+    fn blocks_changed_before_the_first_look_are_there() {
+        let (home, world) = (Home::new(), World::End);
+        roofed(32).write(&home.region(world), synth::Format::New);
+        let maps = Arc::new(Maps::new(broadcast::channel(1000).0));
+        let plain = ask(&maps, &home, world, (0, 0));
+        let other = Arc::new(Maps::new(broadcast::channel(1000).0));
+        let server = ServerId("a".into());
+        other.live_blocks(&server, &home.0, world, vec![stone(8, 70, 8)]);
+        // Haritasına bakılmamış sunucunun dosyaları açılmaz.
+        assert!(!other.refresh(&server, &home.0) && lock(&other.slots).is_empty());
+        assert!(ask(&other, &home, world, (0, 0)) != plain);
+        // Akış sınırlıdır, en eskiler gider.
+        let mut waiting = Waiting::default();
+        for _ in 0..8 {
+            waiting.keep(SystemTime::now(), world, vec![stone(0, 0, 0); EARLY / 4]);
+        }
+        assert_eq!(waiting.early.len(), 4);
     }
 
     #[test]

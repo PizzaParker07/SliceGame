@@ -37,8 +37,8 @@ const SLOW_TPS: f32 = 15.0;
 const TPS: Duration = Duration::from_secs(5);
 /// Haritaya bakılırken dünyanın diske yazdırılma aralığı. Gerekçesi README'de.
 const SAVE: Duration = Duration::from_secs(120);
-/// 3B'ye ya da yakından haritaya bakılırken; kayıt uzun sürüyorsa seyrekleşir.
-const QUICK_SAVE: Duration = Duration::from_secs(4);
+/// 3B'ye ya da yakından haritaya bakılırken en sık; kayıt uzun sürüyorsa seyrekleşir.
+const QUICK_SAVE: Duration = Duration::from_secs(1);
 /// Kayıtlar ana iş parçacığının en çok yirmide birini alsın.
 const SAVE_SHARE: u32 = 20;
 /// Bunun altında sunucu yorulmaya başlamıştır: hızlı kayıt üç kat seyrekleşir.
@@ -909,11 +909,12 @@ mod tests {
             (1..200).find(|s| asks(t, from + Duration::from_secs(*s)))
         };
         let later = |s| now + Duration::from_secs(s);
-        assert_eq!(gap(&mut t, now, 50), Some(4));
+        assert_eq!(gap(&mut t, now, 10), Some(1));
+        assert_eq!(gap(&mut t, later(150), 200), Some(4));
         assert_eq!(gap(&mut t, later(300), 1000), Some(20));
         assert_eq!(gap(&mut t, later(600), 30_000), Some(120));
         t.tps = Some(19.0);
-        assert_eq!(gap(&mut t, later(900), 50), Some(12));
+        assert_eq!(gap(&mut t, later(900), 200), Some(12));
         t.tps = Some(17.0);
         t.asked_save = None;
         t.quick_save = true;

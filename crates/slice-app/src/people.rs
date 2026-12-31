@@ -64,7 +64,7 @@ fn plain(text: &str) -> String {
 }
 
 /// Aranana uyanlar; adı onunla başlayan önce, sonra kısa adlı.
-fn matching<'a>(items: &'a [ItemKind], text: &str) -> Vec<&'a ItemKind> {
+pub fn matching<'a>(items: &'a [ItemKind], text: &str) -> Vec<&'a ItemKind> {
     let text = plain(text.trim());
     if text.is_empty() {
         return items.iter().take(SHOWN).collect();
@@ -201,7 +201,7 @@ impl Shell {
         self.ask_items();
     }
 
-    fn ask_items(&mut self) {
+    pub fn ask_items(&mut self) {
         let Some(live) = &mut self.live else { return };
         if live.items.is_none()
             && !live.waits.values().any(|w| matches!(w, Wait::Items))
@@ -226,7 +226,9 @@ impl Shell {
 
     /// Simgesi istenecek eşyalar.
     pub fn gift_keys(&self) -> Vec<SharedString> {
-        let open = matches!(self.desk, Some(Desk::Give { .. }));
+        let shop =
+            self.page == crate::shell::Page::Players && self.tab == Tab::Here && self.bag_opens();
+        let open = shop || matches!(self.desk, Some(Desk::Give { .. }));
         let items = self.live.as_ref().and_then(|l| l.items.as_deref());
         let items = items.filter(|_| open).unwrap_or_default();
         let found = matching(items, self.text(Field::Item));
@@ -302,18 +304,21 @@ impl Shell {
         div()
             .flex()
             .gap(px(9.))
-            .child(
-                round("gift", "gift", "Eşya ver", shade(giving)).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if giving {
-                            this.desk = None;
-                        } else {
-                            this.open_gifts();
-                        }
-                        cx.notify();
-                    },
-                )),
-            )
+            // Minecraft'ta eşya envanterin yanındaki listeden verilir.
+            .when(!self.bag_opens(), |d| {
+                d.child(
+                    round("gift", "gift", "Eşya ver", shade(giving)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if giving {
+                                this.desk = None;
+                            } else {
+                                this.open_gifts();
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .child(
                 round(
                     "rank",
