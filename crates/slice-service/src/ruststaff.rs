@@ -38,6 +38,7 @@ fn read_line(line: &str) -> Option<Staff> {
         player: Some(id).filter(|id| steam_id(id))?.to_owned(),
         name: name.map(str::to_owned),
         role,
+        waits: false,
     })
 }
 

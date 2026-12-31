@@ -346,6 +346,15 @@ fn main() {
             "kapi" => info(
                 "Disconnecting Baran (/127.0.0.1:41974): You are not whitelisted on this server!",
             ),
+            give if give.starts_with("minecraft:give ") => {
+                let words: Vec<&str> = give.split(' ').collect();
+                match words[2] {
+                    "minecraft:apple" => {
+                        reply(&format!("Gave {} [Apple] to {}", words[3], words[1]))
+                    }
+                    item => reply(&format!("Unknown item '{item}'")),
+                }
+            }
             order if order.starts_with("minecraft:") => reply(&people(&order[10..])),
             "whitelist on" => reply("Whitelist is now turned on"),
             "whitelist off" => reply("Whitelist is now turned off"),

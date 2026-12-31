@@ -276,6 +276,8 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::ReadPlugin { .. }
                             | Ask::PluginSettings { .. }
                             | Ask::SavePluginSettings { .. }
+                            | Ask::Items { .. }
+                            | Ask::Give { .. }
                             | Ask::Modules { .. }
                             | Ask::SetModules { .. },
                         ..
@@ -368,7 +370,12 @@ async fn item_icon(
     let Some(name) = file.strip_suffix(".png") else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    picture(api.service.items().icon(name).await)
+    // Oyunun kendi eşyası adıyla, modunki kimliğiyle istenir: `create:cogwheel`.
+    let icon = match name.strip_prefix("minecraft:").unwrap_or(name) {
+        name if name.contains(':') => api.service.mod_icon(name).await,
+        name => api.service.items().icon(name).await,
+    };
+    picture(icon)
 }
 
 async fn face(

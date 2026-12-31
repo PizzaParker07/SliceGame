@@ -159,6 +159,20 @@ impl Game {
                 one("Kicked: Ali Veli")
             }
             _ if command.starts_with("kick ") => one("Player not found"),
+            // Gerçeğinin üç yanıtı; verdiğini günlüğe yazar, o da yanıt olarak gelir.
+            _ if command.starts_with("inventory.giveto ") => {
+                let words: Vec<&str> = command.split(' ').collect();
+                match (words[1], words[2], words[3]) {
+                    ("76561198000000001", "wood", "6400") => {
+                        one("Couldn't give item (inventory full?)")
+                    }
+                    ("76561198000000001", "wood", n) => {
+                        one(&format!(" [ServerVar] giving Ali Veli {n} x Wood"))
+                    }
+                    ("76561198000000001", ..) => one("Invalid Item!"),
+                    _ => one("Couldn't find player!"),
+                }
+            }
             _ if command.starts_with("banid ") => {
                 let id = command.split(' ').nth(1).unwrap();
                 let old = fs::read_to_string("yasak.txt").unwrap_or_default();
@@ -493,6 +507,9 @@ fn steam(args: &[String]) {
     fs::create_dir_all(folder.join("Bundles")).unwrap();
     fs::create_dir_all(folder.join("steamapps")).unwrap();
     fs::write(folder.join("Bundles/Bundles"), "sahte").unwrap();
+    fs::create_dir_all(folder.join("Bundles/items")).unwrap();
+    let wood = r#"{"shortname": "wood", "Name": "Wood", "stackable": 1000}"#;
+    fs::write(folder.join("Bundles/items/wood.json"), wood).unwrap();
     fs::create_dir_all(folder.join("cfg/ai")).unwrap();
     fs::write(folder.join("cfg/ai/bot"), "sahte").unwrap();
     let foreign = after(args, "+@sSteamCmdForcePlatformType") == Some("windows");

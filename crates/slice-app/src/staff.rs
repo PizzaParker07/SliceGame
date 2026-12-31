@@ -102,6 +102,9 @@ impl Shell {
                             soft(
                                 14.,
                                 match &person.name {
+                                    _ if person.waits => {
+                                        format!("{role}, yeniden başlayınca")
+                                    }
                                     Some(name) if *name != person.player => {
                                         format!("{role}, {}", person.player)
                                     }

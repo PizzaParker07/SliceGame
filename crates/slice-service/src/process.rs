@@ -23,6 +23,7 @@ use crate::{
     console::{self, News, Parsed},
     files,
     flood::{Gate, Skipped},
+    give::{self, Giving, Order},
     harmwork::Wait,
     hold::{self, Hold},
     manage, mcstaff, oldest, restart,
@@ -63,6 +64,11 @@ pub enum Input {
     Undo {
         command: String,
         reply: oneshot::Sender<Result<()>>,
+    },
+    /// Oyuncuya eşya verir. Yanıt: verilen adet ve sonuç.
+    Give {
+        order: Order,
+        reply: oneshot::Sender<(u32, Result<()>)>,
     },
     /// Rust: komutun ilk yanıtı. Yanıt gelmezse gönderici düşer.
     Ask {
@@ -263,6 +269,7 @@ pub async fn supervise(
         errors: VecDeque::new(),
         hold: None,
         door: Door::default(),
+        giving: Giving::default(),
         undo: None,
         dialog: Dialog::default(),
         knocks: HashMap::new(),
@@ -331,6 +338,10 @@ pub async fn supervise(
                     watch.tracker.want_save(reply, fresh, Instant::now());
                     ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
                 }
+                Input::Give { order, reply } => {
+                    let command = watch.giving.ask(order, reply, Instant::now());
+                    watch.show(command);
+                }
                 Input::Undo { command, reply } => {
                     // Dünyayı değiştirdiği için kullanıcı yazmış gibi konsolda görünür.
                     watch.tracker.user_typed(Instant::now());
@@ -378,6 +389,8 @@ pub async fn supervise(
                 }
                 watch.dialog.tick(Instant::now());
                 watch.undo = watch.undo.take().and_then(|wait| wait.tick(Instant::now()));
+                let command = watch.giving.tick(Instant::now());
+                watch.show(command);
                 let command = watch.door.tick(Instant::now());
                 watch.send_some(command.as_deref());
                 let command = watch.hold.as_mut().and_then(|h| h.tick(Instant::now()));
@@ -475,6 +488,7 @@ struct Watch<'a> {
     errors: VecDeque<String>,
     hold: Option<Hold>,
     door: Door,
+    giving: Giving,
     undo: Option<Wait>,
     dialog: Dialog,
     /// Kapıdan dönenler ve en son ne zaman duyuruldukları.
@@ -500,6 +514,15 @@ impl Watch<'_> {
     fn send_some(&self, command: Option<&str>) {
         if let Some(command) = command {
             self.send(command);
+        }
+    }
+
+    /// Dünyayı değiştiren komut, kullanıcı yazmış gibi konsolda da görünür.
+    fn show(&mut self, command: Option<String>) {
+        if let Some(command) = command {
+            self.tracker.user_typed(Instant::now());
+            self.send(&command);
+            self.instance.say(LineKind::Command, command);
         }
     }
 
@@ -537,6 +560,12 @@ impl Watch<'_> {
                 Some(Told::Deed(deed)) => self.instance.note(deed),
                 Some(Told::Mode { player, mode }) => self.tracker.set_mode(&player, mode),
                 None => {}
+            }
+            // Yanıt gizlenmez; panelden verilen geçmişe kimliğiyle ayrıca yazılır.
+            let (ours, next) = self.giving.line(&line.text, Instant::now());
+            self.show(next);
+            if !ours && let Some(deed) = give::told(&line.text) {
+                self.instance.note(deed);
             }
             self.undo = (self.undo.take()).and_then(|wait| wait.line(text, Instant::now()));
             if self.instance.rules.heard(self.instance.folder(), text) {

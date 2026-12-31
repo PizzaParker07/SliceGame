@@ -177,6 +177,7 @@ fn staff(folder: &Path, old: bool) -> Result<Vec<Staff>> {
         player: name.to_owned(),
         name: None,
         role,
+        waits: false,
     };
     let mut all: Vec<Staff> = if old {
         let names = lines(folder, OLD_OPS)?;
@@ -184,14 +185,16 @@ fn staff(folder: &Path, old: bool) -> Result<Vec<Staff>> {
         names.map(|name| one(name, Role::Owner)).collect()
     } else {
         let mut all = entries(folder, OPS)?;
-        for new in entries(folder, WAITING)? {
-            put(&mut all, &new);
+        let waiting = entries(folder, WAITING)?;
+        for new in &waiting {
+            put(&mut all, new);
         }
         let read = |entry: &Value| {
-            Some(one(
-                entry["name"].as_str()?,
-                role(entry["level"].as_u64()?)?,
-            ))
+            let name = entry["name"].as_str()?;
+            Some(Staff {
+                waits: waiting.iter().any(|new| new["name"] == entry["name"]),
+                ..one(name, role(entry["level"].as_u64()?)?)
+            })
         };
         all.iter().filter_map(read).collect()
     };
@@ -431,15 +434,7 @@ impl Service {
             None => self.who(instance, name).await?,
         };
         wait(folder, name, Some(entry(who, role)))?;
-        // Sözleşmede "sonra geçerli olacak" diyen bir yanıt yok; susmak yanıltırdı.
-        let what = match role {
-            Role::Owner => "sahip",
-            Role::Moderator => "moderatör",
-        };
-        Err(format!(
-            "Kaydedildi: {name}, sunucu yeniden başlayınca {what} olacak. Minecraft bu yetkiyi \
-             açıkken veremiyor; o zamana dek yetkisi yok."
-        ))
+        Ok(())
     }
 
     async fn set_ban(

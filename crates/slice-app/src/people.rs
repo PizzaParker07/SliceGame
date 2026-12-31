@@ -135,11 +135,18 @@ impl Shell {
         }
     }
 
-    fn rank(&self, i: usize) -> Option<Role> {
+    fn staff_of(&self, i: usize) -> Option<&slice_proto::Staff> {
         let id = self.player_id(i)?;
         let staff = &self.live.as_ref()?.staff;
-        let same = |s: &&slice_proto::Staff| s.player.eq_ignore_ascii_case(&id);
-        staff.iter().find(same).map(|s| s.role)
+        staff.iter().find(|s| s.player.eq_ignore_ascii_case(&id))
+    }
+
+    fn rank(&self, i: usize) -> Option<Role> {
+        self.staff_of(i).map(|s| s.role)
+    }
+
+    fn rank_waits(&self, i: usize) -> bool {
+        self.staff_of(i).is_some_and(|s| s.waits)
     }
 
     pub fn ask_past(&mut self) {
@@ -326,6 +333,9 @@ impl Shell {
                 let now = self.rank(i);
                 let about = match now {
                     Some(Role::Owner) => "Bütün komutları kullanır, yetki de verir.",
+                    Some(_) if self.rank_waits(i) => {
+                        "Sunucu yeniden başlayınca geçerli olur; bu sürüm açıkken veremiyor."
+                    }
                     Some(Role::Moderator) => "Oyuncuları atar ve yasaklar.",
                     None => "Yetkisi yok.",
                 };

@@ -29,6 +29,7 @@ use crate::{
     files::{self, now_ms},
     harmwork::Harms,
     install::{Sources, Web},
+    itemlist, itempic,
     items::Items,
     java, leftover, level,
     manage::{self, Manager},
@@ -540,6 +541,8 @@ pub struct Inner {
     maps: Arc<Maps>,
     modrinth: Modrinth,
     items: Items,
+    item_shelf: itemlist::Items,
+    item_pictures: Arc<itempic::Pictures>,
     faces: Faces,
     textures: textures::Shelf,
     seed_maps: SeedMaps,
@@ -585,6 +588,8 @@ impl Service {
         let service = Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
             items: Items::new(&config.sources.items, &config.home)?,
+            item_shelf: itemlist::Items::new(&config.home),
+            item_pictures: Arc::default(),
             faces: Faces::new(
                 &config.sources.sessions,
                 &config.sources.skins,
@@ -709,6 +714,14 @@ impl Service {
 
     pub(crate) fn items(&self) -> &Items {
         &self.0.items
+    }
+
+    pub(crate) fn item_shelf(&self) -> &itemlist::Items {
+        &self.0.item_shelf
+    }
+
+    pub(crate) fn item_pictures(&self) -> Arc<itempic::Pictures> {
+        self.0.item_pictures.clone()
     }
 
     pub(crate) fn not_closing(&self) -> Result<()> {
@@ -898,13 +911,17 @@ impl Service {
             Ask::SwitchPlugin { server, file, on } => self.switch_plugin(&server, file, on).await,
             Ask::UpdatePlugin { server, file } => self.update_plugin(&server, file),
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
+            Ask::Items { server } => self.item_kinds(&server).await,
+            Ask::Give {
+                server,
+                player,
+                item,
+                count,
+            } => self.give(&server, &player, &item, count).await,
             // Sözleşmesi yazıldı, kendisi yazılıyor.
             Ask::Deeds { server } => Ok(Reply::Deeds {
                 deeds: deeds::list(self.instance(&server)?.folder()),
             }),
-            Ask::Items { .. } | Ask::Give { .. } => {
-                Err("Bu özellik henüz hazır değil.".into())
-            }
             Ask::ReadPlugin { server, path } => self.read_plugin(&server, path).await,
             Ask::AddPlugin {
                 server,

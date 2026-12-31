@@ -625,6 +625,9 @@ pub struct Staff {
     pub player: String,
     pub name: Option<String>,
     pub role: Role,
+    /// Yetki sunucu yeniden başlayınca geçerli olacak: Minecraft bunu açıkken veremedi.
+    #[serde(default)]
+    pub waits: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

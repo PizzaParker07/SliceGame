@@ -16,6 +16,8 @@ pub struct Sources {
     pub mojang: String,
     /// Mojang'ın dosya sunucusu.
     pub mojang_files: String,
+    /// Oyunun çevirileri ve sesleri; yalnız Türkçe adlar alınır.
+    pub mojang_assets: String,
     pub adoptium: String,
     /// Oyuncu adından kimlik.
     pub profiles: String,
@@ -52,6 +54,7 @@ impl Default for Sources {
             paper: "https://fill.papermc.io/v3".into(),
             mojang: "https://piston-meta.mojang.com".into(),
             mojang_files: "https://piston-data.mojang.com".into(),
+            mojang_assets: "https://resources.download.minecraft.net".into(),
             adoptium: "https://api.adoptium.net/v3".into(),
             profiles: "https://api.minecraftservices.com".into(),
             sessions: "https://sessionserver.mojang.com".into(),
@@ -257,6 +260,35 @@ impl Web {
         })
     }
 
+    /// Oyunun Türkçe metinleri. `None`: bu sürümün Türkçesi yok.
+    pub async fn turkish(&self, version: &str) -> Result<Option<Vec<u8>>> {
+        #[derive(Deserialize)]
+        struct Index {
+            objects: BTreeMap<String, Object>,
+        }
+        #[derive(Deserialize)]
+        struct Object {
+            hash: String,
+        }
+        let Some(assets) = self.details(version).await?.assets else {
+            return Ok(None);
+        };
+        let index: Index = self.json(&assets.url).await?;
+        let Some(object) = index.objects.get("minecraft/lang/tr_tr.json") else {
+            return Ok(None);
+        };
+        let hash = &object.hash;
+        if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Oyunun çeviri dizini anlaşılamadı.".into());
+        }
+        let root = &self.sources.mojang_assets;
+        let text = self.bytes(&format!("{root}/{}/{hash}", &hash[..2])).await?;
+        if !files::hex(&Sha1::digest(&text)).eq_ignore_ascii_case(hash) {
+            return Err("Oyunun Türkçe adları bozuk indi. Yeniden deneyin.".into());
+        }
+        Ok(Some(text))
+    }
+
     /// Mojang'daki (kimlik, doğru yazılmış ad). Yalnızca ad gönderilir.
     pub async fn profile(&self, name: &str) -> Result<Option<(String, String)>> {
         #[derive(Deserialize)]
@@ -458,6 +490,13 @@ struct VersionDetails {
     #[serde(rename = "javaVersion")]
     java: Option<JavaVersion>,
     downloads: Option<GameDownloads>,
+    #[serde(rename = "assetIndex")]
+    assets: Option<AssetIndex>,
+}
+
+#[derive(Deserialize)]
+struct AssetIndex {
+    url: String,
 }
 
 #[derive(Deserialize)]
