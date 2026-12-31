@@ -17,7 +17,7 @@ Varsayılan kapalıdır, yalnız kullanıcı isteyince (`OpenGate`) açılır. �
 | Minecraft | Oyun portu, TCP |
 | Rust | Oyun ve sunucu listesi portu, UDP |
 
-Yönetim kapıları (WebRCON, Rust+, Minecraft'ın yönetim protokolü) hiçbir zaman açılmaz.
+Yönetim kapıları (WebRCON, Minecraft'ın yönetim protokolü) hiçbir zaman açılmaz. Rust+ kullanıcı onu ayrıca açtıysa açılır (docs/rust.md, "Rust+").
 
 - **Süre:** Bir saatlik açılır, yarım saat kala yenilenir. Servis çökerse modem kendisi kapatır. Süre kabul etmeyen modemde (hata 725) süresiz açılır, `kapilar.json`'a yazılır ve servis yeniden açılınca kapatılır. Servis bir daha hiç açılmazsa o modemde kapı açık kalır.
 - **Denetim:** Beş dakikada bir. Modem yeniden başlayıp kuralı unuttuysa yeniden açılır. Yanıt vermeyen modem dakikada bir aranır.

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use slice_proto::{Event, Game, Reply, RustSettings, ServerId, State};
 
 use crate::{
-    Result, rustplus,
+    Result, modrinth, rustplus,
     service::{Instance, Record, Service, not_restoring},
 };
 
@@ -270,6 +270,23 @@ impl Service {
         }
         tell(&instance);
         Ok(Reply::Done)
+    }
+
+    /// Oyuncuların göreceği logo ya da kapak resmi, PNG. `None`: adres yok ya da resim açılmıyor.
+    pub async fn look_picture(&self, server: &ServerId, logo: bool) -> Option<Vec<u8>> {
+        const MOST: usize = 8 * 1024 * 1024;
+        let instance = self.rust_only(server).ok()?;
+        let settings = known(&instance).0;
+        let url = if logo {
+            settings.logo_image
+        } else {
+            settings.header_image
+        }?;
+        check_link(&url).ok()?;
+        let reply = self.web().open(&url).await.ok()?;
+        let bytes = modrinth::take(reply, MOST, "Resim çok büyük.").await.ok()?;
+        let work = move || modrinth::small_png(&bytes, if logo { 256 } else { 512 }, 256);
+        tokio::task::spawn_blocking(work).await.ok()?
     }
 
     /// Adı açık sunucuya da verir.
