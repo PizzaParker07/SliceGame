@@ -1046,6 +1046,9 @@ impl Service {
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
             Ask::StatsPast { server, hours } => self.stats_past(&server, hours).await,
             Ask::SetAlarms { server, alarms } => self.set_alarms(&server, alarms),
+            Ask::PutItem { .. } | Ask::MoveItem { .. } => {
+                Err("Bu özellik henüz hazır değil.".into())
+            }
             Ask::Reach { .. } | Ask::OpenGate { .. } => Err("Bu özellik henüz hazır değil.".into()),
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
