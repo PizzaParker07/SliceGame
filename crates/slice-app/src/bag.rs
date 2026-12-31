@@ -2,6 +2,8 @@
 //! Eşya sürüklenerek ya da tıklanarak istenen yuvaya konur. Pencereyi biz çizeriz; oyunun resmi
 //! kullanılmaz.
 
+use std::collections::hash_map::Entry;
+
 use gpui::{
     AnyElement, Context, Div, Hsla, IntoElement, ObjectFit, Render, SharedString, Stateful, Window,
     div, img, prelude::*, px,
@@ -176,10 +178,10 @@ impl Shell {
         };
         let name = self.people[i].name.clone();
         let Some(live) = &self.live else { return };
-        if !self.bodies.contains_key(&name) {
+        if let Entry::Vacant(empty) = self.bodies.entry(name.clone()) {
             live.link.skin(name.clone());
             let body = front(&figure(live::seed(&name)), false);
-            self.bodies.insert(name, crisp(&body, 12));
+            empty.insert(crisp(&body, 12));
         }
     }
 

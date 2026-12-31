@@ -91,7 +91,7 @@ python3 tools/paket/duman.py target/release/slicegame goruntu.png
 
 `tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta bir önceki sürümle, sunucu kapalıyken ve açıkken yapar; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
 
-`tools/paket/rust_deneme.py`, Rust sunucusunu Steam'den gerçekten indirip açar: boşluklu ve Türkçe yolda `Bundles` bağı, harita karosu, `say`, kaydederek kapanış, kapalıyken yedek, geri dönüş ve dönülen dünyanın açılışı; sonra birine Carbon kurulu iki sunucu birlikte (ayrı dünyalar, "yalnız bu bilgisayar" portu). ~7 GB disk ister. Actions'ta yalnız Windows paketiyle çalışır; paket ondan önce yüklenir.
+`tools/paket/rust_deneme.py`, Rust sunucusunu Steam'den gerçekten indirip açar: boşluklu ve Türkçe yolda `Bundles` bağı, harita karosu, `say`, kaydederek kapanış, kapalıyken yedek, geri dönüş ve dönülen dünyanın açılışı; sonra birine Carbon kurulu iki sunucu birlikte (ayrı dünyalar, "yalnız bu bilgisayar" portu). ~7 GB disk ister. Actions'ta Windows paketiyle ve kısa hâli `[rust mac]` ile çalışır.
 
 `tools/paket/icerik.py`, pakette yalnız beklenen dosyalar olduğunu ve programlara gömülü her resim ile sesin depodan geldiğini denetler. Oyunun dosyası pakete giremez.
 
@@ -104,6 +104,8 @@ python3 tools/paket/duman.py target/release/slicegame goruntu.png
 ## Simge
 
 `tools/paket/simge.py` çizer, çıktıları `tools/paket/simge/` içindedir. Windows'ta `crates/slice-app/build.rs` onu `.exe`'ye gömer (yalnızca msvc hedefi).
+
+`tools/paket/araci.py` canlı bağlantı aracısını (`crates/slice-service/agent/`) dener: `kaynak` depodaki jar'ın yanındaki kaynaktan çıktığını, `yol` ise Java'nın ve aracının `Şükrü` gibi bir klasörden açıldığını denetler. İkisi de Minecraft'ı açmaz ve indirmez.
 
 ## Yapılmayanlar
 

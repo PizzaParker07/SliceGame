@@ -282,6 +282,23 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Depodaki jar, yanındaki kaynaktan mı çıkmış? Minecraft'ın dosyası gerekmez.
+  araci:
+    name: Canlı bağlantı aracısı
+    if: >-
+      ${{ inputs.test
+      || contains(github.event.head_commit.message, '[paket]')
+      || contains(github.event.head_commit.message, '[paket mac]')
+      || contains(github.event.head_commit.message, '[test]')
+      || contains(github.event.head_commit.message, '[test mac]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: PATH="$JAVA_HOME_21_X64/bin:$PATH" python3 tools/paket/araci.py kaynak
+
   # Paketi bekletmesin diye ayrı iş; hata ayıklama derlemesi zaten başka bir derlemedir.
   test:
     name: Test (${{ matrix.runner }})
@@ -308,7 +325,14 @@ jobs:
             target
           key: test-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: test-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      # Kullanıcı klasörü `Şükrü` olsa da Java ve aracı açılıyor mu? Minecraft açılmaz.
+      - name: Aracı, Türkçe klasörde
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" tools/paket/araci.py yol
       - name: Clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --locked -p slice-app -p slice-service -p slice-3d --all-targets -- -D warnings
       - name: Testler
         if: ${{ !cancelled() }}
