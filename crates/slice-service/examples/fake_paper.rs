@@ -374,6 +374,9 @@ fn main() {
         _ => {}
     }
     if mode == "port" {
+        // Gerçek oyun porta, aracısı bağlandıktan saniyeler sonra gelir. Hemen kapanırsak Windows
+        // yoldaki sırrı atar ve servis aracıyı bağlanmamış sayar.
+        std::thread::sleep(std::time::Duration::from_millis(500));
         println!("[12:00:00 WARN]: **** FAILED TO BIND TO PORT!");
         return;
     }
