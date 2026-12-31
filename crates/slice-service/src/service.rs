@@ -20,7 +20,9 @@ use slice_proto::{
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::{
-    Result, allow,
+    Result,
+    agent::Agent,
+    allow,
     backup::Shelf,
     console,
     deeds::{self, Deeds},
@@ -220,6 +222,8 @@ pub struct Instance {
     pub people: tokio::sync::Mutex<()>,
     /// Minecraft'ın yönetim protokolü.
     pub manager: Manager,
+    /// Oyunun içinden canlı haber.
+    pub agent: Agent,
 }
 
 impl Instance {
@@ -1046,9 +1050,16 @@ impl Service {
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
             Ask::StatsPast { server, hours } => self.stats_past(&server, hours).await,
             Ask::SetAlarms { server, alarms } => self.set_alarms(&server, alarms),
-            Ask::PutItem { .. } | Ask::MoveItem { .. } => {
-                Err("Bu özellik henüz hazır değil.".into())
-            }
+            Ask::MoveItem {
+                server,
+                player,
+                from,
+                to,
+            } => match self.instance(&server)?.swap_items(&player, from, to).await {
+                Some(done) => done.map(|()| Reply::Done),
+                None => Err("Bu özellik henüz hazır değil.".into()),
+            },
+            Ask::PutItem { .. } => Err("Bu özellik henüz hazır değil.".into()),
             Ask::Reach { .. } | Ask::OpenGate { .. } => Err("Bu özellik henüz hazır değil.".into()),
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
@@ -1140,6 +1151,7 @@ impl Service {
             deeds: Deeds::default(),
             people: Default::default(),
             manager: Manager::default(),
+            agent: Agent::default(),
             rules: Rules::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
@@ -1509,6 +1521,7 @@ impl Service {
                     while !matches!(started.lock().state, State::Running { .. }) {
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
+                    started.agent_cleared();
                     service.settle_world(started).await;
                 });
                 instance.remember(child.id());
@@ -1516,6 +1529,15 @@ impl Service {
                 let state = process::supervise(&instance, child, &mut input, stop_after).await;
                 settled.abort();
                 instance.forget();
+                // Açılamadan kapandıysa bir kez de canlı bağlantısız dene.
+                if matches!(state, State::Crashed { .. }) && instance.agent_blamed() {
+                    instance.say(
+                        LineKind::Warn,
+                        "Sunucu açılamadı, canlı harita bağlantısı olmadan yeniden deneniyor."
+                            .into(),
+                    );
+                    instance.lock().restart = true;
+                }
                 state
             }
             Err(reason) => State::Crashed { reason },
@@ -1529,6 +1551,7 @@ impl Service {
         let settled = instance.clone();
         let _ = tokio::task::spawn_blocking(move || settle_changes(&settled)).await;
         instance.stop_measuring();
+        instance.agent.end();
         let again = {
             let mut data = instance.lock();
             data.input = None;
@@ -1593,6 +1616,13 @@ impl Service {
             .log_guard(instance, record.software, &installed.version)
             .await?;
         let own = start.iter().filter(|arg| arg.starts_with("@user_")).count();
+        let live = instance.attach_agent(
+            &self.0.config.home,
+            record.software,
+            &installed.version,
+            self.maps(),
+        );
+        args.extend(live.await);
         args.splice(0..0, start[..own].iter().cloned());
         args.extend_from_slice(&start[own..]);
         let no_gui = oldest::no_gui(Some(&installed.version));
@@ -1710,6 +1740,7 @@ impl Service {
         if !console::valid_name(&player) {
             return Err("Oyuncu adı geçersiz.".into());
         }
+        self.instance(id)?.pick(&player);
         let (reply, items) = oneshot::channel();
         self.input(id)?
             .try_send(Input::Inventory { player, reply })
@@ -1853,6 +1884,7 @@ fn load(
         deeds: Deeds::default(),
         people: Default::default(),
         manager: Manager::default(),
+        agent: Agent::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,

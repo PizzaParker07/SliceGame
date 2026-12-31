@@ -12,6 +12,7 @@ use slice_proto::{GameMode, Item, LineKind, Player, Position, Software, World};
 use tokio::sync::oneshot;
 
 use crate::{
+    agent::Agent,
     console::valid_name,
     oldest,
     snbt::{self, Value},
@@ -120,6 +121,9 @@ pub struct Tracker {
     pub tps: Option<f32>,
     /// Arayüz kapalıyken TPS'in sorulma aralığı; geçmiş ve uyarılar içindir.
     pub slow_tps: Duration,
+    /// Konum oyunun içinden geliyor, konsoldan sorulmaz.
+    live: bool,
+    followed: Option<Instant>,
     /// Oyuncu listesi son `take_changed` çağrısından beri değişti.
     changed: bool,
 }
@@ -347,10 +351,12 @@ impl Tracker {
             }
             if watched && due(tracked.fast, calm(FAST)) {
                 tracked.fast = Some(now);
-                tracked.world = None;
-                ask(What::World, name, get(" Dimension"));
-                ask(What::Pos, name, get(" Pos"));
-                ask(What::Rotation, name, get(" Rotation"));
+                if !self.live {
+                    tracked.world = None;
+                    ask(What::World, name, get(" Dimension"));
+                    ask(What::Pos, name, get(" Pos"));
+                    ask(What::Rotation, name, get(" Rotation"));
+                }
                 ask(What::Health, name, get(" Health"));
             }
             if watched && due(tracked.part, calm(PART)) {
@@ -384,6 +390,28 @@ impl Tracker {
             self.asked_last = Some(now);
         }
         commands
+    }
+
+    /// Canlı gelen konumları listeye işler. Her adım `Event::Moves` ile zaten duyuruldu; liste iki
+    /// saniyede bir yenilenir.
+    pub fn follow(&mut self, agent: &Agent, now: Instant) {
+        self.live = agent.tells_places();
+        if !self.live
+            || self
+                .followed
+                .is_some_and(|at| now.duration_since(at) < FAST)
+        {
+            return;
+        }
+        self.followed = Some(now);
+        for (name, tracked) in &mut self.players {
+            if let Some((at, yaw)) = agent.place(name) {
+                let new = Some(at);
+                self.changed |= tracked.player.position != new;
+                tracked.player.position = new;
+                tracked.player.yaw = yaw;
+            }
+        }
     }
 
     /// Satır bizim sorumuzun yanıtıysa `true`: kullanıcıya gösterilmez.
