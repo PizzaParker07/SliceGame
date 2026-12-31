@@ -36,7 +36,10 @@ async fn the_live_line_works_in_the_real_game() {
     let id = service.servers()[0].id.clone();
     let folder = home.join("servers").join(&id.0);
     let _ = fs::remove_dir_all(folder.join("server/dunya"));
-    let order = home.join("rust/slice-govde.txt");
+    // Oxide'lı sunucunun oyunu kendi klasöründedir; gövde de oradaki `HarmonyMods`'a konur.
+    let own = folder.join("oxide-oyun");
+    let game = if own.is_dir() { own } else { home.join("rust") };
+    let order = game.join("slice-govde.txt");
     let server = || id.clone();
     let ask = |ask| service.answer(ask);
     ask(Ask::Start { server: server() }).await.unwrap();
@@ -52,7 +55,7 @@ async fn the_live_line_works_in_the_real_game() {
     };
     let mut ali = None;
     for _ in 0..120 {
-        ali = players().await.into_iter().find(|p| p.water.is_some());
+        ali = (players().await.into_iter()).find(|p| p.water.is_some() && p.position.is_some());
         if ali.is_some() {
             break;
         }

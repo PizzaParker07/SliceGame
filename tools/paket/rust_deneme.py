@@ -390,10 +390,10 @@ def main() -> None:
             ready_map()
             if not bare:
                 now = "Carbon kurulumu"
-                framework = talk.get("framework", server=server)["framework"]
+                framework = talk.get("framework", server=server)["frameworks"][0]
                 print("  Carbon:", framework["latest"], framework["bytes"], "bayt")
                 assert framework["latest"], "Carbon'un sürümü öğrenilemedi (ağ ya da GitHub sınırı)"
-                finish("install_framework", "plugin_work", version=framework["latest"])
+                finish("install_framework", "plugin_work", framework="carbon", version=framework["latest"])
                 assert (folder / "carbon/managed").is_dir(), "Carbon'un dosyaları yok"
                 if WINDOWS:
                     assert (home / "rust/winhttp.dll").is_file(), "winhttp.dll oyunun yanında değil"

@@ -22,7 +22,7 @@ const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Sunucu klasörünün kökünde yedeklenmeyenler: yeniden indirilen ya da üretilenler.
 /// Geri dönüşte eski klasörden yenisine geçerler.
-pub const REMADE: [&str; 17] = [
+pub const REMADE: [&str; 21] = [
     crate::filetrash::FOLDER,
     ".fabric",
     "libraries",
@@ -41,6 +41,11 @@ pub const REMADE: [&str; 17] = [
     "carbon/libdoorstop.so",
     "carbon/temp",
     "carbon/logs",
+    // Oxide'ınkiler: oyunun kopyası, derleyicisi, günlükleri.
+    crate::oxide::COPY,
+    crate::oxide::COMPILER[0],
+    crate::oxide::COMPILER[1],
+    "oxide/logs",
     // İndirilmiş resimlerin önbelleği; açıkken durmadan yazılır, yedeği durdururdu.
     "carbon/modules/ImageDatabase/data.db",
 ];

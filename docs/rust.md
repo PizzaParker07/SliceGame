@@ -324,7 +324,9 @@ Adlar oyunun kendisinden gelir (`playerlist`).
 
 ## Eklentiler
 
-Kod: `carbon.rs` (sunucunun `carbon/` klasörü: kurmak, eklenti dosyası, ayar, hata satırları), `carbonwork.rs` (istekler ve indirme). Çatı **Carbon**, yapımı **Release** (modüller yalnız onda).
+Kod: `carbon.rs` (iki çatının klasörü: Carbon'u kurmak, eklenti dosyası, ayar, hata satırları, geçiş), `oxide.rs` (Oxide'ın oyuna yerleşmesi), `carbonwork.rs` (istekler ve indirme). Sunucu **sade**, **Carbon**'lu ya da **Oxide**'lıdır; ikisi birden kurulmaz. Carbon'un yapımı **Release** (modüller yalnız onda).
+
+### Carbon
 
 - **Kurmak:** kullanıcı isteyince, sunucu kapalıyken. Sürüm `api.carbonmod.gg`'den, paketin boyu ve SHA-256 özeti GitHub'ın yayım bilgisinden, paket GitHub'dan. Özeti tutmayan paket açılmaz. Gösterilen sürümden başkası kurulmaz. Ekran, kurmadan önce sunucunun "Modded" listesine düşeceğini söyler.
 - **Yeri:** sunucunun kendi `carbon/` klasörü. Ayarları ayrı klasöre koyan düzen denendi: Carbon o klasörü dinlemedi, istatistik ve kendini güncelleme açık kaldı. Bu yüzden tek klasör; yedek yalnızca yeniden inen parçalarını atlar (`backup::REMADE`).
@@ -334,13 +336,42 @@ Kod: `carbon.rs` (sunucunun `carbon/` klasörü: kurmak, eklenti dosyası, ayar,
 - **Windows:** `winhttp.dll` ve `doorstop_config.ini` ortak oyun klasöründe durur, `enabled = false`. Yalnız Carbon'lu sunucu `--doorstop-enabled true` ile açar.
 - **Ağ yokken:** `Framework` en çok 3 saniye bekler, kurulu sürümü yine söyler; yeni sürüm bilinmiyorsa boştur.
 - **Örnekler:** `crates/slice-service/tests/carbon-ornek/`: çalışan `SliceDeneme.cs`, bilerek bozuk `SliceBozuk.cs`, çarpanları ölçen `SliceOlcu.cs`.
-- **uMod/OxideMod bağlı değil** (koşullar aşağıda).
 
 Denenen: gerçek sunucu 2638 ve gerçek paketle Linux'ta `tests/gercek_carbon.rs` (kurma, ekleme, canlı ayar, derleme hatası ve düzelmesi, kapatma, kaldırma). GitHub'ın gerçek yayım bilgisiyle indirme ve kurma, gerçek Windows'ta denendi (`tools/paket/rust_deneme.py`). Denenmeyen: gerçek Windows'ta eklenti derlemek, gerçek oyuncu.
 
+### Oxide
+
+- **Yeri:** Oxide oyunun `Managed` klasöründeki dll'lerin üstüne yazar, oyun ise bütün sunucularındır. Bu yüzden sunucunun klasöründe oyunun ikinci bir yüzü durur: `oxide-oyun/`. Program ve `Managed` (78 MB) gerçek kopyadır, gerisi ortak oyuna bağdır (Windows'ta klasöre kavşak, dosyaya sabit bağ). Oxide yalnız oraya yazar. Kaldırmak klasörü silmektir, "asıl dosyaları geri koymak" gerekmez. `winhttp.dll` kopyaya alınmaz; bu yüzden Windows'ta da sunucu kendi klasöründe açılır.
+- **Oyuna uyuyor mu:** her .NET derlemesinin bir kimliği vardır (MVID). Oxide'ın yamaladığı `Assembly-CSharp.dll` aslının kimliğini taşır. Paketinki kurulu oyununkiyle aynı değilse kurulmaz. Linux ve Windows paketlerinde, uyan ve uymayan sürümle görüldü.
+- **Oyun güncellenince:** açılıştan önce ortak dosyaların boyu ve zamanı kopya çıkarılırkenkiyle karşılaştırılır. Kimlik aynıysa kopya eldeki paketten yenilenir. Değişmişse sunucu açılmaz, "yeni Oxide bekleniyor" der. Öteki sunucular etkilenmez.
+- **Canlı bağlantı:** oyun `HarmonyMods`'u programının yanında aradığı için uç (`slice-canli.dll`) Oxide'lı sunucuda kopyanın içine konur.
+- **Paket:** GitHub'daki son yayımdan (`OxideMod/Oxide.Rust`), özeti GitHub'ın bilgisinden. Özeti tutmayan açılmaz. `downloads.oxidemod.com` özet vermiyor, kullanılmaz.
+- **Oxide'ın kendi istekleri:** ilk açılışta derleyicisini (`Oxide.Compiler`, 128 MB) kendi adresinden indirir ve sunucunun klasörüne koyar; dış adresini öğrenmek için de bir servise sorar. Bunları biz yapmıyoruz, kapatan ayarı görülmedi. Derleyici yedeğe girmez, Oxide kaldırılınca silinir.
+- **Komutlar:** Oxide yeni ve silinen dosyayı görür, yerine geçeni ve adı değişeni görmez. Ekleyince ve açınca `oxide.reload`, kapatınca `oxide.unload` gönderilir.
+- **Konsol:** renkli konsolu (`OxideConsole`) her açılıştan önce kapatılır. O zaman satırların başına `[Oxide] 11:51 [Error]` gelir; hataları okurken atılır.
+- `-oxide.directory` Linux'ta tam yolu kabul etmiyor (baştaki `/`'ı atıp içeride klasör açıyor). Verilmez; Oxide çalışma dizinindeki `oxide/`'ı kullanır.
+
+Denenen (31 Aralık 2026, `tests/gercek_carbon.rs`, gerçek sunucu 2638 ve Oxide 2.0.8158): Linux'ta kurma, `oxide.version`, ekleme, canlı ayar, derleme hatası ve düzelmesi, kapatma, açma, silme, Carbon'a geçiş ve dönüş, kaldırıp sade açma; her adımdan sonra ortak oyunun dosyaları aynıydı. Aynısı Windows derlemesiyle Wine 11.0'da. **Wine 9'da Oxide'ın derleyicisi çöküyor**, eklenti derlenmiyor; Mac'te kurduğumuz sürüm 11'dir. Denenmeyen: gerçek Windows, gerçek Mac, gerçek oyuncu, oyunun gerçekten güncellenmesi (uymayan paketle denendi), GitHub'ın Oxide yayım bilgisi (bu ortamda kapalı).
+
+### Birinden öbürüne geçiş
+
+Eklentiler (kapalı olanlar da), ayarları, verileri ve dilleri taşınır: `carbon/plugins|configs|data|lang` ↔ `oxide/plugins|config|data|lang`. Önce yedek alınır, sonra kopyalanır, yenisi kurulur, en son eskisinin programı ve eklenti dosyaları gider. Eskisinin ayar ve verisi yerinde kalır, sonraki geçişte yenilenir.
+
+**Taşınmaz:** oyunculara verilmiş eklenti izinleri ve gruplar (`oxide.*.data`, Carbon'unkiler), Carbon'un modülleri (2x, 5x). Yalnız Carbon için yazılmış eklenti (`Carbon.` ad alanı ya da `CarbonPlugin`) Oxide'da derlenmez; geçişten önce adıyla söylenir, Oxide'lı sunucuya eklenmez.
+
+### Mağazalar
+
+uMod ve Codefling **uygulamanın içinde listelenmez**, API'lerine istek gitmez. Uygulamada aranacak söz, fiyat ve sıra seçilir (`store.rs`), sitenin kendi sayfası kullanıcının tarayıcısında açılır, inen `.cs` ya da `.zip` İndirilenler'de yakalanır (`bring.rs`). Satın alma sitede olur. Nedeni:
+
+- **Codefling** ([Community Guidelines](https://codefling.com/guidelines), "API Access and Usage", 31 Aralık 2026'da okundu): resmî API'si var, ama yazılı izin olmadan API'den alınan ad, açıklama, fiyat ya da dosyayla Codefling dışında gösterim, dağıtım, katalog ya da indirme servisi yapmak yasak. İstersek yazılı izin sorulabilir; izin gelene kadar kapalı.
+- **uMod / OxideMod** ([Terms of Use](https://oxidemod.com/legal/terms-of-use), 13 Aralık 2026): siteyi taramak ve veri madenciliği yasak, indirmek için 18 yaş şartı var. Aşağıdaki eski arama ucu hâlâ yanıt veriyor, ama belgelenmemiş; bu koşullara girmediğini gösteren bir şey yok.
+- Süzgeçlerin adresleri sitelerin kendi sayfalarından, elle seçilerek görüldü. Site değişirse yalnız süzgeç uygulanmaz.
+
+Paketteki eklentiler sırayla gösterilip sorulur. Ayar, resim, harita gibi öteki dosyalar eklenmez, sayısı söylenir. Paket diske açılmaz.
+
 ### Çarpanlar
 
-Carbon'un iki modülü, `Ask::Modules` ve `Ask::SetModules`: toplama (`GatherManager`) ve yığın (`StackManager`), 1..=100. Dosyaları `carbon/modules/<Ad>/config.json`.
+Yalnız Carbon'da. Carbon'un iki modülü, `Ask::Modules` ve `Ask::SetModules`: toplama (`GatherManager`) ve yığın (`StackManager`), 1..=100. Dosyaları `carbon/modules/<Ad>/config.json`.
 
 - Toplama, dosyadaki dört bölümün `*` değerini birlikte yazar: `Gather`, `Pickup`, `Quarry`, `Excavator`. Okurken `Gather`'ınki gösterilir. Tohumlar ve kafatasları Carbon'un varsayılanında 1'dir, `StackManager` de suyu atlar; öyle kalır.
 - 1 yazılınca modül kapanır. Kullanıcı eşya ya da tür başına başka değer yazdıysa açık kalır, o değerlere dokunulmaz. Bozuk dosya değiştirilmez.
@@ -361,7 +392,7 @@ Carbon'un `Whitelist` modülüyle yapılabilir (`c.usergroup add <steamid> white
 |---|---|---|
 | Lisans | GPL-3.0 | MIT |
 | Oyun dosyaları | **Değişmez.** Açılışta araya girer (Doorstop) | `Managed` içinde 11 dosyanın üstüne yazar, 23 dosya ekler |
-| Yalnız bir sunucuda açmak | Ortam değişkeni ve komut satırıyla, **denendi** | Oyunun ayrı bir kopyası gerekir (`Managed` 78 MB, gerisi bağ olabilir), denenmedi |
+| Yalnız bir sunucuda açmak | Ortam değişkeni ve komut satırıyla, **denendi** | Oyunun ayrı bir kopyası gerekir (`Managed` 78 MB, gerisi bağ), **denendi** |
 | Özgün hâle dönüş | Klasörü silmek yeter | Dosyaları geri koymak ya da SteamCMD ile doğrulamak |
 | Oyun güncellenince | Dosyası durur; uyumlu sürümü gerekir | SteamCMD üstüne yazar, yeniden kurulmalı |
 | Oxide eklentisi | Çalıştırır, denendi | Çalıştırır |

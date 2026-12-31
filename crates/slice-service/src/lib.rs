@@ -41,6 +41,7 @@ mod mcstaff;
 pub mod modrinth;
 mod modtex;
 mod oldest;
+mod oxide;
 mod past;
 mod plugfile;
 pub mod plugins;

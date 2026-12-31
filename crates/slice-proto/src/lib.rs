@@ -720,7 +720,7 @@ pub struct Plugin {
     /// Bu sunucuya uyan daha yeni sürüm.
     pub newer: Option<String>,
     /// Açık sunucuda bu değişiklik henüz geçerli değil, yeniden başlatmak gerekir. Rust'ta hep
-    /// `false`: Carbon eklentiyi çalışırken yükler.
+    /// `false`: çatı eklentiyi çalışırken yükler.
     pub waits: bool,
     /// Son derleme ya da çalışma hatası. Yalnızca Rust.
     #[serde(default)]
@@ -730,13 +730,27 @@ pub struct Plugin {
     pub settings: bool,
 }
 
-/// Rust sunucusuna eklenti taktıran ayrı program. Kullanıcı isteyince kendi adresinden iner.
-/// Kurulunca sunucu oyunun listesinde "Modded" bölümünde görünür.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameworkKind {
+    Carbon,
+    Oxide,
+}
+
+/// Rust sunucusuna eklenti taktıran ayrı program; aynı anda yalnız biri kurulu olur. Kullanıcı
+/// isteyince kendi adresinden iner. Kurulunca sunucu oyunun listesinde "Modded" bölümünde görünür.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Framework {
-    /// "Carbon".
+    pub kind: FrameworkKind,
+    /// "Carbon" ya da "Oxide".
     pub name: String,
     pub installed: Option<String>,
+    /// Oyun güncellendi, kurulu sürüm ona uymuyor: güncellenene ya da kaldırılana kadar sunucu
+    /// açılmaz. Yalnızca Oxide.
+    pub waits: bool,
+    /// `latest` de kurulu oyuna uymuyor, yenisi beklenmeli. Dosya inmeden bilinemediği için
+    /// `false` uyduğunu göstermez.
+    pub misfit: bool,
     /// Kurulabilecek sürüm. Ağ yoksa `None`.
     pub latest: Option<String>,
     /// İnecek dosyanın boyu.
@@ -1488,27 +1502,35 @@ pub enum Ask {
     Framework {
         server: ServerId,
     },
-    /// Kurar ya da günceller; sunucu kapalı olmalı. Yalnızca [`Reply::Framework`]'te gösterilen
-    /// sürüm kurulur. İlerleme `Event::PluginWork` ile gelir.
+    /// Kurar, günceller ya da ötekinin yerine geçirir; sunucu kapalı olmalı. Yalnızca
+    /// [`Reply::Framework`]'te gösterilen sürüm kurulur. Geçişte önce yedek alınır; eklentiler,
+    /// ayarları, verileri ve dilleri taşınır, oyunculara verilmiş izinler taşınmaz. İlerleme
+    /// `Event::PluginWork` ile gelir.
     InstallFramework {
         server: ServerId,
+        framework: FrameworkKind,
         version: String,
     },
     /// Sunucu kapalı olmalı, önce yedek alır. Eklentiler ve ayarları durur, ama çalışmaz.
     RemoveFramework {
         server: ServerId,
     },
-    /// Bu bilgisayardaki eklenti dosyasını okur; eklemez, çalıştırmaz. Rust'ta `.cs`, Minecraft'ta
-    /// `.jar`.
+    /// Bu bilgisayardaki eklenti dosyasını okur; eklemez, çalıştırmaz. Rust'ta `.cs` ya da
+    /// içinde `.cs` olan `.zip`, Minecraft'ta `.jar`.
     ReadPlugin {
         server: ServerId,
         path: std::path::PathBuf,
+        /// Paketteki hangi eklenti: [`Reply::PluginFile`]'ın `more`'undan. `None`: ilki.
+        #[serde(default)]
+        inside: Option<String>,
     },
     /// Yalnızca kullanıcı [`Reply::PluginFile`] içeriğini ve uyarıyı görüp onaylayınca gönderilir.
     /// Dosya o arada değiştiyse eklenmez.
     AddPlugin {
         server: ServerId,
         path: std::path::PathBuf,
+        #[serde(default)]
+        inside: Option<String>,
         sha256: String,
     },
     PluginSettings {
@@ -1685,7 +1707,11 @@ pub enum Reply {
         offer: PluginOffer,
     },
     Framework {
-        framework: Framework,
+        frameworks: Vec<Framework>,
+        /// Öteki çatıya geçilirse taşınacak eklenti sayısı.
+        plugins: usize,
+        /// Taşınsa da Oxide'da çalışmayacak olanların adı: yalnız Carbon için yazılmışlar.
+        only_carbon: Vec<String>,
     },
     PluginFile {
         /// `file` eklenince alacağı addır, okunan dosyanınki değil.
@@ -1693,6 +1719,14 @@ pub enum Reply {
         /// Yerine geçeceği kurulu eklentinin sürümü.
         replaces: Option<String>,
         sha256: String,
+        /// Paketteki yeri ve pakette bundan sonra gelen eklentiler. Tek `.cs` dosyasında boştur.
+        #[serde(default)]
+        inside: Option<String>,
+        #[serde(default)]
+        more: Vec<String>,
+        /// Paketteki, eklenmeyecek başka dosyalar (ayar, resim, harita). Belgeler sayılmaz.
+        #[serde(default)]
+        extras: usize,
     },
     PluginSettings {
         text: String,

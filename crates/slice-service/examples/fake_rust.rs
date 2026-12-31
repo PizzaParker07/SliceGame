@@ -9,6 +9,9 @@
 //! Sunucu iken davranışını çalışma dizinindeki `sahte.txt` belirler; argümanlarını `args.txt`,
 //! kaydettiğini `kayit.txt` dosyasına yazar.
 
+#[path = "../tests/ortak/derleme.rs"]
+mod derleme;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -272,6 +275,17 @@ impl Game {
                 fs::write("yeniden.txt", command).unwrap();
                 one("Loaded plugin Köy Meydanı v1.1.0 by Ayşe [66ms]")
             }
+            "oxide.reload KoyMeydani" => {
+                fs::write("yeniden.txt", command).unwrap();
+                one("Loaded plugin Köy Meydanı v1.1.0 by Ayşe")
+            }
+            "oxide.unload KoyMeydani" => {
+                fs::write("yeniden.txt", command).unwrap();
+                one("Unloaded plugin Köy Meydanı v1.1.0 by Ayşe")
+            }
+            "oxide.derle" => one(
+                "Error while compiling KoyMeydani: Cannot implicitly convert | Line: 7, Pos: 24",
+            ),
             "uzun" => one(&"satır\n".repeat(2000)),
             "version" => one("Protocol: 2638.291.1\nBranch: release"),
             _ => Vec::new(),
@@ -365,7 +379,17 @@ const BROKEN: [&str; 3] = [
 ];
 
 async fn game(args: Vec<String>) {
-    if std::env::current_exe().is_ok_and(|exe| exe.extension().is_some_and(|end| end == "exe")) {
+    let exe = std::env::current_exe().unwrap();
+    fs::write("program.txt", exe.to_str().unwrap()).unwrap();
+    // Oxide'ın kopyası sunucunun kendi klasöründe açılır.
+    let own = exe.parent().unwrap().ends_with("oxide-oyun");
+    if own {
+        let heart = exe.with_file_name("RustDedicated_Data/Managed/Oxide.Core.dll");
+        assert!(heart.is_file() && !exe.with_file_name("winhttp.dll").exists());
+        // Oxide bilinmeyeni kendi varsayılanıyla kurar.
+        fs::create_dir_all("oxide/plugins").unwrap();
+    }
+    if !own && exe.extension().is_some_and(|end| end == "exe") {
         // Windows sunucusu oyunun klasöründe açılır, verisinin yeri kimlikte yazar.
         let folder = after(&args, "+server.identity")
             .and_then(|identity| {
@@ -564,6 +588,12 @@ fn steam(args: &[String]) {
     fs::create_dir_all(folder.join("Bundles/items")).unwrap();
     let wood = r#"{"shortname": "wood", "Name": "Wood", "stackable": 1000}"#;
     fs::write(folder.join("Bundles/items/wood.json"), wood).unwrap();
+    let managed = folder.join("RustDedicated_Data/Managed");
+    fs::create_dir_all(&managed).unwrap();
+    // Oyunun kodu her yapıda değişir.
+    let build = fs::read_to_string(folder.join("../sahte-kod.txt")).unwrap_or("1".into());
+    let heart = derleme::assembly(build.trim().parse().unwrap());
+    fs::write(managed.join("Assembly-CSharp.dll"), heart).unwrap();
     fs::create_dir_all(folder.join("cfg/ai")).unwrap();
     fs::write(folder.join("cfg/ai/bot"), "sahte").unwrap();
     let foreign = after(args, "+@sSteamCmdForcePlatformType") == Some("windows");

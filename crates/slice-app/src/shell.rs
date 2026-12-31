@@ -1528,11 +1528,11 @@ impl Shell {
             Page::Plugins if let Some(live) = live => {
                 let list = live.plugins.list.as_deref().unwrap_or_default();
                 let on = list.iter().filter(|p| p.on).count();
-                let idle = self.on_rust() && !live.mods.ready();
+                let idle = self.on_rust() && live.mods.installed().is_none();
                 let about = match list.len() {
                     0 => "Henüz kurulu olan yok".into(),
-                    // Carbon kaldırılınca dosyalar durur ama hiçbiri çalışmaz.
-                    all if idle => format!("{all} eklenti Carbon'u bekliyor"),
+                    // Çatı kaldırılınca dosyalar durur ama hiçbiri çalışmaz.
+                    all if idle => format!("{all} eklenti duruyor, Carbon ya da Oxide bekliyor"),
                     all => format!("{all} tanenin {on} tanesi açık"),
                 };
                 (self.addons().into(), about)

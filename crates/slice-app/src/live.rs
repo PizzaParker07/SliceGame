@@ -956,20 +956,24 @@ impl Shell {
                 live.game_restart = restart;
                 self.take_rust(settings);
             }
-            (Reply::Framework { framework }, Some(Wait::Framework)) => {
-                live.mods.framework = Some(framework);
+            (
+                Reply::Framework {
+                    frameworks,
+                    plugins,
+                    only_carbon,
+                },
+                Some(Wait::Framework),
+            ) => {
+                live.mods.frameworks = Some(frameworks);
+                (live.mods.count, live.mods.only_carbon) = (plugins, only_carbon);
                 self.ask_boosts();
             }
-            (
-                Reply::PluginFile {
-                    plugin,
-                    replaces,
-                    sha256,
-                },
-                Some(Wait::PluginFile),
-            ) => {
-                let name = plugin.name.clone();
-                live.mods.offered(plugin, replaces, sha256);
+            (reply @ Reply::PluginFile { .. }, Some(Wait::PluginFile)) => {
+                let name = match &reply {
+                    Reply::PluginFile { plugin, .. } => plugin.name.clone(),
+                    _ => String::new(),
+                };
+                live.mods.offered(reply);
                 // Tarayıcıdan dönünce başka bir sayfa açık olabilir.
                 if self.page != Page::Plugins {
                     let page = self.addons();
@@ -1199,8 +1203,9 @@ impl Shell {
                 if let Some(error) = error {
                     self.tell(error);
                 }
-                // Kurulan ya da kaldırılan Carbon'un son hâli.
+                // Kurulan ya da kaldırılan çatının son hâli.
                 if done && self.on_rust() {
+                    self.next_in_package();
                     self.ask_mods();
                 }
             }
