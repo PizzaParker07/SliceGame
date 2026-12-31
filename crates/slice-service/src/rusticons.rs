@@ -1,8 +1,8 @@
 //! Rust eşyalarının simgeleri.
 //!
 //! Sunucunun dosyalarında eşya resmi yoktur. Bu bilgisayarda Rust oyunu kuruluysa resimler oradan
-//! okunur ve hiçbir şey inmez. Değilse yalnızca ekranda görünen eşya, Carbon'un açık adresinden
-//! (`Sources::rust_items`) iner ve küçültülüp saklanır: hepsi 250 MB tutar, topluca indirilmez.
+//! okunur ve hiçbir şey inmez. Değilse yalnızca ekranda görünen eşya, bizim `rustdatabase`
+//! depomuzun yayın adresinden (`Sources::rust_items`) iner ve küçültülüp saklanır.
 //! Resimler Facepunch'ındır; repoya ve kurulum paketine konmaz.
 
 use std::{

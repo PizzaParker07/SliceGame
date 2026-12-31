@@ -38,7 +38,7 @@ pub struct Sources {
     pub neoforge: String,
     /// Eşya simgeleri.
     pub items: String,
-    /// Rust'ın eşya simgeleri; oyun bu bilgisayarda kurulu değilse.
+    /// Rust'ın eşya simgeleri (`rustdatabase` deposunun yayını); oyun bu bilgisayarda kurulu değilse.
     pub rust_items: String,
     /// SteamCMD'nin paketleri.
     pub steam: String,
@@ -78,7 +78,7 @@ impl Default for Sources {
                     .into(),
             neoforge: "https://maven.neoforged.net/releases".into(),
             items: "https://mcitemgallery.com".into(),
-            rust_items: "https://cdn.carbonmod.gg/items".into(),
+            rust_items: "https://pizzaparker07.github.io/rustdatabase/v1/icons/thumb".into(),
             steam: "https://steamcdn-a.akamaihd.net/client/installer".into(),
             wine: "https://github.com/Gcenx/macOS_Wine_builds/releases/download".into(),
             carbon_builds: "https://api.carbonmod.gg/releases".into(),

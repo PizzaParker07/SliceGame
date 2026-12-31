@@ -93,9 +93,11 @@ Liste oyunun `Bundles/items/*.json` dosyalarındandır (2638'de 1328 eşya); Car
 **Simgeler** (`rusticons.rs`): sunucunun dosyalarında eşya resmi yoktur (paketlerinde yalnız 71 küçük resim var).
 
 1. Bu bilgisayarda Rust oyunu kuruluysa `steamapps/common/Rust/Bundles/items/<kısa ad>.png` okunur, hiçbir şey inmez. Steam'in olağan yerlerine ve `libraryfolders.vdf`'deki kitaplıklara bakılır. **Gerçek oyunla denenmedi**; klasör düzeni varsayımdır, yalnız sahte klasörle sınandı.
-2. Değilse ekranda görünen eşya `cdn.carbonmod.gg/items/<kısa ad>.png` adresinden iner, 64 piksele küçültülüp `rust-esyalar/` içinde saklanır. Gerçek adresle denendi: 49 eşyanın 48'i, 1,7 saniyede; sonra 0,2 saniye. 1328 eşyanın 1305'i adreste var.
+2. Değilse ekranda görünen eşya, bizim [`rustdatabase`](https://github.com/PizzaParker07/rustdatabase) depomuzun yayın adresinden iner (`https://pizzaparker07.github.io/rustdatabase/v1/icons/thumb/<kısa ad>.webp`, 128 piksel), 64 piksele küçültülüp `rust-esyalar/` içinde PNG olarak saklanır.
 
-Hepsi yaklaşık 250 MB tuttuğu için topluca indirilmez. Adresin kullanım koşulu yayımlanmamış (`/terms` ve `/legal` yok, `robots.txt` yasak koymuyor); Carbon'dan izin alınmadı. Resimler Facepunch'ındır, repoya ve pakete girmez.
+Depo 2637 sürümünden 1322 eşyanın 1312'sinin resmini taşır; 2638'in 1328 eşyasından 16'sı eksiktir, çoğu gizli parçadır. Eksik eşya resimsiz, adıyla görünür. Adres depoda GitHub Pages açılmadan 404 verir. Uygulamaya anahtar konmaz, depo özelken dosyaları okunamaz.
+
+Resimler Facepunch'ındır; bu repoya ve pakete girmez.
 
 Komut `inventory.giveto <SteamID64> <kısa ad> <adet>`. Gerçek sunucuda, eklentiyle oluşturulan sahte oyuncu gövdesinde denendi: eşya envantere girdi, "Couldn't find player!" ve "Invalid Item!" görüldü. "Couldn't give item (inventory full?)" oyunun kodundan okundu, görülmedi. Yığını aşan adet tek büyük yığın olarak girer (24000 odun → 2000 ve 23500). Koduna göre oyun bunu sohbette duyurur; görülmedi. Gerçek oyuncuyla denenmedi.
 
