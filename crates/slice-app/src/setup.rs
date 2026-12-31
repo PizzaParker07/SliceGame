@@ -812,16 +812,7 @@ impl Shell {
             .then(|| self.guests_card(server.invite_only, window, cx));
         let seed = server.seed.clone();
         let seed = seed.map(|seed| copy_row("Tohum", seed, "Tohum kopyalandı", cx));
-        // Aynı bilgisayardaki oyundan girmek için.
-        let enter = (server.game == Game::Rust && running).then(|| {
-            let line = format!("connect localhost:{}", server.port);
-            copy_row(
-                "Oyunda F1",
-                line,
-                "Kopyalandı. Oyunda F1'e basıp yapıştır",
-                cx,
-            )
-        });
+        let invite = self.invite_card(server, cx);
         let power = self
             .glass(30.)
             .relative()
@@ -840,7 +831,6 @@ impl Shell {
                     .child(soft(16., format!("Port {}", server.port))),
             )
             .children(seed)
-            .children(enter)
             .when(running, |d| {
                 d.child(self.act(
                     calm("restart", "Yeniden başlat"),
@@ -1042,7 +1032,13 @@ impl Shell {
                             .children(refresh),
                     )
                     .child(column().child(left).child(restarts).children(plan))
-                    .child(column().children(guests).children(wipe).child(erase)),
+                    .child(
+                        column()
+                            .child(invite)
+                            .children(guests)
+                            .children(wipe)
+                            .child(erase),
+                    ),
             )
             .into_any_element()
     }

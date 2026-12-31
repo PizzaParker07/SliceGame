@@ -62,6 +62,7 @@ impl Shell {
             .children(self.death_pins())
             .children(self.markers(cx))
             .children(self.party(cx))
+            .children(self.invite_pill(cx))
             .when(
                 self.live.is_none()
                     || (0..3).any(|d| self.live.as_ref().is_some_and(|l| l.area(d).is_some())),

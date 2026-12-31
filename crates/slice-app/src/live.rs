@@ -5,9 +5,9 @@ use std::{collections::HashMap, time::SystemTime};
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Ban, Cause, Change, Death, Deed, Event, Game, GameMode, GameSettings, GameVersion, Harm,
-    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Recorder,
-    Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint, State, Stats,
-    Textures, Thing, Tile, ToClient, World,
+    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Reach,
+    Recorder, Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint, State,
+    Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -72,6 +72,7 @@ pub enum Wait {
     Reports,
     /// Yetki yazıldı; liste yeniden okunur.
     StaffSet,
+    Reach,
     StatsPast,
     Deeds,
     Bans,
@@ -117,6 +118,7 @@ pub struct Live {
     pub deeds: Vec<Deed>,
     pub bans: Vec<Ban>,
     pub stats_past: Option<Vec<StatPoint>>,
+    pub reach: Option<Reach>,
     /// Eşiği aşılan ölçümler, `AlarmKind` sırasıyla.
     pub alarmed: [bool; 2],
     /// Verilebilecek eşyalar; istenmediyse `None`.
@@ -250,6 +252,7 @@ impl Live {
             deeds: Vec::new(),
             bans: Vec::new(),
             stats_past: None,
+            reach: None,
             alarmed: [false; 2],
             items: None,
             boosts: None,
@@ -788,6 +791,7 @@ impl Shell {
                 self.name_gifts();
             }
             (Reply::Bans { bans }, Some(Wait::Bans)) => live.bans = bans,
+            (Reply::Reach { reach }, Some(Wait::Reach)) => live.reach = Some(reach),
             (Reply::StatsPast { points }, Some(Wait::StatsPast)) => live.stats_past = Some(points),
             (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),
             (Reply::Done, Some(Wait::Given(told))) => self.tell(told),
@@ -901,6 +905,7 @@ impl Shell {
             {
                 live.boosts = Some(modules);
             }
+            Event::Reach { server, reach } if mine(&server) => live.reach = Some(reach),
             Event::Alarm {
                 server,
                 kind,
@@ -1085,6 +1090,7 @@ impl Shell {
             live.deeds.clear();
             live.bans.clear();
             live.stats_past = None;
+            live.reach = None;
             live.alarmed = [false; 2];
             live.items = None;
             live.boosts = None;
@@ -1174,6 +1180,7 @@ impl Shell {
         }
         (0..if rust { 1 } else { 3 }).for_each(|dim| live.ask_map(dim));
         self.ask_staff();
+        self.ask_reach();
         if rust {
             self.dim = 0;
             self.ask_mods();

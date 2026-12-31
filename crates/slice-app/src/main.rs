@@ -12,6 +12,7 @@ mod guests;
 mod harms;
 mod icons;
 mod incidents;
+mod invite;
 mod island;
 mod keys;
 mod link;
