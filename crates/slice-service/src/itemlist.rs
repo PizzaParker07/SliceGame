@@ -327,7 +327,7 @@ fn readable(id: &str) -> String {
 
 /// Bir yığına sığan. Oyun istemci dosyalarında yazmaz; kural 26.3'ün kendi raporuyla birebir
 /// tutuyor. Modlarınki bilinmez.
-fn stack(id: &str) -> u32 {
+pub fn stack(id: &str) -> u32 {
     let Some(name) = id.strip_prefix("minecraft:") else {
         return 64;
     };
@@ -464,6 +464,19 @@ impl Items {
             folder: home.join("esya-listesi"),
             turn: Default::default(),
         }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Bu sürümün simgelerinin çizileceği dosyalar. 1.13 öncesi 1.13.2'ninkini kullanır.
+    pub fn models(&self, version: &str) -> Option<PathBuf> {
+        self.vanilla(if is_old(version) {
+            FIRST_NAMED
+        } else {
+            version
+        })
     }
 
     /// Bu sürümün modelleri ve dokuları; indiyse. 1.13 öncesinde yoktur.
@@ -673,6 +686,16 @@ impl Service {
             let _ = files::write_atomic(&kept, &text);
         }
         Ok(list.items)
+    }
+
+    /// Saklanan listenin özeti: sürüm ve modlar aynıysa aynıdır.
+    pub(crate) fn kept_key(&self, id: &ServerId) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Key {
+            key: String,
+        }
+        let text = fs::read(self.kept_items(id)).ok()?;
+        Some(serde_json::from_slice::<Key>(&text).ok()?.key)
     }
 
     fn kept_items(&self, id: &ServerId) -> PathBuf {

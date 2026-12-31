@@ -62,6 +62,8 @@ pub struct Agent {
     used: AtomicBool,
     /// Bu açılışta sunucu açılabildi mi?
     opened: AtomicBool,
+    /// Aracı bağlandı ve oyunda hata çıkarmadı: sunucu açılamazsa sorun başka yerdedir.
+    fine: AtomicBool,
     /// Çantasına bakılan oyuncu ve en son bakıldığı an (ms).
     picked: Mutex<Option<String>>,
     picked_at: AtomicU64,
@@ -132,6 +134,7 @@ impl Instance {
         let agent = &self.agent;
         agent.used.store(false, Ordering::SeqCst);
         agent.opened.store(false, Ordering::SeqCst);
+        agent.fine.store(false, Ordering::SeqCst);
         if !fits(software, version) || without(self.folder()).is_some() {
             return None;
         }
@@ -175,7 +178,9 @@ impl Instance {
     pub fn agent_blamed(&self) -> bool {
         let folder = self.folder();
         let used = self.agent.used.swap(false, Ordering::SeqCst);
-        if self.agent.opened.load(Ordering::SeqCst) {
+        if self.agent.opened.load(Ordering::SeqCst)
+            || used && self.agent.fine.load(Ordering::SeqCst)
+        {
             return false;
         }
         if used {
@@ -191,7 +196,6 @@ impl Instance {
 
     /// Sunucu açıldı.
     pub fn agent_cleared(&self) {
-        self.agent.opened.store(true, Ordering::SeqCst);
         if without(self.folder()).is_some_and(|w| !w.sure) {
             note(self.folder(), true);
         }
@@ -240,6 +244,18 @@ impl Agent {
 
     pub fn tells_places(&self) -> bool {
         self.ticks.load(Ordering::Relaxed)
+    }
+
+    /// Oyunun yazdığı satır eklediğimiz koddan mı yakınıyor?
+    pub fn overhear(&self, line: &str) {
+        const OURS: [&str; 3] = ["VerifyError", "ClassFormatError", "slicegame.live"];
+        if OURS.iter().any(|word| line.contains(word)) {
+            self.fine.store(false, Ordering::SeqCst);
+        }
+    }
+
+    pub fn opened(&self) {
+        self.opened.store(true, Ordering::SeqCst);
     }
 
     /// Süreç bitti, artık bağlanan olmaz.
@@ -305,6 +321,7 @@ async fn meet(
 async fn serve(instance: Arc<Instance>, stream: BufReader<TcpStream>, maps: Arc<Maps>) {
     let (send, mut lines) = mpsc::unbounded_channel::<String>();
     let agent = &instance.agent;
+    agent.fine.store(true, Ordering::SeqCst);
     *lock(&agent.line) = Some(send);
     *lock(&agent.picked) = None;
     let (read, mut write) = tokio::io::split(stream);

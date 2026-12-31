@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::{
-    art::{Art, Picture},
+    art::{Art, Icon, Picture},
     data::Stack,
     icons::icon,
     map::Spot,
@@ -197,13 +197,20 @@ pub fn slot(art: &Art, item: Option<&Stack>, side: f32, tone: f32) -> Div {
         .bg(white(tone))
         .when_some(item, |d, item| {
             let count = item.count;
-            if let Some(Some(real)) = art.real.get(&item.key) {
-                let real = img(real.clone())
-                    .size(px(side * 0.74))
-                    .object_fit(ObjectFit::Contain);
-                return d
-                    .child(real)
-                    .when(count > 1 && side > 45.0, |d| d.child(tally(count)));
+            match art.icon(&item.key) {
+                Icon::Ready(real) => {
+                    let real = img(real)
+                        .size(px(side * 0.74))
+                        .object_fit(ObjectFit::Contain);
+                    return d
+                        .child(real)
+                        .when(count > 1 && side > 45.0, |d| d.child(tally(count)));
+                }
+                // Birazdan gelir; o arada ad yazıp sonra değiştirmek göz yorar.
+                Icon::Waiting => {
+                    return d.when(count > 1 && side > 45.0, |d| d.child(tally(count)));
+                }
+                Icon::Missing => {}
             }
             match item.thing {
                 Some(thing) => d.child(

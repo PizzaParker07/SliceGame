@@ -17,7 +17,7 @@ use slice_proto::{DeedKind, Difficulty, Event, GameMode, GameSettings, Reply, Se
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    Result, allow, console, files, mcstaff, oldest,
+    Result, allow, console, files, hands, mcstaff, oldest,
     process::Input,
     service::{Instance, Service, not_restoring},
     told::{self, Told},
@@ -350,6 +350,12 @@ pub enum Expect {
     Seed,
     /// Bu oyuncuya yapılan iş; yapılmadıysa oyunun nedeni. Metnin kendisi döner.
     Deed(DeedKind, String),
+    /// Oyuncunun bir yerinde duran eşya. Metnin kendisi döner.
+    Slot {
+        player: String,
+        slot: i32,
+        path: String,
+    },
 }
 
 /// `None`: oyun böyle bir kural tanımıyor.
@@ -422,6 +428,10 @@ impl Dialog {
                 let done = matches!(told::read(text, || None), Some(Told::Deed(deed))
                     if deed.kind == *kind && deed.player.eq_ignore_ascii_case(name));
                 (done || mcstaff::refusal(text).is_some()).then(|| text.to_owned())
+            }
+            Expect::Slot { player, slot, path } => {
+                let ours = hands::gone(text) || hands::heard(text, player, *slot, path).is_some();
+                ours.then(|| text.to_owned())
             }
         };
         if answer.is_none() && !unknown {

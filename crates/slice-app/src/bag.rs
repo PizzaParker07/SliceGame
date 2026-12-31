@@ -12,7 +12,7 @@ use image::{RgbaImage, imageops};
 use slice_proto::{Ask, ItemKind, Stack as Put};
 
 use crate::{
-    art::{Art, Picture, crisp, figure},
+    art::{Art, Icon, Picture, crisp, figure},
     data::{MODES, Person, Stack},
     icons::icon,
     live::{self, Wait},
@@ -161,8 +161,11 @@ fn bevel(d: Div, thick: f32, light: Hsla, dark: Hsla) -> Div {
         .child(edge(dark).top_0().right_0().bottom_0().w(px(thick)))
 }
 
-fn real<'a>(art: &'a Art, key: &SharedString) -> Option<&'a Picture> {
-    art.real.get(key)?.as_ref()
+fn real(art: &Art, key: &SharedString) -> Option<Picture> {
+    match art.icon(key) {
+        Icon::Ready(picture) => Some(picture),
+        _ => None,
+    }
 }
 
 impl Shell {
@@ -255,7 +258,7 @@ impl Shell {
     }
 
     fn ghost(&self, stack: &Stack, side: f32) -> impl Fn() -> Ghost + 'static {
-        let picture = real(&self.art, &stack.key).cloned();
+        let picture = real(&self.art, &stack.key);
         let name = self.name_of(stack);
         move || Ghost {
             picture: picture.clone(),
@@ -272,17 +275,22 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center();
-        let d = match real(&self.art, &stack.key) {
-            Some(picture) => d.child(
-                img(picture.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            ),
-            None => d.child(
+        let d = match self.art.icon(&stack.key) {
+            Icon::Ready(picture) => {
+                d.child(img(picture).size_full().object_fit(ObjectFit::Contain))
+            }
+            // Birazdan gelir; ad yazıp sonra resme dönmesin.
+            Icon::Waiting => d.child(
                 div()
                     .size(px(side * 0.62))
                     .rounded(px(side * 0.12))
                     .bg(white(0.2)),
+            ),
+            Icon::Missing => d.child(
+                bold(side * 0.22, self.name_of(stack))
+                    .w_full()
+                    .text_center()
+                    .line_height(px(side * 0.26)),
             ),
         };
         d.when(stack.count > 1, |d| d.child(tally(stack.count)))

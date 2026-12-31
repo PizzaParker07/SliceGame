@@ -74,26 +74,34 @@ impl Items {
 
     /// `None`: böyle bir simge yok ya da şu an alınamıyor.
     pub async fn icon(&self, name: &str) -> Option<Vec<u8>> {
+        self.find(name).await.ok().flatten()
+    }
+
+    /// `Ok(None)`: böyle bir simge yok. `Err`: şu an alınamıyor.
+    pub async fn find(&self, name: &str) -> Result<Option<Vec<u8>>> {
         if !valid(name) {
-            return None;
+            return Ok(None);
         }
         let path = self.folder.join(format!("{name}.png"));
         if let Ok(png) = tokio::fs::read(&path).await {
-            return Some(png);
+            return Ok(Some(png));
         }
-        let _turn = self.turns.acquire().await.ok()?;
+        let _turn = self.turns.acquire().await.map_err(|e| e.to_string())?;
         {
             let known = self.known();
             let recent = |at: Option<&Instant>, rest| at.is_some_and(|at| at.elapsed() < rest);
-            if recent(known.missing.get(name), FORGET) || recent(known.down.as_ref(), REST) {
-                return None;
+            if recent(known.missing.get(name), FORGET) {
+                return Ok(None);
+            }
+            if recent(known.down.as_ref(), REST) {
+                return Err("Simge sitesi yanıt vermiyor.".into());
             }
         }
         match self.fetch(name).await {
             Ok(Some(png)) => {
                 let _ = fs::create_dir_all(&self.folder);
                 let _ = files::write_atomic(&path, &png);
-                Some(png)
+                Ok(Some(png))
             }
             Ok(None) => {
                 let mut known = self.known();
@@ -102,11 +110,11 @@ impl Items {
                     known.missing.clear();
                 }
                 known.missing.insert(name.into(), Instant::now());
-                None
+                Ok(None)
             }
-            Err(_) => {
+            Err(e) => {
                 self.known().down = Some(Instant::now());
-                None
+                Err(e)
             }
         }
     }

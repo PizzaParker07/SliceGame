@@ -1,6 +1,10 @@
 //! Testler için sahte `java`: Paper'ın konsol biçimini taklit eder. Gerçek
 //! Minecraft içermez. Davranışı çalışma klasöründeki `sahte.txt` belirler.
 
+#[path = "../tests/ortak/canta.rs"]
+mod canta;
+
+use slice_service::snbt;
 use std::{
     fs,
     io::{BufRead, Write},
@@ -297,6 +301,38 @@ fn undo(command: &str, mode: &str) {
     reply("CoreProtect - Modified 4 items, 3 blocks, 1 chunk.");
 }
 
+/// Oyunun içindeki aracı gibi davranır.
+/// `talks`: haber de yollar; yoksa yalnızca bağlanır.
+fn live(path: &str, talks: bool) {
+    use std::io::{BufRead, BufReader};
+    let door = fs::read_to_string(path).unwrap();
+    let mut door = door.lines();
+    let port: u16 = door.next().unwrap().parse().unwrap();
+    let mut wire = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    writeln!(wire, "{}", door.next().unwrap()).unwrap();
+    if !talks {
+        std::mem::forget(wire);
+        return;
+    }
+    writeln!(wire, "H\tblock\ttrue\nH\ttick\ttrue").unwrap();
+    std::thread::spawn(move || {
+        let lines = BufReader::new(wire.try_clone().unwrap()).lines();
+        for line in lines.map_while(Result::ok) {
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts[..] {
+                ["W", "1"] => writeln!(wire, "P\tAli\tminecraft:the_nether\t1.5\t64\t-2\t-90\nG"),
+                ["S", player] if !player.is_empty() => {
+                    writeln!(wire, "E\t{player}\t0 minecraft:apple 7;39 iron_helmet 1;")
+                }
+                ["M", id, "Ali", "0", "39"] => writeln!(wire, "M\t{id}\tdone"),
+                ["M", id, ..] => writeln!(wire, "M\t{id}\tgone"),
+                _ => Ok(()),
+            }
+            .unwrap();
+        }
+    });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-version") {
@@ -327,6 +363,16 @@ fn main() {
         );
         return;
     }
+    let door = args.iter().find_map(|a| a.strip_prefix("-javaagent:"));
+    match (mode.as_str(), door.and_then(|a| a.split_once('='))) {
+        // Aracı Java'yı açtırmıyor; "hep" onsuz da açılmaz.
+        ("aracisiz", Some(_)) | ("aracisiz hep", _) => {
+            eprintln!("Error occurred during initialization of VM");
+            std::process::exit(1);
+        }
+        (mode, Some((_, path))) => live(path, mode == "canli"),
+        _ => {}
+    }
     if mode == "port" {
         println!("[12:00:00 WARN]: **** FAILED TO BIND TO PORT!");
         return;
@@ -335,6 +381,10 @@ fn main() {
     info("Done (1.234s)! For help, type \"help\"");
     let mut saving = true;
     let mut rules = rules();
+    let mut bag = canta::Bag {
+        slots: [(0, r#"id: "minecraft:bread", count: 5"#.to_owned())].into(),
+        apart: true,
+    };
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let mut log = fs::OpenOptions::new();
@@ -474,10 +524,30 @@ fn main() {
                 reply("Ali has the following entity data: [-90.0f, 10.0f]");
             }
             "data get entity Ali playerGameType" => reply("Ali has the following entity data: 0"),
-            "data get entity Ali equipment" => reply("Found no elements matching equipment"),
-            "data get entity Ali Inventory" => reply(
-                r#"Ali has the following entity data: [{Slot: 0b, id: "minecraft:bread", count: 5}]"#,
-            ),
+            "data get entity Ali equipment" if bag.worn() == "{}" => {
+                reply("Found no elements matching equipment");
+            }
+            "data get entity Ali equipment" => {
+                reply(&format!(
+                    "Ali has the following entity data: {}",
+                    bag.worn()
+                ));
+            }
+            "data get entity Ali Inventory" => {
+                reply(&format!(
+                    "Ali has the following entity data: {}",
+                    bag.text()
+                ));
+            }
+            place
+                if place.starts_with("data get entity Ali Inventory[")
+                    || place.starts_with("data get entity Ali equipment.")
+                    || place.starts_with("execute as Ali ") =>
+            {
+                if let Some(answer) = bag.run(place) {
+                    reply(&answer);
+                }
+            }
             "data get entity Ali foodLevel" => reply("Ali has the following entity data: 18"),
             "data get entity Ali XpLevel" => reply("Ali has the following entity data: 3"),
             "data get entity Ali XpP" => reply("Ali has the following entity data: 0.5f"),

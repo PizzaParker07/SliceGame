@@ -56,6 +56,43 @@ pub fn parse(text: &str) -> Option<Value> {
     (reader.at == text.len()).then_some(value)
 }
 
+/// Bileşiğin alanları, değerleri oyunun yazdığı gibi: başka bir komuta aynen yazılabilsin.
+pub fn fields(text: &str) -> Option<Vec<(String, &str)>> {
+    let mut reader = Reader { text, at: 0 };
+    let mut found = Vec::new();
+    if !reader.eat('{') {
+        return None;
+    }
+    if !reader.eat('}') {
+        loop {
+            reader.space();
+            let start = reader.at;
+            let quoted = matches!(reader.peek()?, '"' | '\'');
+            if quoted {
+                reader.quoted()?;
+            } else {
+                reader.bare()?;
+            }
+            let key = text[start..reader.at].to_owned();
+            if !reader.eat(':') {
+                return None;
+            }
+            reader.space();
+            let start = reader.at;
+            reader.value(1)?;
+            found.push((key, &text[start..reader.at]));
+            if reader.eat('}') {
+                break;
+            }
+            if !reader.eat(',') {
+                return None;
+            }
+        }
+    }
+    reader.space();
+    (reader.at == text.len()).then_some(found)
+}
+
 /// İç içe geçme sınırı; kötü niyetli bir eşya yığını taşırmasın.
 const DEPTH: u32 = 128;
 

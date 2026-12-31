@@ -1,10 +1,11 @@
 //! Kodla çizilen küçük resimler: oyuncu yüzleri, eşyalar, buzlu cam ve yıkık ev.
 //! Oyunun hiçbir dosyası kullanılmaz.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
-use gpui::RenderImage;
+use gpui::{RenderImage, SharedString};
 use image::{RgbaImage, imageops};
+use slice_proto::icons::Icons;
 
 pub type Picture = Arc<RenderImage>;
 
@@ -181,9 +182,122 @@ pub enum Thing {
     Tnt,
 }
 
+/// Bir eşyanın simgesi.
+#[derive(Clone)]
+pub enum Icon {
+    Ready(Picture),
+    /// Yolda. Yeri boş çizilir, adı yazılmaz.
+    Waiting,
+    /// Bu eşyanın simgesi yok; adı yazılmalı.
+    Missing,
+}
+
+#[derive(Default)]
+enum Pack {
+    /// Sunucu seçilmedi ya da simgesi yok (Rust, örnek ekran).
+    #[default]
+    None,
+    Asked,
+    Here(Icons),
+}
+
+/// Seçili sunucunun simgeleri: önce tek paket, pakette olmayanlar tek tek.
+#[derive(Default)]
+pub struct Shelf {
+    pack: Pack,
+    /// Paketin gelmesi uzadı (ilk indirme); görünenler tek tek istenir.
+    late: bool,
+    /// Görülenlerin çizime hazır hâli; ilk görüldüğünde yapılır.
+    made: std::cell::RefCell<HashMap<SharedString, Picture>>,
+    /// Tek tek istenenler. `None`: yanıtı gelmedi.
+    single: HashMap<SharedString, Option<Option<Picture>>>,
+}
+
+impl Shelf {
+    /// Yeni sunucu. `known`: simgeleri olan bir oyun mu?
+    /// Dönen resimler artık çizilmeyecek; ekran kartından da silinmeli.
+    #[must_use]
+    pub fn wait(&mut self, known: bool) -> Vec<Picture> {
+        let new = Self {
+            pack: if known { Pack::Asked } else { Pack::None },
+            ..Self::default()
+        };
+        let old = std::mem::replace(self, new);
+        let single = old.single.into_values().flatten().flatten();
+        single.chain(old.made.into_inner().into_values()).collect()
+    }
+
+    /// `None`: bu sunucunun simgesi yok.
+    #[must_use]
+    pub fn arrived(&mut self, icons: Option<Icons>) -> Vec<Picture> {
+        self.pack = icons.map_or(Pack::None, Pack::Here);
+        self.late = false;
+        // Paket hepsinden iyidir; eksikse yalnız bulunamayanlar yeniden sorulur.
+        self.single.retain(|_, got| !matches!(got, Some(None)));
+        std::mem::take(self.made.get_mut()).into_values().collect()
+    }
+
+    pub fn delayed(&mut self) {
+        self.late = true;
+    }
+
+    pub fn got(&mut self, name: SharedString, picture: Option<Picture>) {
+        self.single.insert(name, Some(picture));
+    }
+
+    pub fn is_whole(&self) -> bool {
+        match &self.pack {
+            Pack::None => true,
+            Pack::Asked => false,
+            Pack::Here(icons) => icons.whole,
+        }
+    }
+
+    /// Tek tek istenmesi gerekenler; istenmiş sayılırlar.
+    pub fn unasked(&mut self, mut names: Vec<SharedString>) -> Vec<SharedString> {
+        let alone = match &self.pack {
+            Pack::None => false,
+            Pack::Asked => self.late,
+            Pack::Here(icons) => !icons.whole,
+        };
+        names.retain(|name| {
+            let packed = matches!(&self.pack, Pack::Here(icons) if icons.get(name).is_some());
+            alone && !name.is_empty() && !packed && !self.single.contains_key(name)
+        });
+        names.sort();
+        names.dedup();
+        let asked = names.iter().map(|name| (name.clone(), None));
+        self.single.extend(asked);
+        names
+    }
+
+    pub fn icon(&self, name: &SharedString) -> Icon {
+        if let Pack::Here(icons) = &self.pack
+            && let Some((width, height, rgba)) = icons.get(name)
+        {
+            if let Some(made) = self.made.borrow().get(name) {
+                return Icon::Ready(made.clone());
+            }
+            let Some(image) = RgbaImage::from_raw(width, height, rgba.to_vec()) else {
+                return Icon::Missing;
+            };
+            // Küçük dokular büyürken keskin kalsın.
+            let made = crisp(&image, (64 / width.max(height).max(1)).max(1));
+            self.made.borrow_mut().insert(name.clone(), made.clone());
+            return Icon::Ready(made);
+        }
+        match (self.single.get(name), &self.pack) {
+            (Some(Some(Some(picture))), _) => Icon::Ready(picture.clone()),
+            (Some(Some(None)), _) | (_, Pack::None) => Icon::Missing,
+            (_, Pack::Here(icons)) if icons.whole => Icon::Missing,
+            _ => Icon::Waiting,
+        }
+    }
+}
+
 pub struct Art {
-    /// Gerçek eşya simgeleri. `None` değer: istendi ama yok ya da henüz gelmedi.
-    pub real: std::collections::HashMap<gpui::SharedString, Option<Picture>>,
+    /// Gerçek eşya simgeleri; [`Art::icon`] ile okunur.
+    pub icons: Shelf,
     pub faces: Vec<Picture>,
     pub things: Vec<Picture>,
     pub heart: [Picture; 2],
@@ -192,6 +306,11 @@ pub struct Art {
 }
 
 impl Art {
+    /// `Stack::key` ile sorulur.
+    pub fn icon(&self, key: &SharedString) -> Icon {
+        self.icons.icon(key)
+    }
+
     pub fn new(faces: usize) -> Self {
         const HEART: [&str; 7] = [
             ".11.11.", "1221221", "1322221", "1222221", ".12221.", "..121..", "...1...",
@@ -329,7 +448,7 @@ impl Art {
             block(0xF0DDC8, 0xD8392B, 0xA82318),
         ];
         Self {
-            real: Default::default(),
+            icons: Shelf::default(),
             faces: (0..faces).map(face).collect(),
             things,
             heart: [
