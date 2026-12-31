@@ -109,6 +109,8 @@ impl Wine {
             .env("LC_ALL", language)
             // macOS 15'ten beri Rosetta AVX'i ancak istenince gösteriyor. Mac'te denenmedi.
             .env("ROSETTA_ADVERTISE_AVX", "1")
+            // Oxide'ın eklenti derleyicisi (.NET) bu açıkken Mac'te her seferinde çöküyor.
+            .env("DOTNET_EnableWriteXorExecute", "0")
             .stdin(Stdio::null());
         hide_window(&mut command);
         command

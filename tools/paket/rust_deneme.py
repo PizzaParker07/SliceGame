@@ -382,12 +382,7 @@ def main() -> None:
             assert offer["latest"], "Oxide'ın sürümü öğrenilemedi (ağ ya da GitHub sınırı)"
             try:
                 finish("install_framework", "plugin_work", framework="oxide", version=offer["latest"])
-            except (AssertionError, RuntimeError) as error:
-                if MAC and "şimdilik derlenmiyor" in str(error):
-                    print(f"  Mac'te kapalı, beklendiği gibi: {error}")
-                    assert not (folder / "oxide-oyun").exists()
-                    passed("Oxide'ın Mac'te kurulmaması")
-                    return
+            except AssertionError as error:
                 if "uymuyor" not in str(error):
                     raise
                 print(f"  ATLANDI: Oxide bugünkü oyuna henüz çıkmamış: {error}")
@@ -423,6 +418,21 @@ def main() -> None:
             assert worlds and not worlds[0].startswith("proceduralmap"), worlds
             talk.get("stop", server=server)
             until("stopped", 2 * 60)
+            # Derleyici Mac'te Wine ve Rosetta içinde çöküyordu; bir kez çalışması yetmez.
+            wrote = folder / "oxide/config/SliceDeneme.json"
+            for turn in range(1, 6 if MAC else 1):
+                wrote.unlink()
+                began = time.time()
+                talk.get("start", server=server)
+                until("running", 8 * 60 * PATIENCE)
+                end = time.time() + 120
+                while not wrote.is_file():
+                    found = [p["trouble"] for p in talk.get("plugins", server=server)["plugins"]]
+                    assert not any(found) and time.time() < end, f"{turn}. açılışta eklenti çalışmadı: {found}"
+                    time.sleep(2)
+                print(f"  {turn}. yeniden açılış: eklenti çalıştı, {time.time() - began:.0f} sn")
+                talk.get("stop", server=server)
+                until("stopped", 2 * 60)
             assert hashlib.sha256(shared.read_bytes()).hexdigest() == before, "ortak oyun dosyası değişti"
             finish("remove_framework", "plugin_work")
             assert not own.exists() and (home / "rust/Bundles").is_dir(), "Oxide'ın kopyası temizlenmedi"
