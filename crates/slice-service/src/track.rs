@@ -148,6 +148,20 @@ impl Tracker {
         self.changed = true;
     }
 
+    /// Konsol kipin değiştiğini söyledi; sıradaki soruyu bekleme.
+    pub fn set_mode(&mut self, name: &str, mode: GameMode) {
+        let same = |known: &&String| known.eq_ignore_ascii_case(name);
+        let Some(name) = self.players.keys().find(same).cloned() else {
+            return;
+        };
+        if let Some(tracked) = self.players.get_mut(&name)
+            && tracked.player.mode != Some(mode)
+        {
+            tracked.player.mode = Some(mode);
+            self.changed = true;
+        }
+    }
+
     pub fn left(&mut self, name: &str) {
         self.changed |= self.players.remove(name).is_some();
         // Gönderen düşünce bekleyen `None` almış gibi olur.

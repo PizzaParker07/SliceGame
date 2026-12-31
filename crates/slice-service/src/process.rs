@@ -25,9 +25,10 @@ use crate::{
     flood::{Gate, Skipped},
     harmwork::Wait,
     hold::{self, Hold},
-    oldest, restart,
+    mcstaff, oldest, restart,
     rules::{self, Dialog},
     service::Instance,
+    told::{self, Told},
     track::Tracker,
 };
 
@@ -520,6 +521,12 @@ impl Watch<'_> {
             match allow::news(text) {
                 Some(allow::News::InviteOnly(on)) => self.instance.set_invite_only(on),
                 Some(allow::News::List) => self.instance.publish_allowed(),
+                None => {}
+            }
+            // Komutun yanıtı gizlense de yapılan iş geçmişe yazılır.
+            match told::read(&line.text, || mcstaff::op_role(self.instance.folder())) {
+                Some(Told::Deed(deed)) => self.instance.note(deed),
+                Some(Told::Mode { player, mode }) => self.tracker.set_mode(&player, mode),
                 None => {}
             }
             self.undo = (self.undo.take()).and_then(|wait| wait.line(text, Instant::now()));

@@ -381,6 +381,7 @@ fn main() {
             "sel" => {
                 std::thread::spawn(|| flood());
             }
+            line if line.starts_with("yaz ") => info(&line[4..]),
             "yuk" => {
                 std::thread::spawn(|| {
                     loop {

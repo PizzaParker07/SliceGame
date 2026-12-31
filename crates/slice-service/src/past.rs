@@ -104,21 +104,21 @@ fn encode(point: &StatPoint) -> [u8; SIZE] {
         float(point.cpu),
         point.players.to_le_bytes(),
     ];
-    for (place, field) in bytes.chunks_exact_mut(4).zip(fields) {
-        place.copy_from_slice(&field);
+    for (place, field) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+        *place = field;
     }
     let sum = digest(&bytes[..SIZE - 4]);
     bytes[SIZE - 4..].copy_from_slice(&sum.to_le_bytes());
     bytes
 }
 
-fn decode(bytes: &[u8]) -> Option<StatPoint> {
-    let field = |at: usize| Some(<[u8; 4]>::try_from(bytes.get(at * 4..at * 4 + 4)?).ok()?);
-    let number = |at| field(at).map(u32::from_le_bytes);
+fn decode(bytes: &[u8; SIZE]) -> Option<StatPoint> {
+    let fields = bytes.as_chunks::<4>().0;
+    let number = |at: usize| fields.get(at).copied().map(u32::from_le_bytes);
     if number(6)? != digest(&bytes[..SIZE - 4]) {
         return None;
     }
-    let float = |at| Some(f32::from_le_bytes(field(at)?)).filter(|value| value.is_finite());
+    let float = |at| number(at).map(f32::from_bits).filter(|f| f.is_finite());
     Some(StatPoint {
         at_ms: u64::from(number(0)?) * 1000,
         tps: float(1),
@@ -166,7 +166,7 @@ fn parse(file: &mut File) -> std::io::Result<Vec<StatPoint>> {
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(0))?;
     file.read_to_end(&mut bytes)?;
-    Ok(bytes.chunks_exact(SIZE).filter_map(decode).collect())
+    Ok(bytes.as_chunks().0.iter().filter_map(decode).collect())
 }
 
 /// Son `hours` saat, eskiden yeniye, en çok [`POINTS`] nokta.

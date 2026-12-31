@@ -4084,3 +4084,41 @@ async fn players_see_the_restart_coming() {
         .states(|s| matches!(s, State::Running { .. }))
         .await;
 }
+
+/// Oyunda ve konsoldan yapılan işlemler geçmişe yazılır, servis kapanınca da durur.
+#[tokio::test]
+async fn deeds_are_remembered() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    for line in [
+        "[Veli: Kicked Ali: küfür]",
+        "Banned Ali: Banned by an operator",
+        "[Ali: Set own game mode to Creative Mode]",
+    ] {
+        c.console(&id, &format!("yaz {line}")).await;
+    }
+    c.event(|e| match e {
+        Event::Players { players, .. } => {
+            let mode = players.first().and_then(|p| p.mode);
+            (mode == Some(GameMode::Creative)).then_some(())
+        }
+        _ => None,
+    })
+    .await;
+    let ask = Ask::Deeds { server: id.clone() };
+    let Ok(Reply::Deeds { deeds }) = c.ask(ask.clone()).await else {
+        panic!()
+    };
+    let found: Vec<_> = deeds.iter().map(|d| (d.kind, d.by.as_deref())).collect();
+    assert_eq!(
+        found,
+        [(DeedKind::Kick, Some("Veli")), (DeedKind::Ban, None)]
+    );
+    assert_eq!(deeds[0].note.as_deref(), Some("küfür"));
+    let sources = upstream(w.corrupt.clone(), w.newer.clone()).await;
+    let again = Service::open(config(&w.home.0, sources)).unwrap();
+    assert_eq!(again.answer(ask).await, Ok(Reply::Deeds { deeds }));
+}

@@ -15,8 +15,7 @@ use crate::{
     shell::{Field, Grab, LineKind, Page, Shell},
     sound::Taps,
     ui::{
-        RED, bar, bold, c, crop, crops, head, ink, meter, pill, round, shade, slot, soft, switch,
-        white,
+        RED, bar, bold, c, crop, crops, head, ink, meter, pill, shade, slot, soft, switch, white,
     },
 };
 
@@ -61,7 +60,7 @@ const SILENT: &str = "Minecraft 1.12 ve öncesinde sunucu, oyuncunun yerini, can
                       ve eşyalarını bildirmiyor.";
 
 impl Shell {
-    pub fn players_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn players_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut online: Vec<_> = self.online().collect();
         if online.is_empty() {
             return div()
@@ -82,6 +81,9 @@ impl Shell {
             .filter(|i| online.contains(i))
             .or(self.longest())
             .unwrap_or(0);
+        let buttons = self.person_buttons(i, cx);
+        let small = self.small_desk(i, cx);
+        let desk = self.gift_desk(i, window, cx);
         let rows = online.into_iter().map(|p| {
             let person = &self.people[p];
             div()
@@ -138,6 +140,9 @@ impl Shell {
                     if this.live.is_some() {
                         let name = &this.people[i].name;
                         this.run(&format!("gamemode {} {name}", MODE_WORDS[m]));
+                        // Doğrusu sunucudan gelene kadar.
+                        this.people[i].mode = Some(m);
+                        cx.notify();
                         return;
                     }
                     this.people[i].mode = Some(m);
@@ -194,52 +199,55 @@ impl Shell {
             .as_ref()
             .and_then(|l| l.server())
             .is_some_and(|s| older(&s.minecraft, 13));
-        let detail =
-            self.glass(26.)
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .p(px(28.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(px(24.))
-                        .child(head(&self.art.faces[i], 104.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(big(48., person.name.clone()))
-                                .child(
-                                    soft(
-                                        17.,
-                                        person.level.map_or(self.whereabouts(i), |l| {
-                                            format!("Seviye {l}, {}", DIMS[person.dim])
-                                        }),
-                                    )
-                                    .mt(px(6.)),
-                                ),
-                        )
-                        .when(!mute && person.placed, |d| {
-                            d.child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.show(i);
-                                    cx.notify();
-                                }),
-                            ))
-                        })
-                        .child(round("out", "sign-out", "Sunucudan at", c(RED)).on_click(
+        let detail = self
+            .glass(26.)
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(px(28.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(24.))
+                    .child(head(&self.art.faces[i], 104.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(big(48., person.name.clone()))
+                            .child(
+                                soft(
+                                    17.,
+                                    person.level.map_or(self.whereabouts(i), |l| {
+                                        format!("Seviye {l}, {}", DIMS[person.dim])
+                                    }),
+                                )
+                                .mt(px(6.)),
+                            ),
+                    )
+                    .when(!mute && person.placed, |d| {
+                        d.child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.kick(i);
+                                this.show(i);
                                 cx.notify();
                             }),
-                        )),
-                );
+                        ))
+                    })
+                    .child(buttons),
+            )
+            .children(small);
+        if let Some(desk) = desk {
+            let detail = detail.child(desk);
+            return on_stage(
+                1368.,
+                vec![list.into_any_element(), detail.into_any_element()],
+            );
+        }
         if self.on_rust() {
             let detail = detail.child(self.facts(i, cx));
             return on_stage(
