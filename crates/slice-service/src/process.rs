@@ -70,6 +70,11 @@ pub enum Input {
         order: Order,
         reply: oneshot::Sender<(u32, Result<()>)>,
     },
+    /// Birlikte, araya başka komut girmeden yazılacaklar. Konsolda yalnızca `shown` görünür.
+    Steps {
+        shown: String,
+        steps: Vec<String>,
+    },
     /// Rust: komutun ilk yanıtı. Yanıt gelmezse gönderici düşer.
     Ask {
         command: String,
@@ -342,6 +347,13 @@ pub async fn supervise(
                 Input::Give { order, reply } => {
                     let command = watch.giving.ask(order, reply, Instant::now());
                     watch.show(command);
+                }
+                Input::Steps { shown, steps } => {
+                    // Yarısı yazılmasın; yazılmazsa soran, yerin değişmediğini görür.
+                    if stdin.capacity() >= steps.len() {
+                        steps.into_iter().for_each(|step| watch.send(&step));
+                        instance.say(LineKind::Command, shown);
+                    }
                 }
                 Input::Undo { command, reply } => {
                     // Dünyayı değiştirdiği için kullanıcı yazmış gibi konsolda görünür.
@@ -649,6 +661,9 @@ impl Watch<'_> {
                 Some(Told::Deed(deed)) => self.instance.note(deed),
                 Some(Told::Mode { player, mode }) => self.tracker.set_mode(&player, mode),
                 None => {}
+            }
+            if text.starts_with("Replaced a slot on ") {
+                self.tracker.forget_bags();
             }
             // Yanıt gizlenmez; panelden verilen geçmişe kimliğiyle ayrıca yazılır.
             let (ours, next) = self.giving.line(&line.text, Instant::now());

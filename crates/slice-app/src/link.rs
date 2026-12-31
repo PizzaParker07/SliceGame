@@ -17,7 +17,9 @@ use std::{
 
 use gpui::SharedString;
 use image::{RgbaImage, imageops};
-use slice_proto::{Ask, PROTOCOL, ServerId, Tile, ToClient, ToService, World, solid::Piece};
+use slice_proto::{
+    Ask, PROTOCOL, ServerId, Tile, ToClient, ToService, World, icons::Icons, solid::Piece,
+};
 use tungstenite::{Message, WebSocket};
 
 use crate::{
@@ -58,6 +60,8 @@ enum Want {
     Shot(ServerId, String),
     Icon(String),
     Item(SharedString),
+    /// Sunucunun bütün eşya simgeleri.
+    Icons(ServerId),
     Face(SharedString),
     /// Oyuncunun 3B gövdesi için bütün görünümü.
     Skin(SharedString),
@@ -79,7 +83,7 @@ pub enum News {
     /// Eski sürümün servisi çalışıyor ve sunucusu açık.
     OldVersion,
     Offline(String),
-    Message(ToClient),
+    Message(Box<ToClient>),
     /// `Ok(None)`: karo yok. `Err`: alınamadı, sonra yeniden istenmeli.
     Tile(TileAsk, Result<Option<Drawn>, ()>),
     /// Yedeğin resmi.
@@ -88,6 +92,8 @@ pub enum News {
     Icon(String, Option<Picture>),
     /// Eşyanın simgesi.
     Item(SharedString, Option<Picture>),
+    /// Bütün simgeler. `Ok(None)`: bu sunucunun simgesi yok. `Err`: hazırlanıyor.
+    Icons(ServerId, Result<Option<Icons>, ()>),
     /// Oyuncunun kendi yüzü. `None`: hesabı yok ya da şu an alınamadı.
     Face(SharedString, Option<Picture>),
     /// Görünüm ve kolların ince olup olmadığı. `None`: yüzdeki gibi.
@@ -104,6 +110,8 @@ pub enum News {
 pub struct Link {
     asks: Sender<ToService>,
     wants: Sender<Want>,
+    /// Simgelerin kendi kuyruğu: haritanın karoları ve 3B parçaları onları bekletmesin.
+    small: Sender<Want>,
     pub news: Receiver<News>,
     last: u64,
     takeover: Arc<AtomicBool>,
@@ -124,13 +132,14 @@ impl Link {
     pub fn open() -> Self {
         let (asks, asked) = channel();
         let (wants, wanted) = channel::<Want>();
+        let (small, few) = channel::<Want>();
         let (tell, news) = channel();
         let door = Arc::new(Mutex::new(None::<Door>));
-        let wanted = Arc::new(Mutex::new(wanted));
+        let (wanted, few) = (Arc::new(Mutex::new(wanted)), Arc::new(Mutex::new(few)));
         let takeover = Arc::new(AtomicBool::new(false));
         let old = takeover.clone();
-        for _ in 0..3 {
-            let (door, wanted, tell) = (door.clone(), wanted.clone(), tell.clone());
+        for queue in [&wanted, &wanted, &wanted, &few, &few] {
+            let (door, wanted, tell) = (door.clone(), queue.clone(), tell.clone());
             thread::spawn(move || {
                 loop {
                     let next = wanted.lock().map(|w| w.recv());
@@ -145,6 +154,14 @@ impl Link {
                             let path = format!("/v1/items/{name}.png");
                             let got = door.and_then(|door| fetch(&door, &path));
                             News::Item(name, got.ok().flatten().map(picture))
+                        }
+                        Want::Icons(server) => {
+                            let got = door.and_then(|door| {
+                                let path = format!("/v1/servers/{}/icons.bin", server.0);
+                                let bytes = download(&door, &path)?;
+                                bytes.map(|b| Icons::read(b).ok_or(())).transpose()
+                            });
+                            News::Icons(server, got)
                         }
                         Want::Face(name) => {
                             let path = format!("/v1/faces/{name}.png");
@@ -230,6 +247,7 @@ impl Link {
         Self {
             asks,
             wants,
+            small,
             news,
             last: 0,
             takeover,
@@ -249,7 +267,11 @@ impl Link {
     }
 
     pub fn item(&self, name: SharedString) {
-        let _ = self.wants.send(Want::Item(name));
+        let _ = self.small.send(Want::Item(name));
+    }
+
+    pub fn icons(&self, server: ServerId) {
+        let _ = self.small.send(Want::Icons(server));
     }
 
     pub fn harm(&self, server: ServerId, shot: Shot) {
@@ -257,7 +279,7 @@ impl Link {
     }
 
     pub fn face(&self, name: SharedString) {
-        let _ = self.wants.send(Want::Face(name));
+        let _ = self.small.send(Want::Face(name));
     }
 
     pub fn skin(&self, name: SharedString) {
@@ -520,7 +542,7 @@ fn talk(
             Ok(Message::Text(text)) => {
                 // Tanımadığımız haber yeni bir servisten gelmiş olabilir; atlanır.
                 if let Ok(message) = serde_json::from_str(&text)
-                    && tell.send(News::Message(message)).is_err()
+                    && tell.send(News::Message(Box::new(message))).is_err()
                 {
                     return Ok(());
                 }
@@ -593,7 +615,7 @@ fn answer(door: &Door, path: &str) -> Result<Vec<u8>, ()> {
     .map_err(drop)?;
     let mut answer = Vec::new();
     stream
-        .take(80 << 20)
+        .take(256 << 20)
         .read_to_end(&mut answer)
         .map_err(drop)?;
     Ok(answer)
@@ -639,6 +661,33 @@ fn says(answer: &[u8], line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Açık bir servisten bütün simgeler ne kadar sürede çizime hazır oluyor?
+    /// `SLICEGAME_HOME=<servisin klasörü> SLICE_SUNUCU=<kimlik> cargo test -p slice-app --release how_long -- --ignored --nocapture`
+    #[test]
+    #[ignore = "açık servis ister"]
+    fn how_long_all_icons_take() {
+        let server = env::var("SLICE_SUNUCU").unwrap();
+        let (_, door) = knock().expect("servis açık değil");
+        for _ in 0..3 {
+            let start = Instant::now();
+            let path = format!("/v1/servers/{server}/icons.bin");
+            let bytes = download(&door, &path).unwrap().expect("paket yok");
+            let (size, got) = (bytes.len(), start.elapsed());
+            let icons = Icons::read(bytes).unwrap();
+            let names: Vec<SharedString> = icons.names().map(|n| n.to_owned().into()).collect();
+            let mut shelf = crate::art::Shelf::default();
+            let _ = shelf.arrived(Some(icons));
+            let read = start.elapsed();
+            let ready = |name| matches!(shelf.icon(name), crate::art::Icon::Ready(_));
+            let made = names.iter().filter(|name| ready(name)).count();
+            println!(
+                "{made} simge, {} MB: geldi {got:?}, okundu {read:?}, hepsi hazır {:?}",
+                size >> 20,
+                start.elapsed()
+            );
+        }
+    }
 
     #[test]
     fn headers_are_read_apart_from_the_picture() {

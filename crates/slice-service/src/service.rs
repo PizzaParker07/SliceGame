@@ -28,6 +28,7 @@ use crate::{
     faces::Faces,
     files::{self, now_ms},
     harmwork::Harms,
+    iconpack,
     install::{Sources, Web},
     itemlist, itempic,
     items::Items,
@@ -213,6 +214,8 @@ pub struct Instance {
     pub troubles: Mutex<crate::carbon::Troubles>,
     /// Rust: modül ayarları sırayla değişsin.
     pub modules: tokio::sync::Mutex<()>,
+    /// Oyuncuların eşyaları sırayla yer değiştirsin.
+    pub hands: tokio::sync::Mutex<()>,
     pub harms: Harms,
     pub rules: Rules,
     pub deeds: Deeds,
@@ -551,6 +554,7 @@ pub struct Inner {
     items: Items,
     item_shelf: itemlist::Items,
     item_pictures: Arc<itempic::Pictures>,
+    icon_packs: Arc<iconpack::Packs>,
     faces: Faces,
     textures: textures::Shelf,
     seed_maps: SeedMaps,
@@ -611,6 +615,7 @@ impl Service {
             items: Items::new(&config.sources.items, &config.home)?,
             item_shelf: itemlist::Items::new(&config.home),
             item_pictures: Arc::default(),
+            icon_packs: Arc::default(),
             faces: Faces::new(
                 &config.sources.sessions,
                 &config.sources.skins,
@@ -739,6 +744,10 @@ impl Service {
 
     pub(crate) fn item_shelf(&self) -> &itemlist::Items {
         &self.0.item_shelf
+    }
+
+    pub(crate) fn icon_packs(&self) -> Arc<iconpack::Packs> {
+        self.0.icon_packs.clone()
     }
 
     pub(crate) fn item_pictures(&self) -> Arc<itempic::Pictures> {
@@ -1046,9 +1055,19 @@ impl Service {
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
             Ask::StatsPast { server, hours } => self.stats_past(&server, hours).await,
             Ask::SetAlarms { server, alarms } => self.set_alarms(&server, alarms),
-            Ask::PutItem { .. } | Ask::MoveItem { .. } => {
-                Err("Bu özellik henüz hazır değil.".into())
-            }
+            Ask::PutItem {
+                server,
+                player,
+                slot,
+                item,
+                was,
+            } => self.put_item(&server, &player, slot, item, was).await,
+            Ask::MoveItem {
+                server,
+                player,
+                from,
+                to,
+            } => self.move_item(&server, &player, from, to).await,
             Ask::Reach { .. } | Ask::OpenGate { .. } => Err("Bu özellik henüz hazır değil.".into()),
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
@@ -1136,6 +1155,7 @@ impl Service {
             offers: Mutex::default(),
             troubles: Mutex::default(),
             modules: Default::default(),
+            hands: Default::default(),
             harms: Harms::default(),
             deeds: Deeds::default(),
             people: Default::default(),
@@ -1706,7 +1726,7 @@ impl Service {
         input.ok_or_else(|| "Sunucu kapalı.".into())
     }
 
-    async fn inventory(&self, id: &ServerId, player: String) -> Result<Vec<Item>> {
+    pub(crate) async fn inventory(&self, id: &ServerId, player: String) -> Result<Vec<Item>> {
         if !console::valid_name(&player) {
             return Err("Oyuncu adı geçersiz.".into());
         }
@@ -1848,6 +1868,7 @@ fn load(
         offers: Mutex::default(),
         troubles: Mutex::default(),
         modules: Default::default(),
+        hands: Default::default(),
         harms: Harms::default(),
         rules: Rules::default(),
         deeds: Deeds::default(),

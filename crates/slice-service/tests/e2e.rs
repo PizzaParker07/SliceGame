@@ -4200,6 +4200,90 @@ async fn a_mod_is_added_from_a_file() {
     assert_eq!(c.backups(&id).await[0].reason, BackupReason::BeforeUpdate);
 }
 
+/// Koyar, taşır, değiştirir; her seferinde envanter taze okunur.
+#[tokio::test]
+async fn items_go_to_chosen_places() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let c = &mut w.client;
+    let stack = |id: &str, count| Stack {
+        id: format!("minecraft:{id}"),
+        count,
+    };
+    let put = |slot, item: Option<Stack>, was: Option<Stack>| Ask::PutItem {
+        server: id.clone(),
+        player: "Ali".into(),
+        slot,
+        item,
+        was,
+    };
+    let shift = |from, to| Ask::MoveItem {
+        server: id.clone(),
+        player: "Ali".into(),
+        from,
+        to,
+    };
+    assert!(c.ask(put(3, Some(stack("dirt", 5)), None)).await.is_err());
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    c.event(|e| match e {
+        Event::Players { players, .. } => (!players.is_empty()).then_some(()),
+        _ => None,
+    })
+    .await;
+    let now = async |c: &mut Client| {
+        let ask = Ask::Inventory {
+            server: id.clone(),
+            player: "Ali".into(),
+        };
+        let Ok(Reply::Inventory { mut items }) = c.ask(ask).await else {
+            panic!("envanter gelmedi")
+        };
+        items.sort_by_key(|item| item.slot);
+        let short = |item: Item| (item.slot, item.id.replace("minecraft:", ""), item.count);
+        items.into_iter().map(short).collect::<Vec<_>>()
+    };
+    let row = |slot: i32, id: &str, count: u32| (slot, id.to_owned(), count);
+    assert_eq!(now(c).await, [row(0, "bread", 5)]);
+
+    c.done(put(20, Some(stack("dirt", 64)), None)).await;
+    assert_eq!(now(c).await, [row(0, "bread", 5), row(20, "dirt", 64)]);
+    c.done(shift(0, 103)).await;
+    assert_eq!(now(c).await, [row(20, "dirt", 64), row(103, "bread", 5)]);
+    c.done(shift(103, 20)).await;
+    assert_eq!(now(c).await, [row(20, "bread", 5), row(103, "dirt", 64)]);
+
+    // Arayüzün gördüğü eskimişse, eşya uymuyorsa ya da istek bozuksa dokunulmaz.
+    let stale = c.ask(put(20, None, Some(stack("bread", 4)))).await;
+    assert!(stale.unwrap_err().contains("az önce değiştirdi"));
+    let refused = c.ask(put(100, Some(stack("dirt", 1)), None)).await;
+    assert!(refused.unwrap_err().contains("koymadı"));
+    assert!(c.ask(shift(20, 100)).await.is_err());
+    assert!(c.ask(shift(5, 6)).await.is_err());
+    for (slot, item) in [
+        (36, stack("dirt", 1)),
+        (5, stack("dirt", 65)),
+        (5, stack("dirt", 0)),
+        (5, stack("saddle", 2)),
+        (5, stack("dirt\nstop", 1)),
+    ] {
+        assert!(
+            c.ask(put(slot, Some(item.clone()), None)).await.is_err(),
+            "{item:?}"
+        );
+    }
+    assert_eq!(now(c).await, [row(20, "bread", 5), row(103, "dirt", 64)]);
+    c.done(put(20, None, Some(stack("bread", 5)))).await;
+    assert_eq!(now(c).await, [row(103, "dirt", 64)]);
+
+    // Yalnızca konan eşya geçmişe yazılır.
+    let Ok(Reply::Deeds { deeds }) = c.ask(Ask::Deeds { server: id.clone() }).await else {
+        panic!()
+    };
+    let told: Vec<_> = deeds.iter().map(|d| (d.kind, d.note.as_deref())).collect();
+    assert_eq!(told, [(DeedKind::Give, Some("64 minecraft:dirt"))]);
+}
+
 #[tokio::test]
 async fn items_are_listed_and_given() {
     let mut w = world().await;
@@ -4295,6 +4379,28 @@ async fn items_are_listed_and_given() {
     let picture = image::load_from_memory(&png).unwrap().to_rgba8();
     assert_eq!(picture.get_pixel(5, 5).0, [0, 200, 200, 255]);
     assert_eq!(icon("dis:yok").await.0, 404);
+
+    // Bütün simgeler tek pakette; ilk istekte hazırlanır, sonra hazır durur.
+    let url = format!("http://{}/v1/servers/{}/icons.bin", w.address, id.0);
+    let bare = client.get(&url).send().await.unwrap();
+    assert_eq!(bare.status(), 401);
+    let mut pack = None;
+    for _ in 0..50 {
+        let got = client.get(&url).bearer_auth(TOKEN).send().await.unwrap();
+        if got.status() == 200 {
+            pack = slice_proto::icons::Icons::read(got.bytes().await.unwrap().to_vec());
+            break;
+        }
+        assert_eq!(got.status(), 503);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let pack = pack.expect("paket gelmedi");
+    let (width, height, pixels) = pack.get("apple").unwrap();
+    assert_eq!(pixels.len() as u32, width * height * 4);
+    assert_eq!(pixels[..4], [200, 0, 200, 255]);
+    let url = format!("http://{}/v1/servers/yok/icons.bin", w.address);
+    let none = client.get(url).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(none.status(), 404);
     assert_eq!(icon("dis:..%2F..%2Fa").await.0, 404);
 }
 

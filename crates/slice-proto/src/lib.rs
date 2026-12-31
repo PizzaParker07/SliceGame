@@ -11,6 +11,7 @@
 //! `now`.
 //! Ayrıntılar: docs/mimari.md, docs/eklentiler.md, docs/zararlar.md
 
+pub mod icons;
 pub mod solid;
 
 use serde::{Deserialize, Serialize};

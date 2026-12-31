@@ -239,6 +239,13 @@ impl Tracker {
         }
     }
 
+    /// Konsoldan bir yere eşya kondu: son okunan çantalar eskidi.
+    pub fn forget_bags(&mut self) {
+        self.players
+            .values_mut()
+            .for_each(|tracked| tracked.items = None);
+    }
+
     /// Az önce yazıldıysa ya da kayıt kapalıysa bekletmez.
     /// `fresh`: az önceki kayıt yetmez.
     pub fn want_save(&mut self, reply: oneshot::Sender<()>, fresh: bool, now: Instant) {

@@ -1,6 +1,6 @@
 # Eşya verme
 
-Oyuncu sayfasından eşya verilir. Kod: `itemlist.rs` (liste), `itempic.rs` (mod simgeleri), `items.rs` (oyunun kendi simgeleri), `give.rs` (verme).
+Oyuncu sayfasından eşya verilir. Kod: `itemlist.rs` (liste), `itempic.rs` (mod simgeleri), `iconpack.rs` (simge paketi), `items.rs` (siteden gelen simgeler), `give.rs` (verme), `hands.rs` (seçilen yere koyma).
 
 ## Minecraft: liste nereden
 
@@ -25,7 +25,23 @@ Modlarda:
 
 ## Simgeler
 
-`/v1/items/<ad>.png` değişmedi; mod eşyası kimliğiyle istenir: `/v1/items/biomesoplenty:fir_planks.png`. Düz eşya dokularından, blok envanterdeki duruşuyla modelinden çizilir. Biomes O' Plenty ve Sophisticated Storage'ın 645 eşyasından 614'ü çizildi. Kalan 31'in biçimi modun kendi koduna bağlı (`sophisticatedstorage:barrel` gibi); onlar 404 döner. Animasyonun ilk karesi alınır, cam gibi yarı saydamlarda arkadaki yüz görünmez.
+Arayüz bütün simgeleri tek pakette alır: `/v1/servers/<sunucu>/icons.bin` (biçimi `slice_proto::icons`). Paketi servis hazırlar (`iconpack.rs`), sürüm ve mod kümesi başına `esya-listesi/simge-*.paket` olarak saklar; aynı kümedeki sunucular paylaşır, kullanılmayan silinir. 503: hazırlanıyor, biraz sonra yeniden sor. 404: bu oyunda simge yok (Rust).
+
+- Simgeler oyunun ve modların dosyalarından çizilir: düz eşya dokularından, blok envanterdeki duruşuyla modelinden.
+- Biçimi oyunun kodunda olanlar (sandık, yatak, kafa, 1.21.4 öncesinde çağırma yumurtası; 26.3'te onlarca eşya) siteden tamamlanır. Paket önce onlarsız gelir (`whole: false`), tamamlanınca yenilenir. Ağ yoksa sonra yeniden denenir.
+- `whole` iken pakette olmayanın simgesi yoktur; adı yazılır. Biomes O' Plenty ve Sophisticated Storage'ın 645 eşyasından 31'i böyledir, biçimleri modun kendi koduna bağlıdır.
+- 1.21.4 öncesinde yaprak, çim, deri zırh ve iksirin rengi dosyada yazmaz; oyunun varsayılan rengi elle konur.
+- 6000'den çok eşyada simgeler 64 yerine 32 pikseldir. Animasyonun ilk karesi alınır.
+- Tek tek istek de durur: `/v1/items/<ad>.png`, mod eşyası kimliğiyle (`biomesoplenty:fir_planks.png`). Paket ilk kez hazırlanırken görünen eşyalar böyle gelir.
+
+Ölçüm (NeoForge 26.3 + iki mod, 2302 eşya, Linux, 4 çekirdek):
+
+| | Eskiden | Şimdi |
+|---|---|---|
+| İlk kez | Oyununkiler siteden tek tek, biri ~190 ms: 208'i 12,8 sn, hepsi ~100 sn. Modlar 7,3 sn | 0,9 sn (oyun dosyası indikten sonra); siteden gelenler 1,5 sn'de tamam |
+| Sonra | Eşya başına ayrı bağlantı (~6 ms, üç işçi): hepsi yaklaşık 6 sn | Paket 0,08 sn, hepsi çizime hazır 0,2 sn |
+
+Eskiden simgeler haritanın karoları ve 3B parçalarıyla aynı üç işçiyi bekliyordu; artık kendi kuyrukları var. Arayüzde `Art::icon(&key)` üç hâl döner: `Icon::Ready(resim)`, `Waiting` (yeri boş çizilir), `Missing` (adı yazılır). Resim ilk görüldüğünde yapılır.
 
 ## Verme
 
@@ -34,6 +50,39 @@ Modlarda:
 - Sonuç yanıt satırından bilinir. Oyun çok fazlasını reddederse (yeni sürümlerde 100 yığın) sınır söylenir.
 - **Envanter dolu:** eşya oyuncunun ayağına düşer, oyunun yanıtı aynıdır; ayırt edilemez.
 - Geçmişe `Give` olarak, notu "64 minecraft:oak_log" biçiminde yazılır. Oyundan `/give` ile verilen de yazılır, ama oyun kimliği söylemediği için adıyla: "64 Oak Log".
+
+## Seçilen yere koyma ve taşıma
+
+Kod: `hands.rs`; `Ask::PutItem`, `Ask::MoveItem`. Yer numaraları `Reply::Inventory`'dekilerle aynıdır:
+
+| Numara | Komuttaki adı | Oyunun kaydındaki yeri |
+|---|---|---|
+| 0 – 8 | `hotbar.0` – `hotbar.8` | `Inventory`, `Slot` aynı |
+| 9 – 35 | `inventory.0` – `inventory.26` | `Inventory`, `Slot` aynı |
+| 100, 101, 102, 103 | `armor.feet`, `.legs`, `.chest`, `.head` | 1.21.4'e kadar `Inventory`'de aynı `Slot`; 1.21.5'ten beri `equipment.feet` ... |
+| -106 | `weapon.offhand` | 1.21.4'e kadar `Inventory`'de -106; 1.21.5'ten beri `equipment.offhand` |
+
+Adlar ve aralıklar 26.3'ün kodundan okundu (`SlotRanges`).
+
+**Sürümler:** 1.17+ `item replace`, 1.13 – 1.16 `replaceitem`. 1.12.2 ve öncesinde açık hata döner: `replaceitem` 1.8'de var, ama o sürümler envanteri söylemez. Orada ne olduğu bilinmeden üstüne yazmak eşya kaybettirir.
+
+**Kayıp olmaması:**
+
+- Yer, işlemden hemen önce taze okunur; `was` tutmuyorsa dokunulmaz.
+- Her adım tek komuttur: `execute as <oyuncu> if entity @s[nbt=...] run ...`. Oyun koşula ve değişikliğe aynı anda bakar. Üstüne yazılacak eşyanın bir kopyasının başka yerde durduğu da koşuldadır.
+- Koşula eşyanın oyunun yazdığı bütün özellikleri konur. Oyunun karşılaştırması kısmidir ("hasarlı kılıç", hasarlı ve büyülüye de uyar); iki eşya karışabiliyorsa öteki olmadığı da sorulur.
+- Dolu iki yer, çantadaki boş bir yer üzerinden değiştirilir. Boş yer yoksa hata döner.
+- Bir yer eşyayı almazsa eski hâline dönülür. En kötü sonuç fazladan bir kopyadır ve söylenir.
+- Oyunun komutlarını taklit eden sınamada, adımların arasına rastgele oyuncu hamleleri konan 20.000 turda kayıp yok.
+- Kalan küçük açık: oyuncu tam o anda aynı yere, aynı eşyanın **daha çok** özellikli başka bir tanesini koyarsa koşul onu ayırt edemeyebilir. Adımlar birlikte yazıldığı için olağan durumda aynı tick'te işlenir.
+
+**Zırh yeri** (26.3'ün kodu): baş ve ikinci el her eşyayı alır, yani kafaya toprak konabilir. Göğüs, bacak ve ayak yalnızca kendi zırhını alır; oyun reddeder, biz hata döneriz, hiçbir şey değişmez.
+
+**Yaratıcı kip** (26.3'ün kodu): istemci kendiliğinden yalnız yaratıcı envanter ekranı **açıkken** geri yazar, yazdığı da sunucudan az önce aldığı eşyadır; sonuç aynıdır. Oyuncu o anda kendisi tıklarsa onun koyduğu geçerli olur, çünkü yaratıcı kipte sunucu istemcinin yazdığını kabul eder.
+
+Uzunluğu 60.000 harfi aşan eşya (içi dolu sandık gibi) ve oyunun kısaltarak yazdığı çok uzun listeler taşınmaz, hata döner. Geçmişe yalnız `PutItem` ile konan eşya yazılır.
+
+**Gerçek sunucuda denenmedi.**
 
 ## Rust
 

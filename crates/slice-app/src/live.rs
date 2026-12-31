@@ -169,6 +169,10 @@ pub struct Live {
     pub deep: Option<Deep>,
     /// Yüzü alınamayanlar ve yeniden sorulacakları tur.
     faceless: Vec<(SharedString, u32)>,
+    /// Simge paketinin yeniden sorulacağı an.
+    icons_at: Option<u32>,
+    /// Ağ yokken seyrekleşir.
+    icons_wait: u32,
     pub places: [Vec<Place>; 3],
     pub show_places: bool,
     pub textures: Option<Textures>,
@@ -284,6 +288,8 @@ impl Live {
             game_drag: None,
             deep: None,
             faceless: Vec::new(),
+            icons_at: None,
+            icons_wait: 30,
             places: Default::default(),
             show_places: true,
             textures: None,
@@ -529,6 +535,12 @@ impl Shell {
             }
             items.into_iter().for_each(|name| live.link.item(name));
             let turn = self.turn;
+            if live.icons_at.is_some_and(|at| at <= turn)
+                && let Some(server) = live.current.clone()
+            {
+                live.icons_at = None;
+                live.link.icons(server);
+            }
             let late = live.faceless.extract_if(.., |(_, at)| *at < turn);
             late.for_each(|(name, _)| live.link.face(name));
             if let (true, Some(server)) = (damage, live.current.clone()) {
@@ -652,8 +664,18 @@ impl Shell {
                     deep.skin(name, skin, self.turn);
                 }
             }
-            News::Item(name, picture) => {
-                self.art.real.insert(name, picture);
+            News::Item(name, picture) => self.art.icons.got(name, picture),
+            News::Icons(server, got) => {
+                if live.current.as_ref() == Some(&server) {
+                    match got {
+                        Ok(icons) => live.tiles.discard(self.art.icons.arrived(icons)),
+                        Err(()) => self.art.icons.delayed(),
+                    }
+                    // Hazırlanıyor ya da siteden tamamlanıyor; değilse bir daha sorulmaz.
+                    live.icons_at =
+                        (!self.art.icons.is_whole()).then_some(self.turn + live.icons_wait);
+                    live.icons_wait = (live.icons_wait * 2).min(9000);
+                }
             }
             News::Harm(server, shot, picture) => {
                 if Some(&server) == live.current.as_ref()
@@ -674,67 +696,69 @@ impl Shell {
                     *place = picture;
                 }
             }
-            News::Message(ToClient::Reply { id, reply }) => {
-                let wait = live.waits.remove(&id);
-                self.answered(wait, reply);
-            }
-            News::Message(ToClient::Failed { id, message }) => {
-                let wait = live.waits.remove(&id);
-                live.creating &= !matches!(wait, Some(Wait::Create));
-                if matches!(wait, Some(Wait::Find(..))) {
-                    live.plugins.looking = false;
+            News::Message(message) => match *message {
+                ToClient::Reply { id, reply } => {
+                    let wait = live.waits.remove(&id);
+                    self.answered(wait, reply);
                 }
-                if matches!(wait, Some(Wait::Harms)) {
-                    let reason = message.clone();
-                    self.take_harms(Recorder::Broken { reason }, Vec::new());
-                    return;
+                ToClient::Failed { id, message } => {
+                    let wait = live.waits.remove(&id);
+                    live.creating &= !matches!(wait, Some(Wait::Create));
+                    if matches!(wait, Some(Wait::Find(..))) {
+                        live.plugins.looking = false;
+                    }
+                    if matches!(wait, Some(Wait::Harms)) {
+                        let reason = message.clone();
+                        self.take_harms(Recorder::Broken { reason }, Vec::new());
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::PluginFile)) {
+                        live.mods.path = None;
+                    }
+                    if matches!(wait, Some(Wait::StatsPast)) {
+                        live.stats_past = Some(Vec::new());
+                    }
+                    if matches!(wait, Some(Wait::Items)) {
+                        live.items = Some(Vec::new());
+                    }
+                    // Yazılamayan ayarın gerçek hâli gösterilsin.
+                    if matches!(wait, Some(Wait::BoostSet)) {
+                        self.tell(message);
+                        self.ask_boosts();
+                        return;
+                    }
+                    if let Some(Wait::SettingsSaved(file)) = wait {
+                        self.tell(message);
+                        self.open_settings(file);
+                        return;
+                    }
+                    if let Some(Wait::Versions(software)) = wait {
+                        // Boş liste "alınamadı" demek; kullanıcı isteyince yeniden sorulur.
+                        live.versions.insert(software, Vec::new());
+                    }
+                    if matches!(wait, Some(Wait::Offer)) {
+                        live.plugins.wanted = None;
+                    }
+                    // Arka plan soruları kullanıcıyı ilgilendirmez.
+                    if matches!(
+                        wait,
+                        Some(
+                            Wait::Create
+                                | Wait::Find(..)
+                                | Wait::Offer
+                                | Wait::PluginFile
+                                | Wait::PluginSettings(_)
+                                | Wait::StaffSet
+                                | Wait::Given(_)
+                                | Wait::Other
+                        )
+                    ) {
+                        sound::play(Sound::Fail);
+                        self.tell(message);
+                    }
                 }
-                if matches!(wait, Some(Wait::PluginFile)) {
-                    live.mods.path = None;
-                }
-                if matches!(wait, Some(Wait::StatsPast)) {
-                    live.stats_past = Some(Vec::new());
-                }
-                if matches!(wait, Some(Wait::Items)) {
-                    live.items = Some(Vec::new());
-                }
-                // Yazılamayan ayarın gerçek hâli gösterilsin.
-                if matches!(wait, Some(Wait::BoostSet)) {
-                    self.tell(message);
-                    self.ask_boosts();
-                    return;
-                }
-                if let Some(Wait::SettingsSaved(file)) = wait {
-                    self.tell(message);
-                    self.open_settings(file);
-                    return;
-                }
-                if let Some(Wait::Versions(software)) = wait {
-                    // Boş liste "alınamadı" demek; kullanıcı isteyince yeniden sorulur.
-                    live.versions.insert(software, Vec::new());
-                }
-                if matches!(wait, Some(Wait::Offer)) {
-                    live.plugins.wanted = None;
-                }
-                // Arka plan soruları kullanıcıyı ilgilendirmez.
-                if matches!(
-                    wait,
-                    Some(
-                        Wait::Create
-                            | Wait::Find(..)
-                            | Wait::Offer
-                            | Wait::PluginFile
-                            | Wait::PluginSettings(_)
-                            | Wait::StaffSet
-                            | Wait::Given(_)
-                            | Wait::Other
-                    )
-                ) {
-                    sound::play(Sound::Fail);
-                    self.tell(message);
-                }
-            }
-            News::Message(ToClient::Event { event }) => self.happened(event),
+                ToClient::Event { event } => self.happened(event),
+            },
         }
     }
 
@@ -874,6 +898,15 @@ impl Shell {
         let mine = |id: &ServerId| Some(id) == live.current.as_ref();
         match event {
             Event::Server { server } => {
+                // Açılışta mod listesi kesinleşir; elle konmuş mod da görülür.
+                let running = |s: &State| matches!(s, State::Running { .. });
+                if mine(&server.id)
+                    && server.game == Game::Minecraft
+                    && running(&server.state)
+                    && !live.server().is_some_and(|s| running(&s.state))
+                {
+                    (live.icons_at, live.icons_wait) = (Some(self.turn), 30);
+                }
                 let stopped = !matches!(server.state, State::Running { .. });
                 if mine(&server.id) && stopped {
                     live.stats = None;
@@ -898,7 +931,12 @@ impl Shell {
                 server,
                 plugins,
                 restart,
-            } if mine(&server) => live.plugins.fill(plugins, restart),
+            } if mine(&server) => {
+                live.plugins.fill(plugins, restart);
+                if live.server().is_some_and(|s| s.game == Game::Minecraft) {
+                    (live.icons_at, live.icons_wait) = (Some(self.turn), 30);
+                }
+            }
             // Arada yeni bir değişiklik yollandıysa eski sayı ekrana dönmesin.
             Event::Modules { server, modules }
                 if mine(&server) && !live.waits.values().any(|w| matches!(w, Wait::BoostSet)) =>
@@ -1148,6 +1186,8 @@ impl Shell {
         live.ask(Ask::Players { server: id }, Wait::Players);
         let rust = live.server().is_some_and(|s| s.game == Game::Rust);
         live.tiles.sea = rust;
+        live.tiles.discard(self.art.icons.wait(!rust));
+        (live.icons_at, live.icons_wait) = ((!rust).then_some(self.turn), 30);
         if let Some(server) = live.current.clone() {
             live.ask(Ask::Backups { server }, Wait::Backups);
         }
@@ -1275,13 +1315,7 @@ impl Shell {
             );
         }
         names.extend(self.gift_keys());
-        names.retain(|name| !name.is_empty() && !self.art.real.contains_key(name));
-        names.sort();
-        names.dedup();
-        self.art
-            .real
-            .extend(names.iter().map(|name| (name.clone(), None)));
-        names
+        self.art.icons.unasked(names)
     }
 
     pub fn want_offer(&mut self, project: String) {

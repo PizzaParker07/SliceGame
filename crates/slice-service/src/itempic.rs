@@ -30,7 +30,7 @@ const MOST: usize = 4000;
 const LONGEST_CHAIN: usize = 24;
 
 /// Bir ad alanının dosyaları: jar ve içindeki jar'lar.
-type Place = (PathBuf, Vec<String>);
+pub type Place = (PathBuf, Vec<String>);
 /// Jar'daki ad alanları ve hangi iç jar'da oldukları.
 type Spaces = Vec<(String, Vec<String>)>;
 /// `None`: çizilemedi.
@@ -93,18 +93,30 @@ impl Pictures {
         found
     }
 
+    /// Her ad alanının dosyaları nerede?
+    pub fn places(&self, jars: &[Jar], vanilla: Option<&Path>) -> HashMap<String, Vec<Place>> {
+        let mut places: HashMap<String, Vec<Place>> = HashMap::new();
+        for jar in jars {
+            for (name, way) in self.spaces(jar).iter() {
+                let place = (jar.path.clone(), way.clone());
+                places.entry(name.clone()).or_default().push(place);
+            }
+        }
+        if let Some(vanilla) = vanilla {
+            places.insert("minecraft".into(), vec![(vanilla.into(), Vec::new())]);
+        }
+        places
+    }
+
     /// `jars`: aynı sunucunun modları. `vanilla`: oyunun kendi dosyaları.
     fn draw(&self, id: &str, jars: &[Jar], vanilla: Option<&Path>) -> Option<Vec<u8>> {
         let space = id.split_once(':')?.0;
-        let mut places: HashMap<String, Vec<Place>> = HashMap::new();
         let mut own = None;
         for jar in jars {
-            for (name, way) in self.spaces(jar).iter() {
+            for (name, _) in self.spaces(jar).iter() {
                 if name == space && own.is_none() {
                     own = Some(jar.clone());
                 }
-                let place = (jar.path.clone(), way.clone());
-                places.entry(name.clone()).or_default().push(place);
             }
         }
         let key = (own?, id.to_owned());
@@ -112,18 +124,14 @@ impl Pictures {
         if let Some(png) = drawn().get(&key) {
             return png.clone();
         }
-        if let Some(vanilla) = vanilla {
-            places.insert("minecraft".into(), vec![(vanilla.into(), Vec::new())]);
-        }
+        let places = self.places(jars, vanilla);
         let draw = || {
-            let mut files = Files {
-                places,
-                open: HashMap::new(),
-            };
+            let mut files = Files::new(places);
             picture(&mut files, id)
         };
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw));
-        let png = made.ok().flatten().and_then(|image| {
+        let png = made.ok().flatten().and_then(|(image, _)| {
+            let image = large(image);
             let mut png = std::io::Cursor::new(Vec::new());
             image.write_to(&mut png, image::ImageFormat::Png).ok()?;
             Some(png.into_inner())
@@ -137,12 +145,28 @@ impl Pictures {
     }
 }
 
-struct Files {
+pub struct Files {
     places: HashMap<String, Vec<Place>>,
     open: HashMap<Place, Option<Zip>>,
+    /// Aynı doku ve kalıp birçok eşyada geçer.
+    seen: HashMap<String, Option<Seen>>,
+}
+
+#[derive(Clone)]
+enum Seen {
+    Json(Arc<Value>),
+    Picture(Arc<RgbaImage>),
 }
 
 impl Files {
+    pub fn new(places: HashMap<String, Vec<Place>>) -> Self {
+        Self {
+            seen: HashMap::new(),
+            places,
+            open: HashMap::new(),
+        }
+    }
+
     /// `folder`: `models`, `textures` ya da `items`.
     fn read(&mut self, folder: &str, id: &str, end: &str) -> Option<Vec<u8>> {
         let (space, path) = id.split_once(':').unwrap_or(("minecraft", id));
@@ -165,12 +189,42 @@ impl Files {
         None
     }
 
-    fn json(&mut self, folder: &str, id: &str) -> Option<Value> {
-        serde_json::from_slice(&self.read(folder, id, ".json")?).ok()
+    fn once(&mut self, name: String, read: impl FnOnce(&mut Self) -> Option<Seen>) -> Option<Seen> {
+        if let Some(seen) = self.seen.get(&name) {
+            return seen.clone();
+        }
+        let found = read(self);
+        // Dev mod paketlerinde bellek dolmasın.
+        if self.seen.len() > 4000 {
+            self.seen.clear();
+        }
+        self.seen.insert(name, found.clone());
+        found
+    }
+
+    fn json(&mut self, folder: &str, id: &str) -> Option<Arc<Value>> {
+        let seen = self.once(format!("{folder} {id}"), |files| {
+            let text = files.read(folder, id, ".json")?;
+            Some(Seen::Json(Arc::new(serde_json::from_slice(&text).ok()?)))
+        });
+        match seen? {
+            Seen::Json(json) => Some(json),
+            Seen::Picture(_) => None,
+        }
+    }
+
+    fn texture(&mut self, id: &str) -> Option<Arc<RgbaImage>> {
+        let seen = self.once(format!("doku {id}"), |files| {
+            Some(Seen::Picture(Arc::new(files.read_texture(id)?)))
+        });
+        match seen? {
+            Seen::Picture(image) => Some(image),
+            Seen::Json(_) => None,
+        }
     }
 
     /// Hareketli dokunun ilk karesi.
-    fn texture(&mut self, id: &str) -> Option<RgbaImage> {
+    fn read_texture(&mut self, id: &str) -> Option<RgbaImage> {
         let bytes = self.read("textures", id, ".png")?;
         let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
         reader.set_format(image::ImageFormat::Png);
@@ -275,6 +329,22 @@ impl Model {
     }
 }
 
+/// 1.21.4'ten önce renkler dosyada yazmaz; oyunun kodundaki varsayılanlar.
+fn old_tints(name: &str) -> Vec<Value> {
+    let color = match name {
+        "grass_block" | "grass" | "short_grass" | "tall_grass" | "fern" | "large_fern" => 0x7C_BD6B,
+        "lily_pad" => 0x71_C35C,
+        "birch_leaves" => 0x80_A755,
+        "spruce_leaves" => 0x61_9961,
+        // Renkli dokular boyanmaz; modellerinde renk yeri de yoktur.
+        _ if name == "vine" || name.ends_with("_leaves") => 0x48_B518,
+        _ if name.starts_with("leather_") => 0xA0_6540,
+        _ if name.ends_with("potion") => 0x38_5DC6,
+        _ => return Vec::new(),
+    };
+    vec![serde_json::json!({"type": "constant", "value": color})]
+}
+
 fn tint(tints: &[Value], index: usize) -> [f32; 3] {
     let Some(tint) = tints.get(index) else {
         return [1.0; 3];
@@ -297,21 +367,37 @@ fn colored(pixel: [u8; 4], by: [f32; 3]) -> [u8; 4] {
     [part(r, by[0]), part(g, by[1]), part(b, by[2]), a]
 }
 
-fn picture(files: &mut Files, id: &str) -> Option<RgbaImage> {
+/// Küçük doku büyürken piksel piksel kalır.
+fn large(image: RgbaImage) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    if width == height && width < SIZE {
+        return imageops::resize(&image, SIZE, SIZE, imageops::FilterType::Nearest);
+    }
+    image
+}
+
+/// Kendi boyunda. `false`: oyundaki gibi değil, eldeki dokusudur.
+pub fn picture(files: &mut Files, id: &str) -> Option<(RgbaImage, bool)> {
     let (space, path) = id.split_once(':')?;
     let defined = files.json("items", id);
+    // 1.21.4'ten önce çağırma yumurtalarının iki rengi oyunun kodundadır.
+    let special = defined
+        .as_deref()
+        .map_or(path.ends_with("_spawn_egg"), is_special);
     let defined = defined.and_then(|json| chosen(json.get("model")?, 0));
-    let (name, tints) = defined.unwrap_or_else(|| (format!("{space}:item/{path}"), Vec::new()));
+    let (name, tints) =
+        defined.unwrap_or_else(|| (format!("{space}:item/{path}"), old_tints(path)));
     let Some(model) = Model::read(files, &name) else {
         // Modele bağlı olmayan eşya: aynı adlı dokusu varsa o.
-        return ["item", "block"]
-            .iter()
-            .find_map(|kind| files.texture(&format!("{space}:{kind}/{path}")));
+        return ["item", "block"].iter().find_map(|kind| {
+            let image = files.texture(&format!("{space}:{kind}/{path}"))?;
+            Some((RgbaImage::clone(&image), false))
+        });
     };
     if let Some(elements) = &model.elements {
         let drawn = solid(files, &model, elements, &tints);
-        if drawn.is_some() {
-            return drawn;
+        if let Some(drawn) = drawn {
+            return Some((drawn, !special));
         }
     }
     let mut out: Option<RgbaImage> = None;
@@ -320,9 +406,10 @@ fn picture(files: &mut Files, id: &str) -> Option<RgbaImage> {
         let Some(texture) = model.texture(&name) else {
             break;
         };
-        let Some(mut image) = files.texture(texture) else {
+        let Some(image) = files.texture(texture) else {
             continue;
         };
+        let mut image = RgbaImage::clone(&image);
         let by = tint(&tints, layer);
         for pixel in image.pixels_mut() {
             pixel.0 = colored(pixel.0, by);
@@ -335,19 +422,25 @@ fn picture(files: &mut Files, id: &str) -> Option<RgbaImage> {
             None => out = Some(image),
         }
     }
-    let out = out.or_else(|| {
-        // Kendi yükleyicisi olan model: elde bir dokusu varsa o.
-        let named = ["#particle", "#all", "#0", "#texture"];
-        let texture = named.iter().find_map(|name| model.texture(name))?;
-        files.texture(texture)
-    })?;
-    let (width, height) = out.dimensions();
-    // Küçük doku büyürken piksel piksel kalır.
-    if width == height && width < SIZE {
-        let filter = imageops::FilterType::Nearest;
-        return Some(imageops::resize(&out, SIZE, SIZE, filter));
+    if let Some(out) = out {
+        return Some((out, !special));
     }
-    Some(out)
+    // Kendi yükleyicisi olan model: elde bir dokusu varsa o.
+    let named = ["#particle", "#all", "#0", "#texture"];
+    let texture = named.iter().find_map(|name| model.texture(name))?;
+    Some((RgbaImage::clone(&*files.texture(texture)?), false))
+}
+
+/// Biçimi dosyada değil oyunun kodunda: sandık, yatak, kafa.
+fn is_special(node: &Value) -> bool {
+    match node {
+        Value::Object(map) => {
+            let kind = map.get("type").and_then(Value::as_str);
+            kind.is_some_and(|kind| kind.ends_with("special")) || map.values().any(is_special)
+        }
+        Value::Array(list) => list.iter().any(is_special),
+        _ => false,
+    }
 }
 
 type Point = [f32; 3];
@@ -493,7 +586,7 @@ fn solid(
         image: RgbaImage::new(side, side),
         depth: vec![f32::MIN; (side * side) as usize],
     };
-    let mut textures: HashMap<String, Option<RgbaImage>> = HashMap::new();
+    let mut textures: HashMap<String, Option<Arc<RgbaImage>>> = HashMap::new();
     let mut drawn = false;
     for element in elements.iter().take(2000) {
         let (Some(from), Some(to)) = (numbers3(element.get("from")), numbers3(element.get("to")))
@@ -563,7 +656,7 @@ impl Service {
         }
         let servers: Vec<_> = (self.all().into_iter())
             .filter_map(|i| Some((i.folder().to_owned(), i.version()?)))
-            .map(|(folder, version)| (folder, self.item_shelf().vanilla(&version)))
+            .map(|(folder, version)| (folder, self.item_shelf().models(&version)))
             .collect();
         let (id, pictures) = (id.to_owned(), self.item_pictures());
         let _turn = pictures.turns.acquire().await.ok()?;
@@ -637,11 +730,9 @@ mod tests {
             zip.write_all(png.get_ref()).unwrap();
         }
         zip.finish().unwrap();
-        let mut files = Files {
-            places: HashMap::from([("a".into(), vec![(jar, Vec::new())])]),
-            open: HashMap::new(),
-        };
-        let icon = picture(&mut files, "a:kup").unwrap();
+        let mut files = Files::new(HashMap::from([("a".into(), vec![(jar, Vec::new())])]));
+        let (icon, exact) = picture(&mut files, "a:kup").unwrap();
+        assert!(exact);
         assert_eq!(icon.dimensions(), (SIZE, SIZE));
         let red = |x, y| icon.get_pixel(x, y).0[0];
         assert_eq!(red(32, 16), 40, "üst");

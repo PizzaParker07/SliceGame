@@ -23,6 +23,7 @@ use tokio::sync::{Semaphore, broadcast::error::RecvError, mpsc};
 
 use crate::{
     Service,
+    iconpack::Pack,
     seedmap::{Guessed, quietly},
 };
 
@@ -155,6 +156,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         )
         .route("/v1/plugins/{file}", get(plugin_icon))
         .route("/v1/items/{file}", get(item_icon))
+        .route("/v1/servers/{server}/icons.bin", get(icon_pack))
         .route("/v1/faces/{file}", get(face))
         .route("/v1/skins/{file}", get(skin))
         .with_state(api)
@@ -279,6 +281,8 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::SavePluginSettings { .. }
                             | Ask::Items { .. }
                             | Ask::Give { .. }
+                            | Ask::PutItem { .. }
+                            | Ask::MoveItem { .. }
                             | Ask::Modules { .. }
                             | Ask::SetModules { .. },
                         ..
@@ -357,6 +361,25 @@ fn picture(png: Option<Vec<u8>>) -> Response {
     match png {
         Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Bütün simgeler. 503: hazırlanıyor, biraz sonra yeniden sorulmalı.
+async fn icon_pack(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(server): Path<String>,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(server) = ServerId::parse(&server) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match api.service.icon_pack(&server).await {
+        Pack::Ready(bytes) => bytes.into_response(),
+        Pack::Later => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Pack::Never => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
