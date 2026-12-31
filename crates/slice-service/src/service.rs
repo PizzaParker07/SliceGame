@@ -22,7 +22,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::{
     Result, allow,
     backup::Shelf,
-    console, facepunch,
+    console,
+    deeds::{self, Deeds},
+    facepunch,
     faces::Faces,
     files::{self, now_ms},
     harmwork::Harms,
@@ -203,6 +205,7 @@ pub struct Instance {
     pub modules: tokio::sync::Mutex<()>,
     pub harms: Harms,
     pub rules: Rules,
+    pub deeds: Deeds,
 }
 
 impl Instance {
@@ -881,8 +884,10 @@ impl Service {
             Ask::UpdatePlugin { server, file } => self.update_plugin(&server, file),
             Ask::DeletePlugin { server, file } => self.delete_plugin(&server, file),
             // Sözleşmesi yazıldı, kendisi yazılıyor.
-            Ask::Deeds { .. }
-            | Ask::Items { .. }
+            Ask::Deeds { server } => Ok(Reply::Deeds {
+                deeds: deeds::list(self.instance(&server)?.folder()),
+            }),
+            Ask::Items { .. }
             | Ask::Give { .. }
             | Ask::PlanRestarts { .. }
             | Ask::RestartIn { .. }
@@ -1054,6 +1059,7 @@ impl Service {
             troubles: Mutex::default(),
             modules: Default::default(),
             harms: Harms::default(),
+            deeds: Deeds::default(),
             rules: Rules::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
@@ -1750,6 +1756,7 @@ fn load(
         modules: Default::default(),
         harms: Harms::default(),
         rules: Rules::default(),
+        deeds: Deeds::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,
