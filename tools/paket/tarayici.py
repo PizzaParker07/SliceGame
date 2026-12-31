@@ -12,6 +12,7 @@ Kullanım: python3 tarayici.py <slicegame programı> <görüntü klasörü>
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,10 +42,13 @@ a,p{position:absolute;left:40px;width:420px;height:60px;line-height:60px;margin:
 <a style="top:280px" href="/DenemeEklentisi.cs">eklenti</a><p id=son>sağ üst</p><p id=alt>sağ alt</p>"""
 
 asked: list[str] = []
+# İstekle gelen çerez; oturumun silindiği bundan görülür.
+cookies: list[str] = []
 
 
 class Site(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        cookies.append(self.headers.get("Cookie", ""))
         asked.append(self.path)
         name = self.path.rsplit("/", 1)[-1].split("?")[0]
         if name.endswith((".cs", ".exe")):
@@ -56,6 +60,8 @@ class Site(BaseHTTPRequestHandler):
             body = (PAGE % self.path.replace("<", "")).encode()
             self.send_response(200 if name != "favicon.ico" else 404)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", "oturum=acik; Max-Age=86400; Path=/")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -107,6 +113,11 @@ class Hand:
             )
             self.x, self.y, self.wide, self.high = (int(n) for n in place.split(","))
             self.scale = 1
+            desk = subprocess.run(
+                ["osascript", "-e", 'tell application "Finder" to get bounds of window of desktop'],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.screen = int(desk.stdout.split(",")[2]) if desk.stdout.strip() else 1024
         print("pencere:", self.x, self.y, self.wide, self.high, "ölçek", self.scale)
 
     def click(self, x: float, y: float) -> None:
@@ -121,6 +132,7 @@ class Hand:
             self.user.mouse_event(4, 0, 0, 0, 0)
             time.sleep(0.8)
         else:
+            assert 0 <= self.x + x < self.screen, f"ekran dışı: {self.x + x}"
             duman.click_mac(self.x + x, self.y + y)
 
     def write(self, text: str, enter: bool = False) -> None:
@@ -223,6 +235,35 @@ def came(path: str, since: int = 0) -> bool:
     return any(path in one for one in asked[since:])
 
 
+def question(hand: Hand, shots: Path) -> None:
+    """Bizim sorumuz sitenin yerinde çıkar: site gizlenmeli, vazgeçince geri gelmeli. Sonra oturum
+    gerçekten silinmeli."""
+    middle = (SITE_TOP + hand.high - 24) / 2 + 41
+    link = SITE_LEFT + 200, SITE_TOP + 150
+    hand.click(-60, 193)
+    time.sleep(1)
+    shoot(shots / "4-soru-ustte.png")
+    since = len(asked)
+    hand.click(*link)
+    time.sleep(2)
+    assert not came("kurulum.exe", since), "soru varken site tıklanabiliyor"
+    hand.click(hand.wide / 2 + 73, middle)
+    time.sleep(1)
+    shoot(shots / "5-geri-geldi.png")
+    hand.click(*link)
+    wait_for("vazgeçince sitenin geri gelmesi", lambda: came("kurulum.exe", since), 10)
+    assert "oturum=acik" in cookies[-1], f"çerez tutulmuyor: {cookies}"
+
+    since = len(asked)
+    hand.click(-60, 193)
+    time.sleep(1)
+    hand.click(hand.wide / 2 - 59, middle)
+    wait_for("oturum silinince sayfanın yenilenmesi", lambda: came("/?q=", since), 15)
+    assert "oturum" not in cookies[since], f"oturum silinmedi: {cookies[since:]}"
+    print("oturum silindi: sonraki istekte çerez yok")
+    time.sleep(2)
+
+
 def local(app: Path, home: Path, shots: Path) -> None:
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
@@ -235,8 +276,11 @@ def local(app: Path, home: Path, shots: Path) -> None:
         time.sleep(3)
         shoot(shots / "1-acildi.png")
         print("bellek, site açıkken:", memory())
-        hand.resize(1180, 720)
-        shoot(shots / "1-en-kucuk.png")
+        if WINDOWS:
+            # Pencere ekrandan geniş; sağdaki düğmelere basılabilsin.
+            hand.resize(1180, 720)
+            shoot(shots / "1-en-kucuk.png")
+        question(hand, shots)
 
         # Odak önce sayfada; sonra yazı bizim alanımıza gitmeli.
         hand.click(SITE_LEFT + 700, SITE_TOP + 300)
@@ -245,21 +289,13 @@ def local(app: Path, home: Path, shots: Path) -> None:
         time.sleep(2)
         shoot(shots / "2-arama.png")
 
+        since = len(asked)
         hand.click(SITE_LEFT + 200, SITE_TOP + 150)
         time.sleep(2)
-        assert came("kurulum.exe"), "exe bağlantısına basılamadı"
+        assert came("kurulum.exe", since), "exe bağlantısına basılamadı"
         assert not list(home.rglob("kurulum.exe*")), ".exe indi"
         shoot(shots / "3-exe-alinmadi.png")
 
-        # Bizim sorumuz sitenin yerinde çıkar: site gizlenmeli, vazgeçince geri gelmeli.
-        hand.click(-60, 193)
-        time.sleep(1)
-        shoot(shots / "4-soru-ustte.png")
-        hand.click(hand.wide / 2 + 75, (SITE_TOP + hand.high - 24) / 2 + 41)
-        time.sleep(1)
-        shoot(shots / "5-geri-geldi.png")
-
-        # Site gerçekten geri geldiyse bağlantısına basılabilir.
         hand.click(SITE_LEFT + 200, SITE_TOP + 230)
         wait_for("yeni pencere bağlantısı", lambda: came("/yeni"))
         time.sleep(2)
@@ -302,7 +338,9 @@ def real(app: Path, home: Path, shots: Path) -> None:
 
 def main() -> None:
     app, shots = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-    shots.mkdir(parents=True, exist_ok=True)
+    # Önceki koşudan kalan görüntü yenisi sanılmasın.
+    shutil.rmtree(shots, ignore_errors=True)
+    shots.mkdir(parents=True)
     home = home_with_server()
     failed = None
     try:
