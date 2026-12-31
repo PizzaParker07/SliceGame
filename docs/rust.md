@@ -361,10 +361,19 @@ Eklentiler (kapalı olanlar da), ayarları, verileri ve dilleri taşınır: `car
 
 ### Mağazalar
 
-uMod ve Codefling **uygulamanın içinde listelenmez**, API'lerine istek gitmez. Uygulamada aranacak söz, fiyat ve sıra seçilir (`store.rs`), sitenin kendi sayfası kullanıcının tarayıcısında açılır, inen `.cs` ya da `.zip` İndirilenler'de yakalanır (`bring.rs`). Satın alma sitede olur. Nedeni:
+uMod ve Codefling'in **listesi uygulamada kurulmaz**, API'lerine istek gitmez, sayfalarından bilgi okunmaz. Sitenin **kendi sayfası** uygulamanın içinde açılır (`web.rs`): üstte bizim çubuğumuz, altında işletim sisteminin tarayıcı görünümü. Aranacak söz, fiyat ve sıra yalnız açılacak adresi belirler (`store.rs`). Satın alma ve giriş sitede olur. Minecraft'ta CurseForge aynı yoldan geçer.
 
-- **Codefling** ([Community Guidelines](https://codefling.com/guidelines), "API Access and Usage", 31 Aralık 2026'da okundu): resmî API'si var, ama yazılı izin olmadan API'den alınan ad, açıklama, fiyat ya da dosyayla Codefling dışında gösterim, dağıtım, katalog ya da indirme servisi yapmak yasak. İstersek yazılı izin sorulabilir; izin gelene kadar kapalı.
-- **uMod / OxideMod** ([Terms of Use](https://oxidemod.com/legal/terms-of-use), 13 Aralık 2026): siteyi taramak ve veri madenciliği yasak, indirmek için 18 yaş şartı var. Aşağıdaki eski arama ucu hâlâ yanıt veriyor, ama belgelenmemiş; bu koşullara girmediğini gösteren bir şey yok.
+- **Görünüm** (`webview.rs`): `wry`; Mac'te WKWebView, Windows'ta WebView2. Linux'ta ve WebView2'si olmayan Windows'ta site kullanıcının tarayıcısında açılır, inen dosya İndirilenler'de yakalanır (`bring.rs`).
+- **Sayfaya dokunulmaz:** betik eklenmez, içerik okunmaz, sayfadan bize kapı açılmaz. Gelen haberler: adres, açıldı/açılamadı, indirme.
+- **İndirme:** yalnız `.cs` ve `.zip` (Minecraft'ta `.jar`) iner, veri klasöründeki `gelen/site-N/`'ye; sonra olağan onay kartı çıkar. Başka uzantı geri çevrilir ve söylenir. SmartScreen açık bırakılır (`wry` kendiliğinden kapatıyor).
+- **Adres:** yalnız http ve https açılır. Bulunulan alan adı ve şifreli olup olmadığı çubukta yazar. Yeni pencere isteyen bağlantı aynı görünümde açılır. Kamera, konum, bildirim gibi izinler hep reddedilir.
+- **Oturum:** çerezler kalıcıdır. Windows'ta `<veri klasörü>/tarayici/`; Mac'te macOS yerini kendi seçer (`~/Library/WebKit`), macOS 14'ten beri uygulamaya ayrılmış alanda. "Oturumu sil" hepsini siler. Google gömülü tarayıcıdan girişi reddediyor; orada "Tarayıcıda aç" kalır.
+- **Çizim:** görünüm bizim çizimimizin üstündedir. Üstüne bizim bir kartımız gelecekse (onay, giriş izni, arama listesi) gizlenir; başka sayfada 10 dakika kalırsa kapatılıp belleği bırakılır.
+
+Koşullar:
+
+- **Codefling** ([Community Guidelines](https://codefling.com/guidelines), "API Access and Usage", 31 Aralık 2026'da okundu): resmî API'si var, ama yazılı izin olmadan API'den alınan ad, açıklama, fiyat ya da dosyayla Codefling dışında gösterim, dağıtım, katalog ya da indirme servisi yapmak yasak. İstersek yazılı izin sorulabilir. Sitenin kendi sayfasını bir tarayıcı görünümünde açmak bunlardan değildir.
+- **uMod / OxideMod** ([Terms of Use](https://oxidemod.com/legal/terms-of-use), 13 Aralık 2026): siteyi taramak ve veri madenciliği yasak, indirmek için 18 yaş şartı var; ekranda yazar. Aşağıdaki eski arama ucu hâlâ yanıt veriyor, ama belgelenmemiş; bu koşullara girmediğini gösteren bir şey yok.
 - Süzgeçlerin adresleri sitelerin kendi sayfalarından, elle seçilerek görüldü. Site değişirse yalnız süzgeç uygulanmaz.
 
 Paketteki eklentiler sırayla gösterilip sorulur. Ayar, resim, harita gibi öteki dosyalar eklenmez, sayısı söylenir. Paket diske açılmaz.

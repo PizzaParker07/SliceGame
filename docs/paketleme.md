@@ -11,6 +11,7 @@ Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. Depo herkese aç�
 | `[rust mac]` | Apple Silicon'da gerçek Rust sunucusu, Wine ile (`rust-mac.yml`) |
 | `[rust windows]` | Windows'ta gerçek Rust sunucusu, uzun hâliyle (aynı dosya) |
 | `[gecis]` | 0.4.0'ın gerçek kurulumundan yeni sürüme geçiş, Windows ve Mac (aynı dosya) |
+| `[tarayici]` | Uygulamanın içindeki eklenti sitesi, gerçek Mac ve Windows penceresinde (`tarayici.yml`) |
 | `[test]` | Uzun testler, Windows'ta |
 | `[test mac]` | Uzun testler, Windows'ta ve iki Mac'te |
 

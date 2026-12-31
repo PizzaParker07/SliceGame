@@ -208,6 +208,9 @@ impl Shell {
         {
             return offer;
         }
+        if self.browsing() {
+            return self.web_page(window, cx);
+        }
         let running = live
             .server()
             .is_some_and(|s| matches!(s.state, State::Running { .. }));

@@ -663,6 +663,7 @@ impl Shell {
             "enter" => {
                 // Aramada metin kalır; sonuçlar yazdıkça gelir.
                 if field == Field::Plugin {
+                    self.web_go(cx);
                     return;
                 }
                 let text = std::mem::take(text);
@@ -1740,7 +1741,7 @@ impl Render for Shell {
         };
         self.frame(blurred, scene, body, cx)
             .child(self.header(title, about, cx))
-            .child(self.dock(cx))
+            .children((!self.browsing()).then(|| self.dock(cx)))
             .children((live && self.page == Page::Settings).then(|| {
                 if self.wipes_open() {
                     self.wipes_back(cx)
@@ -1749,7 +1750,7 @@ impl Render for Shell {
                 }
             }))
             .children((live && self.page == Page::Players).then(|| self.people_tabs(cx)))
-            .children(self.notice())
+            .children(self.notice().filter(|_| !self.browsing()))
             .children(self.knock(cx))
             .child(self.corner(window, cx))
             .children((self.picker && self.page == Page::Map).then(|| self.server_menu(cx)))
