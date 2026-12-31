@@ -70,7 +70,11 @@ fn skin_and_hair(who: usize) -> (Color, Color) {
 /// Yalnız iç çamaşırıyla.
 fn bare(who: usize) -> Wear {
     let (skin, hair) = skin_and_hair(who);
-    let beard = if (who / 3) % 2 == 0 { Wear::BEARD } else { 0 };
+    let beard = if (who / 3).is_multiple_of(2) {
+        Wear::BEARD
+    } else {
+        0
+    };
     Wear {
         skin,
         hair,

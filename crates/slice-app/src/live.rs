@@ -651,7 +651,7 @@ impl Shell {
             let turn = (frame / 60) as usize;
             let next = || strolling.get(turn % strolling.len().max(1)).cloned();
             let (name, due) = match picked.filter(|_| looking) {
-                Some(name) if strolling.len() < 2 || turn % 3 != 0 => (Some(name), true),
+                Some(name) if strolling.len() < 2 || !turn.is_multiple_of(3) => (Some(name), true),
                 _ => (next(), !strolling.is_empty()),
             };
             if let (Some(name), true, false) = (name, due && frame.is_multiple_of(60), asked)
