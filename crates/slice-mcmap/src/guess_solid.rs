@@ -12,6 +12,7 @@ use crate::draw::BLOCKS;
 use crate::far;
 use crate::guess::{Area, Guess, Tree, band, corner, each_tree, terrain};
 use crate::numbers::State;
+use crate::overlay::{Pending, state};
 use crate::solid;
 use crate::surface::{Block, Chunk, Made};
 
@@ -47,7 +48,7 @@ pub fn guess_near(guess: &dyn Guess, atlas: &Atlas, world: World, x: i32, z: i32
     let ground = Ground::guess(guess, world, x, z)?;
     let palette = ground.palette();
     let chunks = std::array::from_fn(|i| Some(ground.chunk(i, &palette)));
-    let piece = solid::piece(&chunks, world, atlas)?;
+    let piece = solid::piece(&chunks, &Pending::default(), world, atlas)?;
     (!piece.solid.is_empty()).then_some(piece)
 }
 
@@ -91,23 +92,6 @@ impl Ground {
         });
         let sections = sections.filter(|made| made.blocks.iter().any(|b| *b != 0));
         Chunk::made(sections.collect(), palette, &biomes, World::Overworld)
-    }
-}
-
-/// "leaves[persistent=true]" → ad alanlı durum.
-fn state(text: &str) -> State {
-    let (name, props) = text.split_once('[').unwrap_or((text, ""));
-    let props = props.trim_end_matches(']').split(',');
-    let name = match name.contains(':') {
-        true => name.to_owned(),
-        false => format!("minecraft:{name}"),
-    };
-    State {
-        name,
-        props: props
-            .filter_map(|prop| prop.split_once('='))
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
-            .collect(),
     }
 }
 

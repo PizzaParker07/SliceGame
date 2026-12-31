@@ -271,7 +271,15 @@ impl Viewer {
     /// Parçayı koyar ya da yeniler. Dünyada olmayan yer için boş parça ver, bir daha istenmesin.
     pub fn put(&self, x: i32, z: i32, piece: Piece) {
         lock(&self.shared).loaded.near.entry((x, z)).or_insert(None);
-        self.order(move |s| s.queue.push_back(((x, z), piece)));
+        self.order(move |s| {
+            // Ekranda eskisi duran parça yenilerin önüne geçer; bekleyen eski hâli de atılır.
+            s.queue.retain(|(place, _)| *place != (x, z));
+            if s.renderer.has((x, z)) {
+                s.queue.push_front(((x, z), piece));
+            } else {
+                s.queue.push_back(((x, z), piece));
+            }
+        });
     }
 
     pub fn drop(&self, x: i32, z: i32) {

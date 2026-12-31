@@ -1315,6 +1315,10 @@ impl Renderer {
         self.shadows.cascades.clear();
     }
 
+    pub fn has(&self, place: Place) -> bool {
+        self.meshes.contains_key(&place)
+    }
+
     pub fn places(&self) -> impl Iterator<Item = Place> {
         self.meshes.keys().copied()
     }
