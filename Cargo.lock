@@ -2536,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "harita"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "image",
 ]
@@ -5600,7 +5600,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slice-3d"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytemuck",
  "glam",
@@ -5614,7 +5614,7 @@ dependencies = [
 
 [[package]]
 name = "slice-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -5632,7 +5632,7 @@ dependencies = [
 
 [[package]]
 name = "slice-map"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytemuck",
  "glam",
@@ -5642,7 +5642,7 @@ dependencies = [
 
 [[package]]
 name = "slice-mcmap"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "flate2",
  "png",
@@ -5652,7 +5652,7 @@ dependencies = [
 
 [[package]]
 name = "slice-proto"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5660,7 +5660,7 @@ dependencies = [
 
 [[package]]
 name = "slice-rustmap"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "png",
  "slice-proto",
@@ -5668,7 +5668,7 @@ dependencies = [
 
 [[package]]
 name = "slice-seed"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "flate2",
  "serde_json",
@@ -5678,7 +5678,7 @@ dependencies = [
 
 [[package]]
 name = "slice-service"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -10,6 +10,7 @@ use image::RgbaImage;
 use crate::{
     atlas,
     detail::Detail,
+    human,
     people::{self, Corner, Crowd, OUTFITS, TALL},
 };
 
@@ -26,6 +27,8 @@ struct Row {
     place: [f32; 4],
     pose: [f32; 4],
     look: [f32; 4],
+    /// Yalnız insan gövdesinde: renkler ve neler var ([`human::Wear`]).
+    wear: [[u32; 4]; 2],
 }
 
 /// Görünümün dizideki yeri. Resmi elde tutar ki adresi başka resme geçmesin.
@@ -35,9 +38,15 @@ struct Seat {
     used: bool,
 }
 
-/// Bir karede çizilecek satır aralıkları: kalın ve ince kollular, her birinde seçililer sonda.
+/// Gövde çeşitleri: kalın kollu, ince kollu, insan, uzaktaki insan. İlk ikisi küplüdür.
+const KINDS: usize = 4;
+const BLOCKY: usize = 2;
+/// Bundan uzaktaki insan seyrek örülmüş gövdeyle çizilir, metre.
+const FAR: f64 = 45.0;
+
+/// Bir karede çizilecek satır aralıkları: her çeşitte seçililer sonda.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Rows([(Range<u32>, Range<u32>); 2]);
+pub struct Rows([(Range<u32>, Range<u32>); KINDS]);
 
 impl Rows {
     pub fn is_empty(&self) -> bool {
@@ -45,18 +54,27 @@ impl Rows {
     }
 }
 
-pub struct Lines {
+/// Küplü ve insan gövdenin çizgileri.
+pub struct Lines([Line; 2]);
+
+struct Line {
     person: wgpu::RenderPipeline,
     ghost: wgpu::RenderPipeline,
     halo: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
 }
 
-pub struct Stage {
-    bodies: [wgpu::Buffer; 2],
-    indices: wgpu::Buffer,
-    /// Bir gövdenin sıra sayısı; ilk yarısı gövdenin kendisi, ikincisi dış katman.
+struct Body {
+    corners: wgpu::Buffer,
+    order: wgpu::Buffer,
+    /// Sıra sayısı ve dış katmansız hâli.
     count: u32,
+    inner: u32,
+}
+
+pub struct Stage {
+    /// Uzunca örülen insan gövdeleri ilk Rust oyuncusuyla gelir.
+    bodies: [Option<Body>; KINDS],
     rows: wgpu::Buffer,
     skins: wgpu::Texture,
     group: wgpu::BindGroup,
@@ -65,21 +83,34 @@ pub struct Stage {
     layout: wgpu::BindGroupLayout,
 }
 
-/// Kişilerin kaynakları; ortak bağlar `render.rs`'tekilerdir.
-pub fn sources(head: &str) -> [(&'static str, String); 2] {
+/// Kişilerin kaynakları; ortak bağlar `render.rs`'tekilerdir. Önce küplü, sonra insan gövde.
+pub fn sources(head: &str) -> [[(&'static str, String); 2]; 2] {
     let common = include_str!("shaders/common.wgsl");
     let read = include_str!("shaders/shadow_read.wgsl");
-    let pose = include_str!("shaders/people_pose.wgsl");
     let people = include_str!("shaders/people.wgsl");
     let shadow = include_str!("shaders/people_shadow.wgsl");
+    let of = |names: [&'static str; 2], pose: &str, paint: &str| {
+        [
+            (names[0], [head, common, read, pose, people, paint].concat()),
+            (names[1], [pose, shadow].concat()),
+        ]
+    };
     [
-        ("people", [head, common, read, pose, people].concat()),
-        ("people_shadow", [pose, shadow].concat()),
+        of(
+            ["people", "people_shadow"],
+            include_str!("shaders/people_pose.wgsl"),
+            include_str!("shaders/people_paint.wgsl"),
+        ),
+        of(
+            ["human", "human_shadow"],
+            include_str!("shaders/human_pose.wgsl"),
+            include_str!("shaders/human_paint.wgsl"),
+        ),
     ]
 }
 
-impl Stage {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+impl Body {
+    fn new(device: &wgpu::Device, corners: &[Corner], order: &[u32], inner: u32) -> Self {
         use wgpu::util::DeviceExt as _;
         let filled = |label, bytes: &[u8], usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -88,11 +119,31 @@ impl Stage {
                 usage,
             })
         };
-        let bodies = [false, true].map(people::body);
-        let quads = bodies[0].len() as u32 / 4;
-        let indices: Vec<u32> = (0..quads)
+        Self {
+            corners: filled("gövde", cast_slice(corners), wgpu::BufferUsages::VERTEX),
+            order: filled("gövde sırası", cast_slice(order), wgpu::BufferUsages::INDEX),
+            count: order.len() as u32,
+            inner,
+        }
+    }
+
+    fn blocky(device: &wgpu::Device, slim: bool) -> Self {
+        let corners = people::body(slim);
+        let order: Vec<u32> = (0..corners.len() as u32 / 4)
             .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i))
             .collect();
+        // İkinci yarı dış katmandır.
+        Self::new(device, &corners, &order, order.len() as u32 / 2)
+    }
+
+    fn human(device: &wgpu::Device, coarse: f32) -> Self {
+        let (corners, order) = human::body(coarse);
+        Self::new(device, &corners, &order, order.len() as u32)
+    }
+}
+
+impl Stage {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let skins = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("görünümler"),
             size: wgpu::Extent3d {
@@ -154,19 +205,12 @@ impl Stage {
             ],
         });
         let stage = Self {
-            count: indices.len() as u32,
-            bodies: bodies.map(|b| {
-                filled(
-                    "gövde",
-                    cast_slice::<Corner, u8>(&b),
-                    wgpu::BufferUsages::VERTEX,
-                )
-            }),
-            indices: filled(
-                "gövde sırası",
-                cast_slice(&indices),
-                wgpu::BufferUsages::INDEX,
-            ),
+            bodies: [
+                Some(Body::blocky(device, false)),
+                Some(Body::blocky(device, true)),
+                None,
+                None,
+            ],
             rows: rows_buffer(device, 64),
             free: (OUTFITS as u32..OUTFITS as u32 + SKINS).rev().collect(),
             seats: HashMap::new(),
@@ -243,13 +287,20 @@ impl Stage {
         for seat in self.seats.values_mut() {
             seat.used = false;
         }
-        let mut lists: [[Vec<Row>; 2]; 2] = Default::default();
+        let mut lists: [[Vec<Row>; 2]; KINDS] = Default::default();
         for walker in crowd.iter() {
             let person = &walker.person;
-            let layer = self.layer(queue, person.id, person.skin.as_ref());
+            let away = walker.at.distance_squared(eye);
+            let (kind, layer) = match &person.wear {
+                Some(_) => (BLOCKY + usize::from(away > FAR * FAR), 0),
+                None => (
+                    usize::from(person.slim),
+                    self.layer(queue, person.id, person.skin.as_ref()),
+                ),
+            };
             let low = walker.at - DVec3::new(1.0, 0.2, 1.0);
             let high = walker.at + DVec3::new(1.0, TALL + 0.3, 1.0);
-            if !sees(low, high) && walker.at.distance_squared(eye) > 80.0 * 80.0 {
+            if !sees(low, high) && away > 80.0 * 80.0 {
                 continue;
             }
             let at: Vec3 = (walker.at - anchor).as_vec3();
@@ -257,7 +308,7 @@ impl Stage {
             // Herkes aynı anda nefes almasın.
             let own = (person.id % 97) as f32 * 1.7;
             let picked = f32::from(u8::from(person.picked));
-            lists[usize::from(person.slim)][usize::from(person.picked)].push(Row {
+            lists[kind][usize::from(person.picked)].push(Row {
                 place: at.extend(walker.yaw as f32).into(),
                 pose: [
                     walker.phase as f32,
@@ -266,7 +317,13 @@ impl Stage {
                     time + own,
                 ],
                 look: Vec4::new(layer as f32, sky, lamp, picked).into(),
+                wear: person.wear.map_or([[0; 4]; 2], |w| w.row()),
             });
+        }
+        for (kind, coarse) in [(BLOCKY, 1.0), (BLOCKY + 1, 2.4)] {
+            if lists[kind].iter().any(|l| !l.is_empty()) && self.bodies[kind].is_none() {
+                self.bodies[kind] = Some(Body::human(device, coarse));
+            }
         }
         let free = &mut self.free;
         self.seats.retain(|_, seat| {
@@ -297,22 +354,21 @@ impl Stage {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         rows: &Rows,
+        (lines, line): (&Lines, fn(&Line) -> &wgpu::RenderPipeline),
         inner_only: bool,
         picked_only: bool,
     ) {
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(1, self.rows.slice(..));
-        let count = if inner_only {
-            self.count / 2
-        } else {
-            self.count
-        };
-        for (body, (all, picked)) in self.bodies.iter().zip(&rows.0) {
+        for (kind, (body, (all, picked))) in self.bodies.iter().zip(&rows.0).enumerate() {
             let who = if picked_only { picked } else { all };
-            if !who.is_empty() {
-                pass.set_vertex_buffer(0, body.slice(..));
-                pass.draw_indexed(0..count, 0, who.clone());
-            }
+            let Some(body) = body.as_ref().filter(|_| !who.is_empty()) else {
+                continue;
+            };
+            pass.set_pipeline(line(&lines.0[usize::from(kind >= BLOCKY)]));
+            pass.set_index_buffer(body.order.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_vertex_buffer(0, body.corners.slice(..));
+            let count = if inner_only { body.inner } else { body.count };
+            pass.draw_indexed(0..count, 0, who.clone());
         }
     }
 
@@ -320,18 +376,14 @@ impl Stage {
     /// gelir ki kimse kendi kolunun arkasında kalmış sayılmasın.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, lines: &Lines, rows: &Rows) {
         pass.set_bind_group(1, &self.group, &[]);
-        pass.set_pipeline(&lines.ghost);
-        self.bodies(pass, rows, true, false);
+        self.bodies(pass, rows, (lines, |l| &l.ghost), true, false);
         // Çizgi kişiden önce: gövdenin üstüne düşen kısmını kişi örter, yalnızca dış hat kalır.
-        pass.set_pipeline(&lines.halo);
-        self.bodies(pass, rows, true, true);
-        pass.set_pipeline(&lines.person);
-        self.bodies(pass, rows, false, false);
+        self.bodies(pass, rows, (lines, |l| &l.halo), true, true);
+        self.bodies(pass, rows, (lines, |l| &l.person), false, false);
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, lines: &Lines, rows: &Rows) {
-        pass.set_pipeline(&lines.shadow);
-        self.bodies(pass, rows, true, false);
+        self.bodies(pass, rows, (lines, |l| &l.shadow), true, false);
     }
 
     /// `shared`: karenin ve gölgelerin bağ düzenleri; `matrix`: ışığın dizeyi.
@@ -343,7 +395,21 @@ impl Stage {
         [globals, shadow, matrix]: [&wgpu::BindGroupLayout; 3],
         [light, depth]: [wgpu::TextureFormat; 2],
     ) -> Lines {
-        let [people, caster] = sources(head).map(|(label, source)| {
+        let layouts = ([globals, shadow, matrix], [light, depth]);
+        Lines(sources(head).map(|sources| self.line(device, sources, detail, layouts)))
+    }
+
+    fn line(
+        &self,
+        device: &wgpu::Device,
+        sources: [(&'static str, String); 2],
+        detail: &Detail,
+        ([globals, shadow, matrix], [light, depth]): (
+            [&wgpu::BindGroupLayout; 3],
+            [wgpu::TextureFormat; 2],
+        ),
+    ) -> Line {
+        let [people, caster] = sources.map(|(label, source)| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -364,7 +430,17 @@ impl Stage {
             shader_location: location,
         };
         let corner = [attribute(0, 0), attribute(1, 16)];
-        let row = [attribute(2, 0), attribute(3, 16), attribute(4, 32)];
+        let number = |location, offset| wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32x4,
+            ..attribute(location, offset)
+        };
+        let row = [
+            attribute(2, 0),
+            attribute(3, 16),
+            attribute(4, 32),
+            number(5, 48),
+            number(6, 64),
+        ];
         let buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Corner>() as u64,
@@ -438,7 +514,7 @@ impl Stage {
             coverage: fragment == Some("fs_ghost"),
         };
         // Derinlik terstir: `Greater` öndeki, `Less` bir şeyin arkasında kalan.
-        Lines {
+        Line {
             person: build(kind(
                 "vs_person",
                 Some("fs_person"),

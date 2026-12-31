@@ -497,6 +497,12 @@ impl Shell {
         let picked = picked
             .and_then(|i| self.player_id(i))
             .map(SharedString::from);
+        let strolling: Vec<SharedString> = if self.on_rust() && self.deep().is_some() {
+            let ids = self.online().filter_map(|i| self.player_id(i));
+            ids.map(SharedString::from).collect()
+        } else {
+            Vec::new()
+        };
         if self.wipes_open() && self.wipes_tick() {
             cx.notify();
         }
@@ -648,7 +654,14 @@ impl Shell {
                 }
             }
             let asked = live.waits.values().any(|w| matches!(w, Wait::Inventory(_)));
-            if let (Some(name), true, false) = (picked, looking && frame.is_multiple_of(60), asked)
+            // 3B'de herkes giydikleriyle görünür: seçili kimse yoksa sırayla sorulur.
+            let turn = (frame / 60) as usize;
+            let next = || strolling.get(turn % strolling.len().max(1)).cloned();
+            let (name, due) = match picked.filter(|_| looking) {
+                Some(name) if strolling.len() < 2 || !turn.is_multiple_of(3) => (Some(name), true),
+                _ => (next(), !strolling.is_empty()),
+            };
+            if let (Some(name), true, false) = (name, due && frame.is_multiple_of(60), asked)
                 && let Some(server) = live.current.clone()
             {
                 let ask = Ask::Inventory {

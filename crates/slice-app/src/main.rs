@@ -45,6 +45,7 @@ mod store;
 mod tiles;
 mod typing;
 mod ui;
+mod wear;
 mod web;
 mod webview;
 mod wipe;

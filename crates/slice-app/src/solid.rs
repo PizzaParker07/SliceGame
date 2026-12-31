@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, Context, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, ScrollEvent, SharedString, Window, div, prelude::*, px,
 };
-use slice_3d::{Person, Quality, Size, Steer, Viewer, World as Sky};
+use slice_3d::{DVec3, Person, Pose, Quality, Size, Steer, Viewer, World as Sky};
 use slice_proto::{Ask, ServerId, Textures, Tile, World, solid::Piece};
 
 use crate::{
@@ -497,7 +497,7 @@ impl Shell {
             if !person.placed || WORLDS[person.dim] != deep.world {
                 continue;
             }
-            // Rust'ta görünüm dosyası yoktur, gövde sade kıyafetlidir.
+            // Rust'ta görünüm dosyası yoktur; gövde giydikleriyle çizilir.
             let skin = (!rust)
                 .then(|| deep.skin_of(&live.link, &person.name, turn))
                 .flatten();
@@ -510,6 +510,7 @@ impl Shell {
             };
             let skin = skin.map(|s| s.0);
             people.push(Person {
+                wear: rust.then(|| crate::wear::of(person)),
                 id: i as u64,
                 track: person.track.clone(),
                 slim,
@@ -518,6 +519,27 @@ impl Shell {
             });
         }
         deep.viewer.set_people(people);
+    }
+
+    /// 3B'de tıklanan oyuncunun yanına süzülür. Zaten yakınsa yalnız ona döner.
+    pub fn visit(&self, i: usize) {
+        let Some(deep) = self.deep().filter(|d| d.picture.is_some()) else {
+            return;
+        };
+        let (Some([x, y, z]), Some(from)) = (deep.viewer.person_at(i as u64), deep.viewer.pose())
+        else {
+            return;
+        };
+        let far = from.distance > 30.0;
+        deep.viewer.glide(
+            Pose {
+                pivot: DVec3::new(x, y + 1.1, z),
+                pitch: if far { 0.34 } else { from.pitch },
+                distance: if far { 7.0 } else { from.distance },
+                ..from
+            },
+            if far { 1.6 } else { 0.6 },
+        );
     }
 
     /// Oyuncunun simgesinin yeri: 3B'de gövdenin başının üstü, haritada durduğu yer.

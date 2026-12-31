@@ -73,3 +73,10 @@ fn posed(j: Joint, grow: f32) -> Posed {
     out.normal = vec3(n.x * c - n.z * s, n.y, n.x * s + n.z * c);
     return out;
 }
+
+fn detail_of(j: Joint) -> vec4<f32> {
+    return vec4(j.skin.xy / 64.0, 0.0, 0.0);
+}
+
+fn wear_of(j: Joint) -> vec4<u32> { return vec4(0u); }
+fn kit_of(j: Joint) -> vec4<u32> { return vec4(0u); }

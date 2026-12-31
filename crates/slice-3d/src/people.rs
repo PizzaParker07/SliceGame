@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 use glam::DVec3;
 use image::{Rgba, RgbaImage};
 
-use crate::track::Track;
+use crate::{human::Wear, track::Track};
 
 /// Haritada gösterilecek bir oyuncu.
 #[derive(Clone, Debug)]
@@ -20,6 +20,8 @@ pub struct Person {
     pub skin: Option<Arc<RgbaImage>>,
     /// Kollar 3 piksel (Alex'in gövdesi).
     pub slim: bool,
+    /// Rust oyuncusu: insan gövdesi ve üstündekiler. Varsa `skin` ve `slim`'e bakılmaz.
+    pub wear: Option<Wear>,
     /// Seçili: çevresine parlak çizgi çekilir.
     pub picked: bool,
 }
@@ -33,6 +35,7 @@ impl PartialEq for Person {
         };
         same_skin
             && (self.id, self.slim, self.picked) == (other.id, other.slim, other.picked)
+            && self.wear == other.wear
             && self.track == other.track
     }
 }
@@ -509,6 +512,7 @@ mod tests {
                 id,
                 track: Track::new(at, None, self.now),
                 skin: None,
+                wear: None,
                 slim: false,
                 picked: false,
             }

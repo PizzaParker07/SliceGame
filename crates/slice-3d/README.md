@@ -15,7 +15,8 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 | `viewer.rs` | Arayüzün gördüğü yüz, çizim döngüsü |
 | `camera.rs` | Uçma, dönme, takip, iniş; ekran ile dünya arası |
 | `guard.rs` | Kamera yerin içine girmesin: üstüne kalkma, önüne gelme, duvarda kayma |
-| `people.rs`, `crowd.rs` | Oyuncular: gövde, yürüyüş; ekran kartı tarafı |
+| `people.rs`, `crowd.rs` | Oyuncular: Minecraft gövdesi, yürüyüş; ekran kartı tarafı |
+| `human.rs` | Rust oyuncusu: kodla örülen insan gövdesi, giydikleri (`Wear`) |
 | `scene.rs` | Köşeleri paketleme, çizim öbekleri, imleç için dolu bloklar |
 | `render.rs`, `shaders/` | Ekran kartı geçişleri |
 | `shadow.rs`, `sky.rs`, `detail.rs`, `atlas.rs` | Gölge basamakları, hava, kalite, atlasın küçük kopyaları |
@@ -32,7 +33,7 @@ Resimlerdeki dünya ve dokular `examples/demo` içinde üretilir; oyuna ait bir 
 ![Sıra](ornekler/oyuncular.jpg)
 ![Köy](ornekler/oyuncular-koy.jpg)
 
-- `set_people(liste)`: gövde oyunun ölçüsünde (1,8 blok), kendi 64×64 görünümü ve dış katmanıyla. Görünümü olmayana kodla çizilen sekiz sade kıyafetten biri düşer.
+- `set_people(liste)`: gövde oyunun ölçüsünde (1,8 blok), kendi 64×64 görünümü ve dış katmanıyla. Görünümü olmayana kodla çizilen sekiz sade kıyafetten biri düşer. `wear` verilen kişi insan gövdesiyle çizilir (Rust); örneği `insan` adıyla: `… --example oyuncular -- <klasör> insan`.
 - Konum bir iki saniyede bir gelse de yürüyüş aralıksızdır. 8 bloktan uzak **ve** saniyede 9 bloktan hızlı sıçrama ışınlanmadır: yalnızca uzaklığa bakılsa iki saniyede bir bildirilen koşucu da ışınlanırdı.
 - Bloğun arkasında kalan yarı saydam siluetle görünür; `picked` olanın çevresinde açık bir çizgi vardır.
 - Hepsi tek gövdenin çoğaltılmasıdır. Gölgeleri ayrı, küçük bir haritadadır; dünyanın gölgesi yürüyen biri yüzünden yeniden çizilmez.
