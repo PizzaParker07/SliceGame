@@ -321,7 +321,7 @@ pub struct WipeParts {
 
 /// Dünya silinince hangi haritayla açılsın.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "maps", rename_all = "snake_case")]
+#[serde(tag = "next", rename_all = "snake_case")]
 pub enum WipeMaps {
     Same,
     /// `size` yoksa boy aynı kalır.
