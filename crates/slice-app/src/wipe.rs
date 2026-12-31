@@ -66,7 +66,7 @@ fn shift(plan: &mut WipePlan, steps: i32) {
 }
 
 /// "7 Ocak Perşembe, 20.00"
-fn when(at: &Zoned) -> String {
+pub fn when(at: &Zoned) -> String {
     let day = DAYS[at.weekday().to_monday_zero_offset() as usize];
     let month = MONTHS[at.month() as usize - 1];
     format!(

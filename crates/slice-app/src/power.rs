@@ -54,6 +54,7 @@ impl Shell {
                 .size(px(48.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.power = (this.power != Some(power)).then_some(power);
+                    this.pulse = None;
                     cx.notify();
                 }))
         };
@@ -79,6 +80,7 @@ impl Shell {
         }
         let body = match self.power {
             Some(power) => self.power_ask(power, cx),
+            None if self.pulse.is_some() => return None,
             None => self.countdown(cx)?,
         };
         let place = div()
@@ -159,7 +161,12 @@ impl Shell {
     /// Yaklaşan yeniden başlatma.
     fn countdown(&self, cx: &mut Context<Self>) -> Option<Div> {
         let at = self.live.as_ref()?.server()?.restart_at_ms?;
-        let ms = at.checked_sub(now_ms()).filter(|ms| *ms < SOON_MS)?;
+        let text = match at.checked_sub(now_ms()) {
+            Some(ms) if ms >= SOON_MS => return None,
+            Some(ms) => format!("{} sonra yeniden başlar", left(ms)),
+            // Yedek ya da kurulum sürüyor; servis bitmesini bekliyor.
+            None => "Süren iş bitince yeniden başlar".into(),
+        };
         Some(
             self.glass(22.)
                 .relative()
@@ -170,7 +177,7 @@ impl Shell {
                 .pr(px(9.))
                 .py(px(9.))
                 .child(div().relative().child(icon("timer", 22., c(AMBER))))
-                .child(bold(16., format!("{} sonra yeniden başlar", left(ms))).relative())
+                .child(bold(16., text).relative())
                 .child(
                     pill("restart-cancel", "Vazgeç", white(0.16), gpui::white())
                         .relative()

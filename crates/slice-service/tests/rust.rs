@@ -2205,3 +2205,150 @@ async fn a_server_can_be_for_this_computer_only() {
     b.until(&mine, settled).await;
     assert_eq!(read(&b, &mine).await, (Some(true), false));
 }
+
+fn restarts(warn: &[u32], message: &str) -> RestartPlan {
+    RestartPlan {
+        days: Vec::new(),
+        times: vec![(4, 0), (16, 0)],
+        warn: warn.into(),
+        message: message.into(),
+    }
+}
+
+/// Konsola düşen, içinde bu söz geçen satırlar.
+async fn said(b: &Bench, id: &ServerId, word: &str) -> Vec<String> {
+    let lines = b.lines(id).await.into_iter().map(|line| line.text);
+    lines.filter(|text| text.contains(word)).collect()
+}
+
+#[tokio::test]
+async fn a_planned_restart_is_counted_down_and_done_once() {
+    const MINUTE: u64 = 60_000;
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let set = |plan| Ask::PlanRestarts {
+        server: id.clone(),
+        plan,
+    };
+    let bad = RestartPlan {
+        times: Vec::new(),
+        ..restarts(&[], "")
+    };
+    assert!(b.service.answer(set(Some(bad))).await.is_err());
+    let plan = restarts(&[10, 1], "Ara: {dakika} dakika \"@a\"");
+    b.service.answer(set(Some(plan.clone()))).await.unwrap();
+    let at = b.view(&id).restart_at_ms.unwrap();
+    assert_eq!(b.view(&id).restarts, Some(plan));
+
+    // Kapalı sunucu açılmaz, kaçan sonradan yapılmaz.
+    b.service.restarts_due(at + 1000);
+    assert_eq!(b.view(&id).state, State::Stopped);
+    let at = b.view(&id).restart_at_ms.unwrap();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    b.service.restarts_due(at + 5 * MINUTE);
+    assert!(matches!(b.view(&id).state, State::Running { .. }));
+    assert!(b.view(&id).restart_at_ms.unwrap() > at);
+
+    let at = b.view(&id).restart_at_ms.unwrap();
+    for left in [60 * MINUTE, 10 * MINUTE, 9 * MINUTE, 8 * MINUTE] {
+        b.service.restarts_due(at - left);
+    }
+    b.line(&id, "Ara: 10 dakika '@a'").await;
+    b.service.restarts_due(at - MINUTE);
+    b.line(&id, "Ara: 1 dakika").await;
+    b.service.restarts_due(at - 3000);
+    b.line(&id, "Ara: 3 saniye").await;
+    let all: Vec<_> = said(&b, &id, "Ara: ").await;
+    assert_eq!(all.len(), 3, "{all:?}");
+
+    let mut events = b.service.events();
+    b.service.restarts_due(at);
+    b.service.restarts_due(at + 500);
+    let mut states = Vec::new();
+    let again = async {
+        loop {
+            if let Ok(Event::Server { server }) = events.recv().await {
+                states.push(server.state.clone());
+                if matches!(server.state, State::Running { .. }) && states.len() > 2 {
+                    return;
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), again)
+        .await
+        .unwrap();
+    assert!(states.contains(&State::Stopping) && states.contains(&State::Stopped));
+    assert!(b.read(&id, "kayit.txt").contains("server.save"));
+    let next = b.view(&id).restart_at_ms.unwrap();
+    assert!(next > at);
+
+    // Bu seferki atlanır, plan durur.
+    b.service.restarts_due(next - 5 * MINUTE);
+    b.line(&id, "Ara: 5 dakika").await;
+    let cancel = Ask::CancelRestart { server: id.clone() };
+    b.service.answer(cancel).await.unwrap();
+    b.line(&id, "iptal edildi").await;
+    let later = b.view(&id).restart_at_ms.unwrap();
+    assert!(later > next && b.view(&id).restarts.is_some());
+    b.service.restarts_due(next);
+    assert!(matches!(b.view(&id).state, State::Running { .. }));
+
+    // Sayarken kullanıcı kapatırsa o sefer biter; yeniden açınca kaldığı yerden sürmez.
+    b.service.restarts_due(later - 5 * MINUTE);
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    b.service.restarts_due(later - 4 * MINUTE);
+    assert!(b.view(&id).restart_at_ms.unwrap() > later);
+
+    b.service.answer(set(None)).await.unwrap();
+    let view = b.view(&id);
+    assert_eq!((view.restarts, view.restart_at_ms), (None, None));
+}
+
+#[tokio::test]
+async fn a_restart_waits_for_the_backup() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let soon = |minutes| Ask::RestartIn {
+        server: id.clone(),
+        minutes,
+    };
+    assert!(b.service.answer(soon(5)).await.is_err(), "kapalı");
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(b.service.answer(soon(0)).await.is_err());
+    b.service.answer(soon(30)).await.unwrap();
+    let at = b.view(&id).restart_at_ms.unwrap();
+    b.service.restarts_due(at - 30 * 60_000 + 500);
+    b.line(&id, "Sunucu 30 dakika sonra yeniden").await;
+
+    fs::create_dir_all(b.folder(&id).join("server/dunya")).unwrap();
+    let back_up = Ask::BackUp { server: id.clone() };
+    b.service.answer(back_up).await.unwrap();
+    b.service.restarts_due(at);
+    b.service.restarts_due(at + 90_000);
+    assert!(matches!(b.view(&id).state, State::Running { .. }));
+    assert_eq!(b.view(&id).restart_at_ms, Some(at), "hâlâ bekliyor");
+    b.line(&id, "süren iş bitince").await;
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(said(&b, &id, "süren iş bitince").await.len(), 1);
+
+    // İş bitti: oyunculara yeniden süre tanınır.
+    let free = at + 100_000;
+    b.service.restarts_due(free);
+    assert_eq!(b.view(&id).restart_at_ms, Some(free + 60_000));
+    b.service.restarts_due(free + 1000);
+    b.line(&id, "Sunucu 1 dakika sonra").await;
+    b.service.restarts_due(free + 60_000);
+    assert_eq!(b.view(&id).state, State::Stopping);
+    b.until(&id, |s| *s == State::Stopped).await;
+    b.until(&id, |s| matches!(s, State::Running { .. })).await;
+    assert_eq!(b.view(&id).restart_at_ms, None);
+
+    // Elle istenen de bırakılır.
+    b.service.answer(soon(5)).await.unwrap();
+    let cancel = || Ask::CancelRestart { server: id.clone() };
+    b.service.answer(cancel()).await.unwrap();
+    assert_eq!(b.view(&id).restart_at_ms, None);
+    assert!(b.service.answer(cancel()).await.is_err());
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}

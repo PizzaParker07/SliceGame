@@ -5,6 +5,8 @@ use gpui::{
     PinchEvent, ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
 };
 
+use slice_proto::AlarmKind;
+
 use crate::{
     data::DIMS,
     icons::icon,
@@ -36,6 +38,7 @@ impl Shell {
                     if matches!(this.grab.take(), Some(Grab::Map { moved, .. }) if moved < 5.0) {
                         this.selected = None;
                         this.power = None;
+                        this.pulse = None;
                         this.follow = false;
                         cx.notify();
                     }
@@ -66,6 +69,7 @@ impl Shell {
             )
             .children(self.numbers(cx))
             .children(self.power_card(cx))
+            .children(self.pulse_card(cx))
             .when(self.charted(), |d| d.child(self.zoom(cx)))
             .children(self.card(cx))
             .children(self.state_card(cx))
@@ -323,13 +327,22 @@ impl Shell {
 
     pub fn numbers(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let item = |value: String, label: &'static str| {
+            let mark = match label {
+                "TPS" | "Kare/sn" => self.alarm_mark(AlarmKind::Speed),
+                "Bellek" => self.alarm_mark(AlarmKind::Memory),
+                _ => None,
+            };
             div()
                 .relative()
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
                         .text_size(px(25.))
                         .line_height(px(28.))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .children(mark)
                         .child(value),
                 )
                 .child(soft(13., label))
@@ -374,11 +387,28 @@ impl Shell {
                 .gap(px(26.))
                 .h(px(84.))
                 .px(px(24.))
-                .children(
-                    values
-                        .into_iter()
-                        .flatten()
-                        .map(|(v, label)| item(v, label)),
+                .child(
+                    div()
+                        .id("pulse")
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(26.))
+                        .when(self.live.is_some(), |d| {
+                            d.cursor_pointer()
+                                .taps()
+                                .tooltip(tip("Geçmişi ve uyarılar"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_pulse();
+                                    cx.notify();
+                                }))
+                        })
+                        .children(
+                            values
+                                .into_iter()
+                                .flatten()
+                                .map(|(v, label)| item(v, label)),
+                        ),
                 )
                 .children(self.power_buttons(cx)),
         )

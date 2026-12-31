@@ -615,6 +615,7 @@ impl Service {
             record.installed.clone_from(&mine.installed);
             // Yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
             record.wipe_plan.clone_from(&mine.wipe_plan);
+            record.upkeep.clone_from(&mine.upkeep);
             (record.wipe_at, record.wipes) = (mine.wipe_at, mine.wipes);
         }
         let installed = record
