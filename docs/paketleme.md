@@ -92,7 +92,7 @@ cargo build --release -p slice-app -p slice-service
 python3 tools/paket/duman.py target/release/slicegame goruntu.png
 ```
 
-`tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta bir önceki sürümle, sunucu kapalıyken ve açıkken yapar; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
+`tools/paket/gecis.py`, eski servis çalışırken açılan yeni uygulamanın onun yerine geçtiğini dener. Actions bunu Windows'ta ve Apple Silicon Mac'te 0.4.0 ve 0.5.0 ile, sunucu kapalıyken ve açıkken yapar; o sunucu bizim `fake_paper`'ımızdır, içinde Minecraft yoktur.
 
 `tools/paket/gecis_rust.py`, 0.4.0'ın servisine gerçek bir Rust sunucusu kurdurur, oynanmış gibi doldurur (dünya, yetkili, ayarlar, wipe takvimi, yeniden başlatma planı, Carbon ve eklenti, yedek) ve yanına bir Paper sunucusu koyar (EULA onaylanmaz, açılmaz). Yeni sürüm yerine geçince bütün dosyaların bire bir durduğunu, plan ve ayarların taşındığını, aynı dünyanın açıldığını ve eski yedeğe dönülebildiğini görür. Burada GitHub kapalıysa `--carbonsuz`.
 
@@ -102,9 +102,11 @@ python3 tools/paket/duman.py target/release/slicegame goruntu.png
 
 `tools/paket/tohum.py`, tohumu yazılı bir Paper sunucusunu yalnız kurar ve hiç açılmadan tohum haritasının geldiğini dener. EULA onaylanmaz.
 
+`tools/paket/tarayici.py`, eklenti sitesini paketteki programın gerçek penceresinde dener: arama, `.exe` engeli, gizlenip geri gelme, oturum silme, `.cs` ve onay kartı; Windows'ta bir de WebView2 yokmuş gibi. `[paket]` koşusunda paketle, `[tarayici]` ile hata ayıklama derlemesiyle çalışır.
+
 ## Lisanslar
 
-`tools/paket/lisanslar.py <hedef> target/LISANSLAR.txt`, o hedefte programlara derlenen crate'lerin, tohum haritasının (cubiomes), simgelerin ve yazı tiplerinin lisans metinlerini toplar; paket bu dosyayı içerir (Mac'te `Contents/Resources`). İzin verilen listede olmayan lisans (GPL, AGPL, bilinmeyen) derlemeyi düşürür. Metnini paketine koymamış crate'ler için lisansın bilinen metni, yazarlarının adıyla yazılır.
+`tools/paket/lisanslar.py <hedef> target/LISANSLAR.txt`, o hedefte programlara derlenen crate'lerin, tohum haritasının (cubiomes), simgelerin ve yazı tiplerinin lisans metinlerini toplar; paket bu dosyayı içerir (Mac'te `Contents/Resources`). İzin verilen listede olmayan lisans (GPL, AGPL, bilinmeyen) derlemeyi düşürür. Metnini paketine koymamış crate'ler için lisansın bilinen metni, yazarlarının adıyla yazılır. Windows paketindeki WebView2 yükleyicisi Microsoft'undur; BSD metni (`WEBVIEW2-LISANS.txt`, NuGet paketinden) eklenir.
 
 ## Simge
 

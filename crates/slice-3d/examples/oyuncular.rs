@@ -2,7 +2,8 @@
 //!
 //! `cargo run -p slice-3d --example oyuncular -- <klasör> [ad...]`
 //!
-//! `SAYI=50` hız ölçer: o kadar kişi yürürken ve hiç kimse yokken ortanca kare süresi.
+//! `SAYI=50` hız ölçer: o kadar kişi yürürken ve hiç kimse yokken ortanca kare süresi. Adlarda
+//! `insan` varsa kişiler giyinik Rust oyuncularıdır.
 
 mod demo;
 
@@ -159,7 +160,12 @@ fn main() {
     };
 
     if let Some(count) = std::env::var("SAYI").ok().and_then(|n| n.parse().ok()) {
-        measure(&viewer, count, &person);
+        let human = names.iter().any(|n| n == "insan");
+        let wears = survivors();
+        measure(&viewer, count, &|id, x, z, yaw| Person {
+            wear: human.then(|| wears[id as usize % wears.len()]),
+            ..person(id, x, z, yaw)
+        });
         return;
     }
 

@@ -66,6 +66,8 @@ def main() -> None:
         files = {name.split("/", 1)[1] for name in files if not name.endswith("/")}
         wanted = MAC if "Contents/Info.plist" in files else WINDOWS
         print("dosyalar:", *sorted(files))
+        whole = sum(one.file_size for one in package.infolist())
+        print(f"boy: {Path(sys.argv[1]).stat().st_size / 1e6:.1f} MB, açılınca {whole / 1e6:.1f} MB")
         # Beklenen liste bunları zaten dışarıda bırakır; liste değişirse de girmesinler.
         for name in files:
             low = name.lower()

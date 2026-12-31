@@ -62,6 +62,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Geçiş denemesi eski sürümleri derler.
+          fetch-depth: 0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -97,6 +99,49 @@ jobs:
       - name: Tohum haritası
         if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[paket silicon]') }}
         run: python3 tools/paket/tohum.py target/deneme/SliceGame.app/Contents/MacOS/slice-service target/goruntu/tohum.png
+      # Paketteki programın içinde eklenti sitesi. Gerçek siteler yalnız bir Mac'te açılır.
+      - name: Eklenti sitesi
+        if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[paket silicon]') }}
+        timeout-minutes: 15
+        run: python3 tools/paket/tarayici.py ${{ matrix.name == 'intel' && '--yerel' || '' }} target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/tarayici
+      # Kullanıcıda olabilecek sürümlerden (0.4.0, 0.5.0) geçiş, sunucu kapalıyken ve açıkken.
+      # `fake_paper` bizim sahte sunucumuzdur, içinde Minecraft yoktur.
+      - name: Önceki sürümleri derle
+        if: ${{ !cancelled() && matrix.name == 'apple-silicon' && !contains(github.event.head_commit.message, '[paket silicon]') }}
+        shell: bash
+        run: |
+          for old in 0.4.0=070fcb2cd5745aed62a66cc6e9540cde9a51ec8d 0.5.0=33e1c2b9b1a24b0b91829e4fb998a08cb0cd677e; do
+            to=target/eski/${old%=*}
+            # Önbellekten önceki koşunun kaynağı gelmiş olabilir.
+            rm -rf target/onceki-kaynak "$to" && git worktree prune
+            git worktree add --detach target/onceki-kaynak "${old#*=}"
+            cargo build --locked -p slice-service --bins --examples --manifest-path target/onceki-kaynak/Cargo.toml --target-dir target/onceki
+            mkdir -p "$to"
+            cp target/onceki/debug/slice-service target/onceki/debug/examples/fake_paper "$to"
+          done
+      - name: Önceki sürümlerden geçiş
+        if: ${{ !cancelled() && matrix.name == 'apple-silicon' && !contains(github.event.head_commit.message, '[paket silicon]') }}
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          for old in 0.4.0 0.5.0; do
+            echo "== $old, sunucu kapalı"
+            "$py" tools/paket/gecis.py target/eski/$old/slice-service target/deneme/SliceGame.app/Contents/MacOS/slicegame
+            echo "== $old, sunucu açık"
+            "$py" tools/paket/gecis.py target/eski/$old/slice-service target/deneme/SliceGame.app/Contents/MacOS/slicegame target/eski/$old/fake_paper target/goruntu/eski-surum-$old.png
+          done
+      # İnsan gövdeli Rust oyuncuları ve küplü gövde; 50 kişiyle kare süresi. Görüntüye gözle bakılır.
+      - name: 3B oyuncular
+        if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[paket silicon]') }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          to=target/goruntu/oyuncular
+          rm -rf $to && mkdir -p $to
+          cargo run --release --locked -p slice-3d --example oyuncular -- $to insan
+          cargo run --release --locked -p slice-3d --example oyuncular -- $to sira koy
+          { echo "küplü gövde"; SAYI=50 cargo run --release --locked -q -p slice-3d --example oyuncular -- $to
+            echo "insan gövdesi"; SAYI=50 cargo run --release --locked -q -p slice-3d --example oyuncular -- $to insan; } | tee $to/sure.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -137,7 +182,7 @@ jobs:
     name: Linux'ta derlenen paket, Mac'te
     needs: capraz
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,6 +200,11 @@ jobs:
       - name: Duman denemesi
         if: ${{ !cancelled() }}
         run: python3 tools/paket/duman.py target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/pencere.png
+      # Buradaki WebKit çağrıları Mac'te değil, bizim listemizden bağlandı.
+      - name: Eklenti sitesi
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: python3 tools/paket/tarayici.py --yerel target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/tarayici
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -227,6 +277,22 @@ jobs:
       - name: Tohum haritası
         if: ${{ !cancelled() }}
         run: python tools/paket/tohum.py target/deneme/SliceGame/slice-service.exe target/goruntu/tohum.png
+      - name: Eklenti sitesi
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: python tools/paket/tarayici.py target/deneme/SliceGame/slicegame.exe target/goruntu/tarayici
+      # İnsan gövdeli Rust oyuncuları ve küplü gövde; 50 kişiyle kare süresi. Görüntüye gözle bakılır.
+      - name: 3B oyuncular
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          to=target/goruntu/oyuncular
+          rm -rf $to && mkdir -p $to
+          cargo run --release --locked -p slice-3d --example oyuncular -- $to insan
+          cargo run --release --locked -p slice-3d --example oyuncular -- $to sira koy
+          { echo "küplü gövde"; SAYI=50 cargo run --release --locked -q -p slice-3d --example oyuncular -- $to
+            echo "insan gövdesi"; SAYI=50 cargo run --release --locked -q -p slice-3d --example oyuncular -- $to insan; } | tee $to/sure.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -267,24 +333,32 @@ jobs:
           mkdir -p target/gecis
           cargo run --release --locked -p slice-3d --example arazi -- target/gecis | tee target/gecis/arazi.txt
           grep -q 'backend: "dx12"' target/gecis/arazi.txt
-      # Bir önceki sürümün (0.4.0) kaynağı: geçiş, sunucu kapalıyken ve açıkken. `fake_paper` bizim
-      # sahte sunucumuzdur, içinde Minecraft yoktur.
-      - name: Önceki sürümü derle
+      # Kullanıcıda olabilecek sürümlerden (0.4.0, 0.5.0) geçiş, sunucu kapalıyken ve açıkken.
+      # `fake_paper` bizim sahte sunucumuzdur, içinde Minecraft yoktur.
+      - name: Önceki sürümleri derle
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          # Önbellekten önceki koşunun kaynağı gelmiş olabilir.
-          rm -rf target/onceki-kaynak && git worktree prune
-          git worktree add --detach target/onceki-kaynak 070fcb2cd5745aed62a66cc6e9540cde9a51ec8d
-          cargo build --locked -p slice-service --bins --examples --manifest-path target/onceki-kaynak/Cargo.toml --target-dir target/onceki
-      - name: Önceki sürümden geçiş
+          for old in 0.4.0=070fcb2cd5745aed62a66cc6e9540cde9a51ec8d 0.5.0=33e1c2b9b1a24b0b91829e4fb998a08cb0cd677e; do
+            to=target/eski/${old%=*}
+            # Önbellekten önceki koşunun kaynağı gelmiş olabilir.
+            rm -rf target/onceki-kaynak "$to" && git worktree prune
+            git worktree add --detach target/onceki-kaynak "${old#*=}"
+            cargo build --locked -p slice-service --bins --examples --manifest-path target/onceki-kaynak/Cargo.toml --target-dir target/onceki
+            mkdir -p "$to"
+            cp target/onceki/debug/slice-service.exe target/onceki/debug/examples/fake_paper.exe "$to"
+          done
+      - name: Önceki sürümlerden geçiş
         if: ${{ !cancelled() }}
-        shell: pwsh
-        run: python tools/paket/gecis.py target/onceki/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe
-      - name: Sunucu açıkken önceki sürümden geçiş
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: python tools/paket/gecis.py target/onceki/debug/slice-service.exe target/deneme/SliceGame/slicegame.exe target/onceki/debug/examples/fake_paper.exe target/gecis/eski-surum.png
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          for old in 0.4.0 0.5.0; do
+            echo "== $old, sunucu kapalı"
+            "$py" tools/paket/gecis.py target/eski/$old/slice-service.exe target/deneme/SliceGame/slicegame.exe
+            echo "== $old, sunucu açık"
+            "$py" tools/paket/gecis.py target/eski/$old/slice-service.exe target/deneme/SliceGame/slicegame.exe target/eski/$old/fake_paper.exe target/gecis/eski-surum-$old.png
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -162,6 +162,9 @@ def main() -> None:
     if sources:
         parts.append("MPL-2.0 ile lisanslı, değiştirilmeden kullanılan parçaların kaynağı:\n" + "\n".join(sources))
     extra = [tuple(one.split("=", 1)) for one in sys.argv[3:]]
+    # Crate'in kendisi MIT'tir; içindeki yükleyici Microsoft'undur, metni programla gitmelidir.
+    if "windows" in target and any(p["name"] == "webview2-com-sys" for p in packages):
+        extra.append(("Microsoft WebView2 yükleyicisi", "tools/paket/WEBVIEW2-LISANS.txt"))
     for title, path in [*OURS, *extra]:
         text = (ROOT / path).read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
         parts.append(f"{line}\n{title}\n{line}\n\n{text}")

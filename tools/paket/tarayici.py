@@ -7,7 +7,9 @@ gerçek siteler, yalnız birer arama: "admin". Hesap açılmaz, siteden dosya in
 
 Eklentiler ekranı açılsın diye elle yazılmış bir Rust sunucusu kaydı kullanılır; oyun kurulmaz.
 
-Kullanım: python3 tarayici.py <slicegame programı> <görüntü klasörü>
+Kullanım: python3 tarayici.py [--yerel] <slicegame programı> <görüntü klasörü>
+`--yerel`: gerçek siteler açılmaz. Windows'ta bir de WebView2 yokmuş gibi açılır: eski yol
+(kullanıcının kendi tarayıcısı) kalmalıdır.
 """
 
 import json
@@ -336,15 +338,40 @@ def real(app: Path, home: Path, shots: Path) -> None:
         window.wait(20)
 
 
+def missing(app: Path, home: Path, shots: Path) -> None:
+    """WebView2'nin yükleyicisi, bu değişkendeki klasörde bulamazsa "kurulu değil" der."""
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    since = len(asked)
+    empty = home / "webview-yok"
+    empty.mkdir()
+    window, hand = start(
+        app, home,
+        SLICE_DENEME_SITE=f"http://127.0.0.1:{site.server_port}/", WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=str(empty),
+    )
+    try:
+        open_store(hand)
+        time.sleep(5)
+        shoot(shots / "9-webview2-yok.png")
+        assert len(asked) == since, f"WebView2 yokken site açıldı: {asked[since:]}"
+        assert window.poll() is None, f"pencere kapandı: {window.returncode}"
+    finally:
+        window.kill()
+        window.wait(20)
+        site.shutdown()
+
+
 def main() -> None:
-    app, shots = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    names = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
+    app, shots = (Path(arg).resolve() for arg in names)
+    parts = [local] + [missing] * WINDOWS + [real] * ("--yerel" not in sys.argv)
     # Önceki koşudan kalan görüntü yenisi sanılmasın.
     shutil.rmtree(shots, ignore_errors=True)
     shots.mkdir(parents=True)
     home = home_with_server()
     failed = None
     try:
-        for part in (local, real):
+        for part in parts:
             try:
                 part(app, home, shots)
                 print("GEÇTİ:", part.__name__)
