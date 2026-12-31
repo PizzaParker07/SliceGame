@@ -58,7 +58,7 @@ Denenen yollar:
 ### Hazır harita (`rustmapsource.rs`)
 
 - Yalnızca `+server.levelurl` verilir, tohum ve boy verilmez. `https://` ve `file:///` kabul ediliyor.
-- Oyun haritayı **kendi klasöründeki** `server/<kimlik>/` altına indirir, **çalışma dizinindeki** `server/<kimlik>/` altında arar. Linux'ta ikisi bizde ayrı yerdir; olduğu gibi bırakılınca `Could not find file …map` yazıp asılı kalıyor. Bu yüzden kimlik `ozel-<sunucu>` olur, iki yerdeki bu ad da `server/dunya/` klasörüne giden bağdır. Windows düzeninde iki klasör aynıdır, bağ gerekmez (**hazır harita Windows'ta ve Wine'da denenmedi**).
+- Oyun haritayı **kendi klasöründeki** `server/<kimlik>/` altına indirir, **çalışma dizinindeki** `server/<kimlik>/` altında arar. Linux'ta ikisi bizde ayrı yerdir; olduğu gibi bırakılınca `Could not find file …map` yazıp asılı kalıyor. Bu yüzden kimlik `ozel-<sunucu>` olur, iki yerdeki bu ad da `server/dunya/` klasörüne giden bağdır. Windows düzeninde iki klasör aynıdır, bağ gerekmez. Bilgisayardaki dosyayla gerçek Windows'ta ve gerçek Mac'te (Wine) denendi. İnternet adresinden indirme yalnız Linux'ta denendi.
 - Dosyanın adı adresten gelir: `<ad>_<sayı>.map`. Dosya duruyorsa yeniden indirilmez.
 - `Couldn't Download Level: ad (HTTP/1.1 404 Not Found)`: indirilemedi, kapanıyor. `World File Outdated: ad`: haritanın biçimi oyunun sürümüne uymuyor; oyun boş dünyayla açılmaya çalışıp takılıyor, biz kapatırız. Güncellemeden sonra eski haritada da beklenir.
 - Kurulmadan önce harita indirilip okunur: harita değilse, sayfa açıyorsa ya da adres yalnız ev ağındaysa dünyaya dokunulmaz.
