@@ -261,6 +261,10 @@ impl Service {
         Ok(())
     }
 
+    pub(crate) fn is_rust(&self, server: &ServerId) -> bool {
+        self.instance(server).is_ok_and(|i| i.game == Game::Rust)
+    }
+
     pub(crate) fn rust_only(&self, server: &ServerId) -> Result<Arc<Instance>> {
         let instance = self.instance(server)?;
         if instance.game != Game::Rust {

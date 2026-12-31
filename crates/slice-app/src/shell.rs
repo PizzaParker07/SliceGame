@@ -812,7 +812,10 @@ impl Shell {
                 .into_iter()
                 .collect(),
         };
-        let ban = self.live.as_ref().filter(|l| l.show_ban && self.on_rust());
+        let ban = self
+            .live
+            .as_ref()
+            .filter(|l| l.filters.ban && self.on_rust());
         let ban = ban.map(|l| {
             l.ban
                 .layers(self.dim, &self.view(), self.area, l.most(self.dim))

@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use gpui::{RenderImage, SharedString};
 use image::{RgbaImage, imageops};
-use slice_proto::icons::Icons;
+use slice_proto::icons::{Icons, Rest};
 
 pub type Picture = Arc<RenderImage>;
 
@@ -194,7 +194,7 @@ pub enum Icon {
 
 #[derive(Default)]
 enum Pack {
-    /// Sunucu seçilmedi ya da simgesi yok (Rust, örnek ekran).
+    /// Sunucu seçilmedi ya da simgesi yok.
     #[default]
     None,
     Asked,
@@ -214,7 +214,7 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    /// Yeni sunucu. `known`: simgeleri olan bir oyun mu?
+    /// Yeni sunucu. `known`: sunucu var mı? Örnek ekranın simgesi yoktur.
     /// Dönen resimler artık çizilmeyecek; ekran kartından da silinmeli.
     #[must_use]
     pub fn wait(&mut self, known: bool) -> Vec<Picture> {
@@ -245,11 +245,12 @@ impl Shelf {
         self.single.insert(name, Some(picture));
     }
 
-    pub fn is_whole(&self) -> bool {
+    /// Paket yeniden istenmeli mi?
+    pub fn is_coming(&self) -> bool {
         match &self.pack {
-            Pack::None => true,
-            Pack::Asked => false,
-            Pack::Here(icons) => icons.whole,
+            Pack::None => false,
+            Pack::Asked => true,
+            Pack::Here(icons) => icons.rest == Rest::Coming,
         }
     }
 
@@ -258,7 +259,7 @@ impl Shelf {
         let alone = match &self.pack {
             Pack::None => false,
             Pack::Asked => self.late,
-            Pack::Here(icons) => !icons.whole,
+            Pack::Here(icons) => icons.rest != Rest::None,
         };
         names.retain(|name| {
             let packed = matches!(&self.pack, Pack::Here(icons) if icons.get(name).is_some());
@@ -289,7 +290,7 @@ impl Shelf {
         match (self.single.get(name), &self.pack) {
             (Some(Some(Some(picture))), _) => Icon::Ready(picture.clone()),
             (Some(Some(None)), _) | (_, Pack::None) => Icon::Missing,
-            (_, Pack::Here(icons)) if icons.whole => Icon::Missing,
+            (_, Pack::Here(icons)) if icons.rest == Rest::None => Icon::Missing,
             _ => Icon::Waiting,
         }
     }
@@ -546,5 +547,56 @@ mod tests {
         assert_eq!(art.things.len(), Thing::Tnt as usize + 1);
         assert_eq!(art.faces.len(), 3);
         assert!(art.thing(Thing::Tnt).size(0).width.0 > 0);
+    }
+}
+
+#[cfg(test)]
+mod shelf_tests {
+    use slice_proto::icons;
+
+    use super::*;
+
+    #[test]
+    fn a_name_is_written_only_when_there_is_no_picture() {
+        let name = |text: &str| SharedString::from(text.to_owned());
+        let icon = |text: &str| icons::Icon {
+            name: text.into(),
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        };
+        let pack = |rest| Icons::read(icons::write(&[icon("stone")], rest));
+        let (stone, chest) = (name("stone"), name("chest"));
+        let all = || vec![name("stone"), name("chest"), name("chest"), name("")];
+        let mut shelf = Shelf::default();
+        // Örnek ekranın simgesi yok; kimseye sorulmaz.
+        assert!(matches!(shelf.icon(&stone), Icon::Missing));
+        assert!(shelf.unasked(all()).is_empty() && !shelf.is_coming());
+
+        let _ = shelf.wait(true);
+        assert!(matches!(shelf.icon(&stone), Icon::Waiting));
+        assert!(shelf.unasked(all()).is_empty(), "paket yolda");
+        shelf.delayed();
+        assert_eq!(shelf.unasked(all()), [chest.clone(), stone.clone()]);
+        assert!(shelf.unasked(all()).is_empty(), "bir kez sorulur");
+
+        let _ = shelf.arrived(pack(Rest::Coming));
+        assert!(shelf.is_coming());
+        assert!(matches!(shelf.icon(&stone), Icon::Ready(_)));
+        assert!(matches!(shelf.icon(&chest), Icon::Waiting));
+        shelf.got(chest.clone(), None);
+        assert!(matches!(shelf.icon(&chest), Icon::Missing));
+        let _ = shelf.arrived(pack(Rest::None));
+        assert!(!shelf.is_coming());
+        assert!(matches!(shelf.icon(&chest), Icon::Missing));
+        assert!(shelf.unasked(all()).is_empty());
+        // Rust: paket tamdır ama görülmemiş eşya tek tek sorulur.
+        let _ = shelf.wait(true);
+        let _ = shelf.arrived(pack(Rest::Ask));
+        assert!(!shelf.is_coming());
+        assert_eq!(shelf.unasked(all()), std::slice::from_ref(&chest));
+        assert!(matches!(shelf.icon(&chest), Icon::Waiting));
+        let _ = shelf.arrived(None);
+        assert!(matches!(shelf.icon(&stone), Icon::Missing));
     }
 }

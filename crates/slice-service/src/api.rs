@@ -157,6 +157,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
         .route("/v1/plugins/{file}", get(plugin_icon))
         .route("/v1/items/{file}", get(item_icon))
         .route("/v1/servers/{server}/icons.bin", get(icon_pack))
+        .route("/v1/servers/{server}/items/{file}", get(server_icon))
         .route("/v1/faces/{file}", get(face))
         .route("/v1/skins/{file}", get(skin))
         .with_state(api)
@@ -361,6 +362,25 @@ fn same(a: &str, b: &str) -> bool {
 fn picture(png: Option<Vec<u8>>) -> Response {
     match png {
         Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Bu sunucunun oyunundaki eşyanın simgesi.
+async fn server_icon(
+    state: State<Arc<Api>>,
+    headers: HeaderMap,
+    Path((server, file)): Path<(String, String)>,
+) -> Response {
+    let rust = ServerId::parse(&server).is_some_and(|id| state.0.service.is_rust(&id));
+    if !rust {
+        return item_icon(state, headers, Path(file)).await;
+    }
+    if !state.0.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match file.strip_suffix(".png") {
+        Some(name) => picture(state.0.service.rust_items().icon(name).await),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

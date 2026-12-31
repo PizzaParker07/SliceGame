@@ -1,4 +1,4 @@
-//! Phosphor simgeleri (MIT lisansı, assets/icons/LICENSE).
+//! Phosphor simgeleri (MIT lisansı, assets/icons/LICENSE). `bear` ve `slash` kendi çizimimiz.
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Hsla, SharedString, Svg, prelude::*, px, svg};
@@ -27,19 +27,24 @@ icons!(
     "arrows-out",
     "backpack",
     "balloon",
+    "bear",
     "bell-ringing",
+    "bird",
     "boat",
     "bomb",
     "broadcast",
     "car",
     "caret-down",
+    "cat",
     "chart-line-up",
     "chat-circle-dots",
     "clock-counter-clockwise",
+    "cow",
     "crosshair-simple",
     "crown",
     "cube",
     "discord-logo",
+    "dog",
     "drop",
     "eye",
     "fan",
@@ -69,6 +74,7 @@ icons!(
     "navigation-arrow",
     "package",
     "pause",
+    "paw-print",
     "plant",
     "play",
     "plus",
@@ -84,6 +90,7 @@ icons!(
     "shovel",
     "sign-out",
     "skull",
+    "slash",
     "snowflake",
     "speaker-high",
     "speaker-slash",

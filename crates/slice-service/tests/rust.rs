@@ -125,6 +125,13 @@ async fn sources() -> Sources {
             serde_json::json!({"name": name, "size": carbon.len(), "digest": digest,
                 "browser_download_url": format!("http://{host}/carbon/paket")})
         };
+        if path == "/esya/rifle.ak.png" {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(512, 512, image::Rgba([9, 8, 7, 255]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            return std::future::ready(png.into_inner().into_response());
+        }
         let carbon = match path {
             "/carbon/surumler" => {
                 Some(r#"[{"name":"production_build","version":"2.0.274"}]"#.into_response())
@@ -158,6 +165,7 @@ async fn sources() -> Sources {
     let steam = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
     Sources {
+        rust_items: format!("{steam}/esya"),
         carbon_builds: format!("{steam}/carbon/surumler"),
         carbon_release: format!("{steam}/carbon/yayim"),
         carbon_files: format!("{steam}/carbon/"),
@@ -825,6 +833,35 @@ async fn the_map_opens_when_the_game_writes_it_and_again_after_a_wipe() {
     assert_eq!(get(&path, "anahtar").await, wanted);
     assert_eq!(get(&path, "yanlis").await, 401);
     assert_eq!(get("nether/nobuild/0/0/0.png", "anahtar").await, 404);
+
+    // Eşya simgesi: görüldükçe tek tek iner, küçültülüp saklanır; paket saklananları taşır.
+    let base = root.trim_end_matches("/worlds").to_owned();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = async |path: &str, token: &str| {
+        let ask = client.get(format!("{base}/{path}")).bearer_auth(token);
+        let got = ask.send().await.unwrap();
+        (got.status().as_u16(), got.bytes().await.unwrap())
+    };
+    let (status, png) = ask("items/rifle.ak.png", "anahtar").await;
+    assert_eq!(status, 200);
+    let icon = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(
+        (icon.dimensions(), icon.get_pixel(3, 3).0),
+        ((64, 64), [9, 8, 7, 255])
+    );
+    assert_eq!(ask("items/rifle.ak.png", "yanlis").await.0, 401);
+    for missing in ["yok", "..%2F..%2Ftoken", ".gizli"] {
+        let path = format!("items/{missing}.png");
+        assert_eq!(ask(&path, "anahtar").await.0, 404, "{missing}");
+    }
+    let (status, pack) = ask("icons.bin", "anahtar").await;
+    assert_eq!(status, 200);
+    let pack = slice_proto::icons::Icons::read(pack.to_vec()).unwrap();
+    assert_eq!(pack.rest, slice_proto::icons::Rest::Ask);
+    // Testin çalıştığı bilgisayarda oyun kuruluysa paket ondandır.
+    if pack.len() < 100 {
+        assert_eq!(pack.get("rifle.ak").unwrap().2[..4], [9, 8, 7, 255]);
+    }
 
     // Önemli yerler: sunucu açılınca öğrenilir, kapanınca da bilinir.
     let everywhere = [-3000, -3000, 3000, 3000];

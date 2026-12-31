@@ -59,7 +59,7 @@ enum Want {
     Tile(TileAsk),
     Shot(ServerId, String),
     Icon(String),
-    Item(SharedString),
+    Item(ServerId, SharedString),
     /// Sunucunun bütün eşya simgeleri.
     Icons(ServerId),
     Face(SharedString),
@@ -91,7 +91,7 @@ pub enum News {
     /// Eklentinin simgesi.
     Icon(String, Option<Picture>),
     /// Eşyanın simgesi.
-    Item(SharedString, Option<Picture>),
+    Item(ServerId, SharedString, Option<Picture>),
     /// Bütün simgeler. `Ok(None)`: bu sunucunun simgesi yok. `Err`: hazırlanıyor.
     Icons(ServerId, Result<Option<Icons>, ()>),
     /// Oyuncunun kendi yüzü. `None`: hesabı yok ya da şu an alınamadı.
@@ -150,10 +150,10 @@ impl Link {
                             let got = door.and_then(|door| tile(&door, &ask));
                             News::Tile(ask, got)
                         }
-                        Want::Item(name) => {
-                            let path = format!("/v1/items/{name}.png");
+                        Want::Item(server, name) => {
+                            let path = format!("/v1/servers/{}/items/{name}.png", server.0);
                             let got = door.and_then(|door| fetch(&door, &path));
-                            News::Item(name, got.ok().flatten().map(picture))
+                            News::Item(server, name, got.ok().flatten().map(picture))
                         }
                         Want::Icons(server) => {
                             let got = door.and_then(|door| {
@@ -266,8 +266,8 @@ impl Link {
         let _ = self.wants.send(Want::Tile(ask));
     }
 
-    pub fn item(&self, name: SharedString) {
-        let _ = self.small.send(Want::Item(name));
+    pub fn item(&self, server: ServerId, name: SharedString) {
+        let _ = self.small.send(Want::Item(server, name));
     }
 
     pub fn icons(&self, server: ServerId) {

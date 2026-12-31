@@ -43,33 +43,166 @@ pub const MONUMENTS: [(&str, &str, u32); 27] = [
     ("gas_station", "gas-pump", 0x7A8188),
 ];
 
+/// Haritada ayrı ayrı açılıp kapanan işaretler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Vehicle,
+    Cupboard,
+    Animal,
+}
+
+/// Uzaktan bakınca da görünür mü?
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Far {
+    /// Olaylar: büyük çizilir.
+    Event,
+    Seen,
+    /// Yalnızca yaklaşınca; uzaktan haritayı kapatırdı.
+    Hidden,
+}
+
+use Far::{Event, Hidden, Seen};
+use Group::{Animal, Cupboard, Vehicle};
+
 /// Prefab adında geçen söz, Türkçe adı, simge, renk. Önce yazılan kazanır ve üstte durur.
-const THINGS: [(&str, &str, &str, u32); 24] = [
-    ("patrolhelicopter", "Devriye helikopteri", "fan", 0xCE2B2B),
-    ("cargoship", "Kargo gemisi", "boat", 0xCE6A2B),
-    ("ch47", "Chinook", "fan", 0xCE6A2B),
-    ("bradleyapc", "Bradley", "shield-warning", 0xCE2B2B),
-    ("travellingvendor", "Gezgin satıcı", "truck", 0x3E8E5A),
-    ("attackhelicopter", "Saldırı helikopteri", "fan", 0x4F7FBF),
-    ("scraptransport", "Nakliye helikopteri", "fan", 0x4F7FBF),
-    ("minicopter", "Minikopter", "fan", 0x4F7FBF),
-    ("hotairballoon", "Balon", "balloon", 0x4F7FBF),
-    ("mlrs", "MLRS", "rocket-launch", 0x7A8188),
-    ("submarine", "Denizaltı", "anchor", 0x2C6FA8),
-    ("tugboat", "Römorkör", "boat", 0x2C6FA8),
-    ("boat", "Tekne", "sailboat", 0x2C6FA8),
-    ("rhib", "Bot", "sailboat", 0x2C6FA8),
-    ("kayak", "Kano", "sailboat", 0x2C6FA8),
-    ("car_spawned", "Araba", "car", 0x7A6248),
-    ("horse", "At", "horse", 0x8A6242),
-    ("motorbike", "Motosiklet", "moped", 0x7A6248),
-    ("bike", "Bisiklet", "moped", 0x7A6248),
-    ("trike", "Bisiklet", "moped", 0x7A6248),
-    ("snowmobile", "Kar motosikleti", "moped", 0x5E9CC4),
-    ("workcart", "Vagon", "train-simple", 0x7A6248),
-    ("crane", "Vinç", "truck", 0xC9A227),
-    ("cupboard.tool", "Alet dolabı", "toolbox", 0xA8743A),
+const THINGS: [(&str, &str, &str, u32, Group, Far); 38] = [
+    (
+        "patrolhelicopter",
+        "Devriye helikopteri",
+        "fan",
+        0xCE2B2B,
+        Vehicle,
+        Event,
+    ),
+    (
+        "cargoship",
+        "Kargo gemisi",
+        "boat",
+        0xCE6A2B,
+        Vehicle,
+        Event,
+    ),
+    ("ch47", "Chinook", "fan", 0xCE6A2B, Vehicle, Event),
+    (
+        "bradleyapc",
+        "Bradley",
+        "shield-warning",
+        0xCE2B2B,
+        Vehicle,
+        Event,
+    ),
+    (
+        "travellingvendor",
+        "Gezgin satıcı",
+        "truck",
+        0x3E8E5A,
+        Vehicle,
+        Event,
+    ),
+    (
+        "attackhelicopter",
+        "Saldırı helikopteri",
+        "fan",
+        0x4F7FBF,
+        Vehicle,
+        Seen,
+    ),
+    (
+        "scraptransport",
+        "Nakliye helikopteri",
+        "fan",
+        0x4F7FBF,
+        Vehicle,
+        Seen,
+    ),
+    ("minicopter", "Minikopter", "fan", 0x4F7FBF, Vehicle, Seen),
+    (
+        "hotairballoon",
+        "Balon",
+        "balloon",
+        0x4F7FBF,
+        Vehicle,
+        Hidden,
+    ),
+    ("mlrs", "MLRS", "rocket-launch", 0x7A8188, Vehicle, Hidden),
+    (
+        "submarine",
+        "Denizaltı",
+        "anchor",
+        0x2C6FA8,
+        Vehicle,
+        Hidden,
+    ),
+    ("tugboat", "Römorkör", "boat", 0x2C6FA8, Vehicle, Hidden),
+    ("boat", "Tekne", "sailboat", 0x2C6FA8, Vehicle, Hidden),
+    ("rhib", "Bot", "sailboat", 0x2C6FA8, Vehicle, Hidden),
+    ("kayak", "Kano", "sailboat", 0x2C6FA8, Vehicle, Hidden),
+    ("car_spawned", "Araba", "car", 0x7A6248, Vehicle, Hidden),
+    ("horse", "At", "horse", 0x8A6242, Vehicle, Hidden),
+    (
+        "motorbike",
+        "Motosiklet",
+        "moped",
+        0x7A6248,
+        Vehicle,
+        Hidden,
+    ),
+    ("bike", "Bisiklet", "moped", 0x7A6248, Vehicle, Hidden),
+    ("trike", "Bisiklet", "moped", 0x7A6248, Vehicle, Hidden),
+    (
+        "snowmobile",
+        "Kar motosikleti",
+        "moped",
+        0x5E9CC4,
+        Vehicle,
+        Hidden,
+    ),
+    (
+        "workcart",
+        "Vagon",
+        "train-simple",
+        0x7A6248,
+        Vehicle,
+        Hidden,
+    ),
+    ("crane", "Vinç", "truck", 0xC9A227, Vehicle, Hidden),
+    // Hayvanlardan önce: "cupboard" sözünde "boar" geçer.
+    (
+        "cupboard.tool",
+        "Alet dolabı",
+        "toolbox",
+        0xA8743A,
+        Cupboard,
+        Seen,
+    ),
+    ("polarbear", "Kutup ayısı", "bear", 0x5E9CC4, Animal, Seen),
+    ("bear", "Ayı", "bear", 0x9B3B22, Animal, Seen),
+    ("wolf", "Kurt", "dog", 0x9B3B22, Animal, Seen),
+    ("panther", "Panter", "cat", 0x9B3B22, Animal, Seen),
+    ("tiger", "Kaplan", "cat", 0x9B3B22, Animal, Seen),
+    ("crocodile", "Timsah", "paw-print", 0x9B3B22, Animal, Seen),
+    ("shark", "Köpekbalığı", "fish", 0x9B3B22, Animal, Hidden),
+    ("snake", "Yılan", "paw-print", 0x9B3B22, Animal, Hidden),
+    (
+        "boar",
+        "Yaban domuzu",
+        "paw-print",
+        0x6E7F3A,
+        Animal,
+        Hidden,
+    ),
+    ("stag", "Geyik", "paw-print", 0x6E7F3A, Animal, Hidden),
+    ("chicken", "Tavuk", "bird", 0x6E7F3A, Animal, Hidden),
+    ("cow", "İnek", "cow", 0x6E7F3A, Animal, Hidden),
+    ("bull", "Boğa", "cow", 0x6E7F3A, Animal, Hidden),
+    ("sheep", "Koyun", "paw-print", 0x6E7F3A, Animal, Hidden),
 ];
+
+/// Haritada gösterdiğimiz bir şey mi, hangi gruptan?
+pub fn group(thing: &Thing) -> Option<Group> {
+    let known = THINGS.iter().find(|known| thing.kind.contains(known.0));
+    known.map(|known| known.4)
+}
 
 /// Oyundaki harita ızgarası; kuralı docs/rust.md'de.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,9 +249,9 @@ impl Shell {
         Grid::new(server.world_size.filter(|_| self.on_rust())?)
     }
 
-    /// Araçlar, helikopterler ve oyuncuların dolapları; önemli yerlerden küçük durur.
+    /// Araçlar, helikopterler, hayvanlar ve oyuncuların dolapları; önemli yerlerden küçük durur.
     pub fn thing_pins(&self) -> Vec<AnyElement> {
-        let Some(live) = self.live.as_ref().filter(|l| l.show_things) else {
+        let Some(live) = self.live.as_ref().filter(|_| self.on_rust()) else {
             return Vec::new();
         };
         let (area, grid) = (self.area, self.grid());
@@ -129,9 +262,9 @@ impl Shell {
             .iter()
             .filter_map(|thing| {
                 let rank = THINGS.iter().position(|t| thing.kind.contains(t.0))?;
-                // Uzaktan yalnızca olaylar, helikopterler ve dolaplar; arabalar yaklaşınca.
-                let always = rank < 8 || rank == THINGS.len() - 1;
-                always.then_some(()).or(near.then_some(()))?;
+                let (.., group, far) = THINGS[rank];
+                let shown = live.filters.shows(group) && (near || far != Hidden);
+                shown.then_some(())?;
                 let at = self.spot_of((thing.x, thing.z), thing.y)?;
                 let inside =
                     (-20.0..area.0 + 20.0).contains(&at.0) && (-20.0..area.1).contains(&at.1);
@@ -150,10 +283,10 @@ impl Shell {
         kept.into_iter()
             .rev()
             .map(|(rank, (x, y), thing)| {
-                let (_, name, glyph, color) = THINGS[rank];
+                let (_, name, glyph, color, _, far) = THINGS[rank];
                 let cell = grid.and_then(|g| g.name((thing.x, thing.z)));
                 let about = cell.map_or(name.into(), |cell| format!("{name}, {cell}"));
-                let side = if rank < 5 { 32.0 } else { 23.0 };
+                let side = if far == Event { 32.0 } else { 23.0 };
                 div()
                     .id(("thing", thing.id as usize))
                     .absolute()
@@ -244,6 +377,45 @@ mod tests {
         assert_eq!(grid.name((900.0, 0.0)), None);
         assert_eq!(Grid::new(4000).unwrap().side, 148.0);
         assert_eq!(Grid::new(0), None);
+    }
+
+    #[test]
+    fn every_kind_finds_its_group() {
+        let of = |kind: &str| {
+            group(&Thing {
+                id: 1,
+                kind: kind.into(),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                angle: 0.0,
+            })
+        };
+        for kind in [
+            "bear",
+            "polarbear",
+            "wolf2",
+            "simpleshark",
+            "snake.entity",
+            "stag",
+        ] {
+            assert_eq!(of(kind), Some(Animal), "{kind}");
+        }
+        for kind in [
+            "ridablehorse",
+            "rowboat",
+            "cargoshiptest",
+            "minicopter.entity",
+        ] {
+            assert_eq!(of(kind), Some(Vehicle), "{kind}");
+        }
+        for kind in ["cupboard.tool.deployed", "cupboard.tool.retro.deployed"] {
+            assert_eq!(of(kind), Some(Cupboard), "{kind}");
+        }
+        assert_eq!(of("boar"), Some(Animal));
+        assert_eq!(of("jellyfish"), None);
+        let name = |kind: &str| THINGS.iter().find(|t| kind.contains(t.0)).unwrap().1;
+        assert_eq!((name("polarbear"), name("bear")), ("Kutup ayısı", "Ayı"));
     }
 
     #[test]

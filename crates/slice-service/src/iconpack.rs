@@ -2,7 +2,7 @@
 //!
 //! Oyunun ve modların dosyaları zaten bilgisayardadır (bkz. `itemlist.rs`), simgeler onlardan
 //! çizilir. Biçimi oyunun kodunda olanlar (sandık, yatak, kafa) siteden tamamlanır: paket önce
-//! onlarsız verilir (`whole: false`), gelince yenilenir. Aynı sürüm ve modlar aynı paketi paylaşır.
+//! onlarsız verilir (`Rest::Coming`), gelince yenilenir. Aynı sürüm ve modlar aynı paketi paylaşır.
 
 use std::{
     collections::HashSet,
@@ -19,7 +19,7 @@ use std::{
 use image::{RgbaImage, imageops};
 use slice_proto::{
     Game, ServerId,
-    icons::{self, Icon, Icons},
+    icons::{self, Icon, Icons, Rest},
 };
 
 use crate::{
@@ -36,7 +36,7 @@ const SIDE: u32 = 64;
 const MANY: usize = 6000;
 const SMALL: u32 = 32;
 /// İstek bundan çok bekletilmez; iş arkada sürer.
-const PATIENCE: Duration = Duration::from_secs(2);
+pub const PATIENCE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Packs {
@@ -48,7 +48,7 @@ pub enum Pack {
     Ready(Vec<u8>),
     /// Biraz sonra yeniden sorulmalı.
     Later,
-    /// Bu oyunda simge yok ya da sunucu kurulu değil.
+    /// Sunucu kurulu değil.
     Never,
 }
 
@@ -57,7 +57,7 @@ fn key(id: &str) -> &str {
     id.strip_prefix("minecraft:").unwrap_or(id)
 }
 
-fn icon(id: &str, image: RgbaImage, side: u32) -> Icon {
+pub fn icon(id: &str, image: RgbaImage, side: u32) -> Icon {
     let (width, height) = image.dimensions();
     let most = width.max(height);
     let image = if most > side {
@@ -89,26 +89,38 @@ fn side(count: usize) -> u32 {
     if count > MANY { SMALL } else { SIDE }
 }
 
-/// Bilgisayarın yarısı boş kalır; oyun sunucusu da burada çalışıyor.
-fn draw(ids: &[String], files: impl Fn() -> Files + Sync) -> Drawn {
+/// İşi iş parçacıklarına böler. Bilgisayarın yarısı boş kalır; oyun sunucusu da burada çalışıyor.
+/// `worker`: her iş parçacığının kendi çizeri. Bozuk dosya ötekileri engellemez.
+pub fn shared<T: Send, W: FnMut(&String) -> Option<T>>(
+    ids: &[String],
+    worker: impl Fn() -> W + Sync,
+) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2).min(6));
     let next = AtomicUsize::new(0);
-    let side = side(ids.len());
     let work = || {
-        let mut files = files();
+        let mut worker = worker();
         let mut done = Vec::new();
         while let Some(id) = ids.get(next.fetch_add(1, Ordering::Relaxed)) {
-            // Modun bozuk dosyası ötekilerin simgesini engellemesin.
-            let one = std::panic::AssertUnwindSafe(|| picture(&mut files, id));
-            let made = std::panic::catch_unwind(one).ok().flatten();
-            done.push((id, made));
+            let one = std::panic::AssertUnwindSafe(|| worker(id));
+            done.extend(std::panic::catch_unwind(one).ok().flatten());
         }
         done
     };
-    let done = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let all: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
         let all = all.into_iter().filter_map(|thread| thread.join().ok());
-        all.flatten().collect::<Vec<_>>()
+        all.flatten().collect()
+    })
+}
+
+fn draw(ids: &[String], files: impl Fn() -> Files + Sync) -> Drawn {
+    let side = side(ids.len());
+    let done = shared(ids, || {
+        let mut files = files();
+        move |id: &String| {
+            let one = std::panic::AssertUnwindSafe(|| picture(&mut files, id));
+            Some((id.clone(), std::panic::catch_unwind(one).ok().flatten()))
+        }
     });
     let mut drawn = Drawn {
         icons: Vec::new(),
@@ -121,12 +133,12 @@ fn draw(ids: &[String], files: impl Fn() -> Files + Sync) -> Drawn {
         }
         drawn
             .icons
-            .extend(made.map(|(image, _)| icon(id, image, side)));
+            .extend(made.map(|(image, _)| icon(&id, image, side)));
     }
     drawn
 }
 
-fn load(path: &Path) -> Option<Vec<u8>> {
+pub fn load(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let file = fs::File::open(path).ok()?;
     flate2::bufread::ZlibDecoder::new(std::io::BufReader::new(file))
@@ -135,7 +147,7 @@ fn load(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn save(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut out = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
     let packed = out.write_all(bytes).and_then(|()| out.finish());
     files::write_atomic(path, &packed.map_err(|e| e.to_string())?)
@@ -144,7 +156,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Siteden gelenlerle yenilenmiş paket.
 fn merge(old: Vec<u8>, ids: &[String], found: Vec<(String, RgbaImage)>, whole: bool) -> Vec<u8> {
     let Some(old) = Icons::read(old) else {
-        return icons::write(&[], false);
+        return icons::write(&[], Rest::Coming);
     };
     let side = side(ids.len());
     let new: HashSet<String> = found.iter().map(|(id, _)| key(id).to_owned()).collect();
@@ -164,7 +176,7 @@ fn merge(old: Vec<u8>, ids: &[String], found: Vec<(String, RgbaImage)>, whole: b
         })
         .collect();
     all.extend(found.into_iter().map(|(id, image)| icon(&id, image, side)));
-    icons::write(&all, whole)
+    icons::write(&all, if whole { Rest::None } else { Rest::Coming })
 }
 
 impl Service {
@@ -173,7 +185,10 @@ impl Service {
         let Ok(instance) = self.instance(server) else {
             return Pack::Never;
         };
-        if instance.game != Game::Minecraft || instance.version().is_none() {
+        if instance.game == Game::Rust {
+            return self.rust_pack().await;
+        }
+        if instance.version().is_none() {
             return Pack::Never;
         }
         let service = self.clone();
@@ -216,7 +231,8 @@ impl Service {
         let drawing = tokio::task::spawn_blocking(move || {
             let places = pictures.places(&modtex::jars(&folder), vanilla.as_deref());
             let drawn = draw(&ids, || Files::new(places.clone()));
-            let bytes = icons::write(&drawn.icons, drawn.rest.is_empty());
+            let whole = drawn.rest.is_empty();
+            let bytes = icons::write(&drawn.icons, if whole { Rest::None } else { Rest::Coming });
             save(&to, &bytes)?;
             Ok::<_, String>((bytes, ids, drawn.rest))
         });
@@ -237,7 +253,7 @@ impl Service {
     }
 
     /// Aynı paketi iki kişi hazırlamasın.
-    fn begin(&self, name: &str) -> Option<Turn> {
+    pub(crate) fn begin(&self, name: &str) -> Option<Turn> {
         let packs = self.icon_packs();
         let mut busy = packs.busy.lock().unwrap_or_else(PoisonError::into_inner);
         let first = busy.insert(name.to_owned());
@@ -313,7 +329,7 @@ impl Service {
     }
 }
 
-struct Turn(Arc<Packs>, String);
+pub struct Turn(Arc<Packs>, String);
 
 impl Drop for Turn {
     fn drop(&mut self) {

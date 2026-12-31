@@ -47,6 +47,7 @@ mod restart;
 pub mod rules;
 mod rustdeath;
 mod rustdeed;
+mod rusticons;
 mod rustmaps;
 mod rustreport;
 mod rustrun;

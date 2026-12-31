@@ -1,4 +1,4 @@
-//! Rust haritasındaki araçlar, helikopterler ve dolaplar (`Ask::Things`).
+//! Rust haritasındaki araçlar, helikopterler, dolaplar ve hayvanlar (`Ask::Things`).
 //!
 //! Tek kaynak `entity.find_entity`'dir ve her çağrısı bütün varlıkları tarar: 44 bin varlıkta
 //! sunucuyu 13 – 41 ms durduruyor. O yüzden yalnızca biri bakarken, teker teker ve varlık sayısına
@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use crate::rusttrack::{Entity, entities};
 
 /// Yolunda bu geçen her şey. Araçların hepsi (kargo gemisi ve helikopterler dahil) ilkindedir.
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 9] = [
     "entity.find_entity content/vehicles",
     "entity.find_entity \"npc/patrol helicopter\"",
     "entity.find_entity cupboard.tool",
@@ -20,9 +20,24 @@ const KINDS: [&str; 7] = [
     "entity.find_entity bradleyapc",
     "entity.find_entity hotairballoon",
     "entity.find_entity travellingvendor",
+    // Karadaki bütün hayvanlar, sonradan eklenen kedigiller ve timsah da.
+    "entity.find_entity rust.ai/agents",
+    "entity.find_entity simpleshark",
+];
+/// Aynı klasördeki süs canlıları: sayıları çok, haritada işe yaramazlar.
+const SMALL: [&str; 9] = [
+    "crabs",
+    "crowflock",
+    "frog",
+    "jellyfish",
+    "rabbit",
+    "seagullflock",
+    "seagullgroup",
+    "seaturtle",
+    "squirrel",
 ];
 /// İlk turdan sonra: hareketliler sık, ötekiler seyrek.
-const ROUND: [usize; 15] = [0, 1, 2, 0, 1, 3, 0, 1, 4, 0, 1, 5, 0, 1, 6];
+const ROUND: [usize; 20] = [0, 1, 7, 2, 0, 1, 7, 3, 0, 1, 7, 4, 0, 1, 7, 5, 0, 8, 7, 6];
 /// İki soru arasında en az bu kadar beklenir...
 const REST: Duration = Duration::from_secs(2);
 /// ...ve sorunun bedelinin bu katı: sorular sunucunun zamanının yüzde birini geçmesin.
@@ -69,6 +84,9 @@ fn shown(kind: usize, entity: &Entity) -> bool {
         // Aynı klasörde petrol kulesinin alarmı da var.
         3 => name.starts_with("ch47"),
         6 => name == "travellingvendor",
+        // Bilim insanları da bu klasördedir.
+        7 => !SMALL.contains(&name) && !name.starts_with("scientist"),
+        8 => name == "simpleshark",
         _ => true,
     }
 }
@@ -208,6 +226,13 @@ mod tests {
         assert!(kept(3, 0, "ch47scientists.entity") && !kept(3, 0, "alarmsytstem"));
         assert!(!kept(6, 0, "travellingvendormarker"));
         assert!(kept(2, 0, "cupboard.tool.retro.deployed"));
+        for name in ["bear", "polarbear", "wolf2", "panther", "yeni.hayvan"] {
+            assert!(kept(7, 0, name), "{name}");
+        }
+        for name in ["jellyfish", "seagullflock", "scientist2"] {
+            assert!(!kept(7, 0, name), "{name}");
+        }
+        assert!(kept(8, 0, "simpleshark"));
     }
 
     #[test]
