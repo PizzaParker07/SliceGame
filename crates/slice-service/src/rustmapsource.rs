@@ -1,8 +1,8 @@
 //! Rust dünyası nereden gelsin: oyun üretsin, bir adresten insin ya da bu bilgisayardaki dosya olsun.
 //!
 //! Oyuna yalnızca `server.levelurl` verilir. Oyun haritayı kendi klasöründeki `server/<kimlik>/`
-//! altına indirir ama çalışma dizinindeki `server/<kimlik>/` altında arar; Linux'ta bu ikisi bizde
-//! ayrı yerdir, bir bağla birleştirilir (gerçek sunucuda denendi, docs/rust.md).
+//! altına indirir ama çalışma dizinindeki `server/<kimlik>/` altında arar. Bu ikisi Linux'ta ve
+//! oyunun kendi kopyasından açılan sunucuda ayrı yerdir, bir bağla birleştirilir (gerçek sunucuda denendi, docs/rust.md).
 
 use std::{
     fs,
@@ -74,41 +74,50 @@ pub fn address(source: &Source, folder: &Path, wine: Option<&Wine>) -> Result<St
     Ok(format!("file:///{}", path.trim_start_matches('/')))
 }
 
-/// Hazır haritayla açılacak Linux sunucusunun kimliği; iki klasördeki bağları da kurar.
-#[cfg(unix)]
+/// Hazır haritayla açılacak sunucunun kimliği; iki klasördeki bağları da kurar. Sunucu oyunun
+/// klasöründe çalışıyorsa gerekmez.
+///
+/// `game`: çalıştırılacak programın klasörü. Oyun haritayı onun altına indirir.
 pub fn identity(id: &ServerId, folder: &Path, game: &Path) -> Result<String> {
     let failed = |e: std::io::Error| format!("Haritanın klasörüne bağ kurulamadı: {e}");
     let name = format!("{LINK}{}", id.0);
-    let data = folder.join("server").join(IDENTITY);
+    let (own, shared) = (folder.join("server"), game.join("server"));
+    let data = own.join(IDENTITY);
     fs::create_dir_all(&data).map_err(failed)?;
-    let shared = game.join("server");
     fs::create_dir_all(&shared).map_err(failed)?;
     // Silinmiş sunuculardan kalanlar.
     for old in fs::read_dir(&shared).map_err(failed)?.flatten() {
         let ours = old.file_name().to_string_lossy().starts_with(LINK);
         if ours && old.path().is_symlink() && !old.path().exists() {
-            let _ = fs::remove_file(old.path());
+            let _ = unlink(&old.path());
         }
     }
-    for (place, target) in [
-        (folder.join("server").join(&name), PathBuf::from(IDENTITY)),
-        (shared.join(&name), data),
-    ] {
-        if fs::read_link(&place).is_ok_and(|now| now == target) {
+    let target = fs::canonicalize(&data).map_err(failed)?;
+    for place in [own, shared] {
+        let link = place.join(&name);
+        let leads = || fs::canonicalize(&link).is_ok_and(|now| now == target);
+        if leads() {
             continue;
         }
-        if place.is_symlink() {
-            fs::remove_file(&place).map_err(failed)?;
+        if link.is_symlink() {
+            unlink(&link).map_err(failed)?;
         }
-        std::os::unix::fs::symlink(&target, &place).map_err(failed)?;
+        facepunch::connect(&place, &name, &data)?;
+        // `mklink` hatayı yalnızca yazıyla söyleyebilir.
+        if !leads() {
+            return Err("Haritanın klasörüne bağ kurulamadı.".into());
+        }
     }
     Ok(name)
 }
 
-/// Yalnız Windows sunucusu çalışır, onda iki klasör zaten aynıdır.
-#[cfg(not(unix))]
-pub fn identity(_: &ServerId, _: &Path, _: &Path) -> Result<String> {
-    Ok(IDENTITY.into())
+/// Yalnız bağın kendisini siler.
+fn unlink(link: &Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        fs::remove_dir(link)
+    } else {
+        fs::remove_file(link)
+    }
 }
 
 /// Oyuncuların bilgisayarı bu adrese ulaşabilir mi? Ad sorulmaz, yalnız yazılışına bakılır.
@@ -317,7 +326,6 @@ mod tests {
         assert_eq!(file_name("https://a.b/"), "harita");
     }
 
-    #[cfg(unix)]
     #[test]
     fn both_folders_lead_to_the_same_world() {
         let root =
