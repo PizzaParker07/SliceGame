@@ -34,6 +34,12 @@ Minecraft 26.x, kimse girmeden dünyada yalnızca 1 chunk'ı tamamlıyor (gerçe
 
 Sözleşme: `slice-proto` (PROTOCOL 4) ve `slice_proto::solid`.
 
+## Oyuncuların görünümü
+
+- `GET /v1/skins/{ad}.png`: 64×64 görünüm, `/v1/faces` ile aynı anahtar ve kurallar. Kollar inceyse `x-slim: 1` başlığı. Yüz ve görünüm aynı indirmeden çıkar, Mojang'a yeni bir istek türü gitmez. 64×32'lik eski görünüm yeni düzene açılır.
+- Hesabı olmayan ya da Mojang'a ulaşılamayan oyuncu 404 alır; 3B'de bizim çizdiğimiz sade kıyafetle görünür. Oyunun hazır görünümleri (Steve, Alex) hiçbir yerde kullanılmaz.
+- Rust oyununda görünüm dosyası yoktur, gövde aynı sade kıyafettedir.
+
 ## 3B
 
 - Parça 32×32 blok. Görünmeyen yüzler örülmez, aynı yüzler birleşebilir.

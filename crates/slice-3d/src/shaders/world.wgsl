@@ -45,12 +45,6 @@ fn vs_solid(@location(0) word: vec4<u32>, @location(1) piece: vec4<f32>, @locati
     return out;
 }
 
-fn torch(level: f32) -> f32 {
-    // Kaynağa yakın hızla parlayan, uzakta yumuşakça sönen eğri.
-    let l = clamp(level, 0.0, 1.0);
-    return l * l * (0.35 + 0.65 * l * l) * 1.15;
-}
-
 fn cut_open() -> bool {
     return g.offset.w < 1.0e6 && g.eye.y > g.offset.w;
 }

@@ -23,9 +23,11 @@
 
 mod atlas;
 mod camera;
+mod crowd;
 mod detail;
 mod drape;
 mod guard;
+mod people;
 mod render;
 mod scene;
 mod shadow;
@@ -35,6 +37,7 @@ mod viewer;
 pub use camera::{Pose, Steer};
 pub use detail::Quality;
 pub use glam::DVec3;
+pub use people::Person;
 pub use scene::Hit;
 pub use sky::{World, hour_from_ticks};
 pub use viewer::{Frame, Size, Spot, Stats, Viewer};

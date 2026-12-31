@@ -121,7 +121,7 @@ impl Shell {
         here.sort_by_key(|i| self.selected == Some(*i));
         let mut out = Vec::new();
         for i in here {
-            let Some((x, y)) = self.spot_of(self.walkers[i].at, self.people[i].height) else {
+            let Some((x, y)) = self.spot_of_person(i) else {
                 continue;
             };
             if x < -80.0 || y < -80.0 || x > area.0 + 80.0 || y > area.1 + 80.0 {

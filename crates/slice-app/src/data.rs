@@ -60,6 +60,8 @@ pub struct Person {
     /// Yeri biliniyor mu? Bilinmiyorsa haritada görünmez.
     pub placed: bool,
     pub height: f32,
+    /// Servisin son bildirdiği yer ve yön; 3B görünüm yürüyüşü bundan kendisi yumuşatır.
+    pub told: ([f64; 3], Option<f32>),
     pub home: Spot,
     pub hearts: Option<usize>,
     pub food: Option<usize>,
@@ -83,6 +85,7 @@ impl Person {
             dim: 0,
             placed: false,
             height: 64.0,
+            told: ([0.0, 64.0, 0.0], None),
             home: (0.0, 0.0),
             hearts: None,
             food: None,

@@ -3489,7 +3489,20 @@ async fn players_have_their_real_faces() {
     assert!(kept.is_file());
     for none in ["yok_boyle.png", "a-b.png", "Notch.jpg", "..%2Ftoken.png"] {
         assert_eq!(get(none).await.status(), 404, "{none}");
+        assert_eq!(get(&format!("../skins/{none}")).await.status(), 404);
     }
+    // Bütün görünüm de aynı indirmeden gelir, aynı anahtarı ister.
+    let skins = format!("http://{}/v1/skins/notch.png", w.address);
+    let bare = client.get(&skins).send().await.unwrap();
+    assert_eq!(bare.status(), 401);
+    let skin = client.get(&skins).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(
+        (skin.status().as_u16(), &skin.headers()["x-slim"]),
+        (200, &"0".parse().unwrap())
+    );
+    let skin = image::load_from_memory(&skin.bytes().await.unwrap()).unwrap();
+    assert_eq!((skin.width(), skin.height()), (64, 64));
+    assert!(kept.with_extension("genis.png").is_file());
     // Çevrimdışı kipte ad bir hesap değildir.
     let properties = folder.join("server.properties");
     let text = fs::read_to_string(&properties).unwrap();

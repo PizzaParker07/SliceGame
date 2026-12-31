@@ -138,6 +138,8 @@ impl Prepared {
             let sum: Vec3 = quad.iter().map(|v| Vec3::from(v.at.map(f32::from))).sum();
             middles.push(sum / (4.0 * f32::from(UNIT)));
         }
+        cells.floors.sort_unstable();
+        cells.floors.dedup_by_key(|f| f.0);
         let (low, high) = span(piece);
         Self {
             vertices,
@@ -176,6 +178,13 @@ pub struct Cells {
     clear: Vec<u32>,
     /// Her sütunun en üstteki bloğunun üstü.
     tops: Vec<i16>,
+    /// Yukarı bakan yüzlerin ışığı, `spot` sırasıyla: üstünde duran oyuncu bununla aydınlanır.
+    floors: Vec<(u32, u8)>,
+}
+
+/// Parçadaki hücrenin tek sayıya sığmış yeri.
+fn spot(x: i32, y: i32, z: i32) -> u32 {
+    ((y + 2048).clamp(0, 4095) << 10 | z << 5 | x) as u32
 }
 
 impl Cells {
@@ -185,6 +194,7 @@ impl Cells {
             solid: Vec::new(),
             clear: Vec::new(),
             tops: Vec::new(),
+            floors: Vec::new(),
         }
     }
 
@@ -198,6 +208,7 @@ impl Cells {
             solid: vec![0; rows],
             clear: vec![0; rows],
             tops: vec![i16::MIN; (SIDE * SIDE) as usize],
+            floors: Vec::new(),
         }
     }
 
@@ -223,6 +234,7 @@ impl Cells {
             };
         }
         let inside = |n: i32| n.clamp(0, SIDE - 1);
+        let light = quad[0].light;
         for y in from[1]..=to[1] {
             for z in inside(from[2])..=inside(to[2]) {
                 let row = (y - self.low) * SIDE + z;
@@ -238,6 +250,9 @@ impl Cells {
                     *row |= 1 << x;
                     let top = &mut self.tops[(z * SIDE + x) as usize];
                     *top = (*top).max(y as i16 + 1);
+                    if face == 3 {
+                        self.floors.push((spot(x, y, z), light));
+                    }
                 }
             }
         }
@@ -418,6 +433,25 @@ impl Loaded {
             .min()
     }
 
+    /// Verilen yerin gök ve blok ışığı, 0..=1: ayağın altındaki ilk zemininki. Bilinmiyorsa açık hava.
+    pub fn light(&self, at: DVec3) -> [f64; 2] {
+        let cells = self
+            .near
+            .get(&place_of(at.x, at.z))
+            .and_then(|c| c.as_ref());
+        let [x, y, z] = (at + DVec3::Y * 0.3).floor().as_ivec3().into();
+        let (x, z) = (x.rem_euclid(SIDE), z.rem_euclid(SIDE));
+        let found = cells.and_then(|cells| {
+            (0..5).find_map(|down| {
+                let key = spot(x, y - down, z);
+                let at = cells.floors.binary_search_by_key(&key, |f| f.0).ok()?;
+                Some(cells.floors[at].1)
+            })
+        });
+        let light = found.unwrap_or(0xF0);
+        [light >> 4, light & 15].map(|v| f64::from(v) / 15.0)
+    }
+
     /// Blok yüzeyde ve dolu mu.
     pub fn solid(&self, at: DVec3) -> bool {
         let cells = self
@@ -585,6 +619,9 @@ mod tests {
             Some(60.0),
         );
         assert_eq!(under.unwrap().block[1], -11);
+        // Ayağın altındaki zeminin ışığı; aşağıda bir şey yoksa açık hava.
+        assert_eq!(loaded.light(DVec3::new(x, 65.0, z)), [1.0, 0.0]);
+        assert_eq!(loaded.light(DVec3::new(-23.5, -10.0, 72.5)), [0.0, 0.0]);
         assert_eq!(loaded.top(x, z), Some(65));
         assert_eq!(loaded.top(500.0, 0.0), None);
         assert!(down(200.0, 0.0, true).is_none());
