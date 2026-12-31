@@ -626,9 +626,11 @@ impl Shell {
             let Preview { url, picture } = &self.previews[i];
             let word = match picture {
                 Some(Some(picture)) => {
+                    // Kutu taşanı köşeden kesmez, resmin kendisi yuvarlanır.
                     return img(picture.clone())
                         .size_full()
                         .object_fit(ObjectFit::Cover)
+                        .rounded(px([42., 20.][i]))
                         .into_any_element();
                 }
                 _ if url.is_empty() => hint,
@@ -656,7 +658,8 @@ impl Shell {
                 div()
                     .relative()
                     .w_full()
-                    .h(px(190.))
+                    // Servis resmi 2:1 kırpar.
+                    .aspect_ratio(2.)
                     .rounded(px(20.))
                     .overflow_hidden()
                     .bg(white(0.1))
