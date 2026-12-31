@@ -178,7 +178,7 @@ pub fn meter(full: &Picture, empty: &Picture, value: Option<usize>, side: f32) -
             .size(px(side))
         }))
 }
-fn tally(count: u32) -> Div {
+pub fn tally(count: u32) -> Div {
     div()
         .absolute()
         .right(px(6.))

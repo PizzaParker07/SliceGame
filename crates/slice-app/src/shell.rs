@@ -196,6 +196,12 @@ pub struct Shell {
     pub pulse: Option<crate::pulse::Pulse>,
     pub tab: people::Tab,
     pub desk: Option<people::Desk>,
+    /// Envanterde eldeki eşya.
+    pub carry: Option<crate::bag::Carry>,
+    /// Listeden bir seferde alınan.
+    pub handful: u32,
+    /// Oyuncuların önden görünüşü.
+    pub bodies: std::collections::HashMap<gpui::SharedString, crate::art::Picture>,
     pub follow: bool,
     pub gone: Vec<usize>,
 
@@ -320,6 +326,9 @@ impl Shell {
             pulse: None,
             tab: Default::default(),
             desk: None,
+            carry: None,
+            handful: 1,
+            bodies: Default::default(),
             grab: None,
             tracks: Default::default(),
             rules: [0.40, 0.38, 0.30, 0.30],

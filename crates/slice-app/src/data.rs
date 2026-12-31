@@ -80,6 +80,8 @@ pub struct Person {
     pub bag: Vec<Option<Stack>>,
     /// Baştan ayağa.
     pub armour: [Option<Stack>; 4],
+    /// Sol el.
+    pub left: Option<Stack>,
 }
 
 impl Person {
@@ -102,6 +104,7 @@ impl Person {
             hotbar: Default::default(),
             bag: vec![None; 27],
             armour: Default::default(),
+            left: None,
         }
     }
 

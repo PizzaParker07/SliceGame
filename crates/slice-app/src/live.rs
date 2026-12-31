@@ -75,6 +75,7 @@ pub enum Wait {
     Reports,
     /// Yetki yazıldı; liste yeniden okunur.
     StaffSet,
+    BagSet,
     Reach,
     StatsPast,
     Deeds,
@@ -429,12 +430,13 @@ impl Shell {
         let news: Vec<_> = live.link.news.try_iter().take(400).collect();
         // Yürüyenler kendi karelerini ister (`astir`); akışları ekranı baştan çizdirmez.
         let step = |news: &News| {
-            matches!(
-                news,
-                News::Message(ToClient::Event {
-                    event: Event::Moves { .. }
-                })
-            )
+            let News::Message(message) = news else {
+                return false;
+            };
+            let ToClient::Event { event } = &**message else {
+                return false;
+            };
+            matches!(event, Event::Moves { .. })
         };
         let heard = !news.iter().all(step);
         for news in news {
@@ -472,6 +474,10 @@ impl Shell {
                     .into_iter()
                     .for_each(|s| self.ask_versions(s));
             }
+        }
+        if self.page == Page::Players && self.bag_opens() {
+            self.want_body();
+            self.ask_items();
         }
         let items = self.unseen_items();
         let mapped = self.page == Page::Map;
@@ -659,6 +665,11 @@ impl Shell {
             // Mojang'a o an ulaşılamamış olabilir; birkaç dakika sonra yeniden sorulur.
             News::Face(name, None) => live.faceless.push((name, self.turn + 5400)),
             News::Skin(name, skin) => {
+                let own = skin.clone().filter(|_| self.bodies.contains_key(&name));
+                if let Some((pixels, slim)) = own {
+                    self.take_body(&name, &pixels, slim);
+                }
+                let Some(live) = &mut self.live else { return };
                 if let Some(deep) = &mut live.deep {
                     deep.skin(name, skin, self.turn);
                 }
@@ -738,6 +749,7 @@ impl Shell {
                                 | Wait::PluginFile
                                 | Wait::PluginSettings(_)
                                 | Wait::StaffSet
+                                | Wait::BagSet
                                 | Wait::Given(_)
                                 | Wait::Other
                         )
@@ -1142,6 +1154,8 @@ impl Shell {
         self.power = None;
         self.pulse = None;
         self.desk = None;
+        self.carry = None;
+        self.bodies.clear();
         self.follow = false;
         self.unread = 0;
         self.dim = 0;
@@ -1589,6 +1603,7 @@ fn fill_bags(person: &mut Person, items: Vec<Item>) {
     person.hotbar = Default::default();
     person.bag = vec![None; 27];
     person.armour = Default::default();
+    person.left = None;
     for item in items {
         let stack = Some(Stack::from_id(&item.id, item.count));
         match item.slot {
@@ -1596,6 +1611,7 @@ fn fill_bags(person: &mut Person, items: Vec<Item>) {
             at @ 9..=35 => person.bag[at as usize - 9] = stack,
             // Oyunda ayaktan başa sayılır, ekranda baştan ayağa durur.
             at @ 100..=103 => person.armour[103 - at as usize] = stack,
+            -106 => person.left = stack,
             _ => {}
         }
     }

@@ -4,6 +4,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,6 +25,7 @@ public final class Hook {
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
     private static final Queue<String[]> MOVES = new ConcurrentLinkedQueue<>();
     private static final Map<String, String> PLACES = new HashMap<>();
+    private static final Set<String> WALKING = new HashSet<>();
 
     private static volatile boolean watched;
     private static volatile String selected;
@@ -77,6 +79,7 @@ public final class Hook {
     /** Bakan yok; yeniden bakılınca herkesin yeri baştan söylensin. */
     private static void forget() {
         PLACES.clear();
+        WALKING.clear();
         synchronized (Hook.class) {
             spots.clear();
         }
@@ -123,7 +126,10 @@ public final class Hook {
                 world(call(player, "level")), call(player, "getX"), call(player, "getY"),
                 call(player, "getZ"), call(player, "getYRot"));
             seen.put(name, place);
-            if (place.equals(PLACES.get(name))) continue;
+            boolean still = place.equals(PLACES.get(name));
+            // Durduğu yer bir kez daha söylenir: izleyen, yürüyüşü boşuna sürdürmesin.
+            if (still && !WALKING.remove(name)) continue;
+            if (!still) WALKING.add(name);
             Wire.send("P\t" + name + "\t" + place);
             moved = true;
         }
