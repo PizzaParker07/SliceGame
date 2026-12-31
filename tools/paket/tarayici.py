@@ -22,6 +22,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 import duman
 from duman import WINDOWS, alive, shoot, stop_service, wait_for
@@ -70,6 +71,13 @@ class Site(BaseHTTPRequestHandler):
 
     def log_message(self, *_) -> None:
         pass
+
+
+class Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """`HTTPServer` burada makinenin adını ağdan sorar; gerek yok."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
 
 
 class Hand:
@@ -267,7 +275,7 @@ def question(hand: Hand, shots: Path) -> None:
 
 
 def local(app: Path, home: Path, shots: Path) -> None:
-    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    site = Server(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     window, hand = start(app, home, SLICE_DENEME_SITE=f"http://127.0.0.1:{site.server_port}/")
     try:
@@ -340,7 +348,7 @@ def real(app: Path, home: Path, shots: Path) -> None:
 
 def missing(app: Path, home: Path, shots: Path) -> None:
     """WebView2'nin yükleyicisi, bu değişkendeki klasörde bulamazsa "kurulu değil" der."""
-    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    site = Server(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     since = len(asked)
     empty = home / "webview-yok"
