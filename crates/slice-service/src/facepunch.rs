@@ -26,9 +26,9 @@ use crate::{
 const PLACES: &str = "slice-yerler.json";
 const SHARED: &str = "Bundles";
 const DESIGNS: &str = "cfg/ai";
-const SIZES: std::ops::RangeInclusive<u32> = 1000..=6000;
+pub const SIZES: std::ops::RangeInclusive<u32> = 1000..=6000;
 /// Mac'te sunucu bir iki kişiyle eklenti denemek içindir; küçük harita çabuk açılır, az bellek ister.
-const USUAL_SIZE: u32 = if cfg!(target_os = "macos") {
+pub const USUAL_SIZE: u32 = if cfg!(target_os = "macos") {
     1000
 } else {
     3000

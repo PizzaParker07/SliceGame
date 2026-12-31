@@ -187,6 +187,13 @@ impl Web {
         String::from_utf8(bytes).map_err(|_| "İndirme sunucusunun yanıtı anlaşılamadı.".into())
     }
 
+    /// Kullanıcının verdiği adres; gövdesini çağıran okur.
+    pub async fn open(&self, url: &str) -> Result<reqwest::Response> {
+        (self.client.get(url).send().await)
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| web_error(&e))
+    }
+
     /// Özeti yayımlanmayan küçük paket.
     pub async fn bytes(&self, url: &str) -> Result<Vec<u8>> {
         const MOST: usize = 64 * 1024 * 1024;

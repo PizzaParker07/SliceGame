@@ -1,5 +1,6 @@
 //! Klavye kısayolları ve macOS'un ekranın üstündeki menüsü.
 
+use crate::{filepage::Next, shell::Shell};
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, Window, actions};
 
 actions!(
@@ -19,13 +20,13 @@ pub fn install(cx: &mut App) {
 }
 
 fn menu(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| front(cx, leave));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-    cx.on_action(|_: &Close, cx| front(cx, |window| window.remove_window()));
-    cx.on_action(|_: &Minimize, cx| front(cx, |window| window.minimize_window()));
-    cx.on_action(|_: &Zoom, cx| front(cx, |window| window.zoom_window()));
-    cx.on_action(|_: &FullScreen, cx| front(cx, |window| window.toggle_fullscreen()));
+    cx.on_action(|_: &Close, cx| front(cx, leave));
+    cx.on_action(|_: &Minimize, cx| front(cx, |window, _| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| front(cx, |window, _| window.zoom_window()));
+    cx.on_action(|_: &FullScreen, cx| front(cx, |window, _| window.toggle_fullscreen()));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -52,11 +53,19 @@ fn menu(cx: &mut App) {
     ]);
 }
 
+/// Tek pencere kapanınca uygulama da kapanır. Kaydedilmemiş dosya varsa önce sorulur.
+fn leave(window: &mut Window, cx: &mut App) {
+    match window.root::<Shell>().flatten() {
+        Some(shell) => shell.update(cx, |shell, cx| shell.leave_file(Next::Quit, cx)),
+        None => window.remove_window(),
+    }
+}
+
 /// Eylem pencere güncellenirken gelebilir; iş bitince yapılır.
-fn front(cx: &mut App, act: fn(&mut Window)) {
+fn front(cx: &mut App, act: fn(&mut Window, &mut App)) {
     cx.defer(move |cx| {
         if let Some(window) = cx.active_window() {
-            let _ = window.update(cx, |_, window, _| act(window));
+            let _ = window.update(cx, |_, window, cx| act(window, cx));
         }
     });
 }

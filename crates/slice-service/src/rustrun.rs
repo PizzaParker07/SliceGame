@@ -19,13 +19,15 @@ use tokio::{
 use crate::{
     Result,
     carbon::Launch,
-    carbonwork, console, facepunch,
+    carbonwork, console, extra, facepunch,
     files::now_ms,
     flood::Skipped,
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
     rustdeath, rustlive,
     rustmaps::data_folder,
+    rustmapsource,
+    rustplus::{self, Told},
     rustreport, rustset,
     rustthings::Things,
     rusttrack::{Tracker, What},
@@ -47,9 +49,6 @@ struct Ports {
     /// Steam'in sunucu listesi buradan sorar. Oyun portuyla aynı olamıyor.
     query: u16,
     rcon: u16,
-    /// Rust+ telefon uygulaması. Kapatılamıyor (`-1` verilince 1 numaralı portu açıyor), o yüzden
-    /// yalnız bu bilgisayara açılır.
-    app: u16,
 }
 
 impl Ports {
@@ -61,16 +60,13 @@ impl Ports {
             .filter(|port| *port != game && !taken.contains(port))
             .find(|port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, *port)).is_ok())
             .ok_or("Sunucu listesi için boş port bulunamadı.")?;
-        // İkisi birden açık tutulur ki aynı port iki kez gelmesin.
-        let failed = |e| format!("Boş port bulunamadı: {e}");
-        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(failed);
-        let (rcon, app) = (bind()?, bind()?);
-        let port = |bound: &TcpListener| bound.local_addr().map(|at| at.port()).map_err(failed);
+        let rcon = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|bound| bound.local_addr())
+            .map_err(|e| format!("Boş port bulunamadı: {e}"))?;
         Ok(Self {
             game,
             query,
-            rcon: port(&rcon)?,
-            app: port(&app)?,
+            rcon: rcon.port(),
         })
     }
 }
@@ -115,6 +111,7 @@ fn arguments(
     password: &str,
     identity: String,
     local: bool,
+    map: Option<String>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-batchmode", "-nographics", "-logfile", "-"]
         .map(Into::into)
@@ -132,21 +129,32 @@ fn arguments(
     set("rcon.port", ports.rcon.to_string());
     set("rcon.password", password.into());
     set("rcon.web", "1".into());
-    set("app.listenip", "127.0.0.1".into());
-    set("app.port", ports.app.to_string());
+    match rustplus::wanted(record).filter(|_| !local) {
+        Some(port) => {
+            set("app.listenip", "0.0.0.0".into());
+            set("app.port", port.to_string());
+        }
+        // "Hiç açma" demenin tek yolu; `-1` 1 numaralı portu açıyor.
+        None => set("app.port", "1-".into()),
+    }
     set("server.identity", identity);
     set("server.hostname", quiet_name(&record.name));
     set("server.maxplayers", record.slots.to_string());
-    if cfg!(target_os = "macos") {
+    let extra = extra::names(&record.extra);
+    if cfg!(target_os = "macos") && !extra.iter().any(|name| name == "fps.limit") {
         // Deneme sunucusu boşta dururken işlemciyi yormasın. Yalnız açılışta verilir, konsoldan
         // değiştirilirse sunucu açık kaldıkça öyle kalır.
         set("fps.limit", "30".into());
     }
-    if let Some(seed) = &record.seed {
-        set("server.seed", seed.clone());
-    }
-    if let Some(size) = record.world_size {
-        set("server.worldsize", size.to_string());
+    if let Some(url) = map {
+        set("server.levelurl", url);
+    } else {
+        if let Some(seed) = &record.seed {
+            set("server.seed", seed.clone());
+        }
+        if let Some(size) = record.world_size {
+            set("server.worldsize", size.to_string());
+        }
     }
     for (name, value) in rustset::values(&record.rust) {
         // Boş: kullanıcı sildi, oyunun varsayılanı kalsın.
@@ -154,18 +162,21 @@ fn arguments(
             set(name, value);
         }
     }
-    if let (Some(plan), Some(at)) = (&record.wipe_plan, record.wipe_at) {
+    if let Some((at, every)) = wipeplan::next_world(record) {
         // Oyuncular oyunun kendi sayacında ve sunucu listesinde görsün.
         set(
             "wipetimer.wipeunixtimestampoverride",
             (at / 1000).to_string(),
         );
-        set("server.tags", wipeplan::tag(plan).into());
+        if let Some(tag) = wipeplan::tag(every) {
+            set("server.tags", tag.into());
+        }
     }
     // Açık kalırsa haritayı Facepunch'a yüklemeye çalışır ve açılış dakikalarca durabilir.
     set("server.autouploadmap", "false".into());
     set("server.autouploadmapimages", "false".into());
     set("server.printreportstoconsole", "true".into());
+    args.extend(extra::parts(&record.extra).into_iter().map(Into::into));
     args
 }
 
@@ -228,8 +239,11 @@ impl Service {
             Ok(launched) => launched,
             Err(reason) => return State::Crashed { reason },
         };
+        let after = tokio::spawn(self.clone().after_rust_opens(instance.clone()));
         let end = supervise(instance, child, input, &access, self.config()).await;
         instance.agent.end();
+        after.abort();
+        instance.show_companion(None);
         instance.forget();
         self.rest_wine().await;
         if end.spoiled {
@@ -268,15 +282,32 @@ impl Service {
             let access = Access::renew(instance.folder(), ports.rcon, ports.query)?;
             (ports, access)
         };
-        let (place, identity) = place(instance.folder(), &game, carbon.game.is_some())?;
+        // Oxide'lı sunucunun oyunu kendi klasöründeki kopyadır.
+        let program = carbon.game.clone().unwrap_or_else(|| game.clone());
+        let (place, mut identity) = place(instance.folder(), &game, carbon.game.is_some())?;
+        if record.map.is_some() && place != program {
+            identity = rustmapsource::identity(&instance.id, instance.folder(), &program)?;
+        }
         let only_here = rustset::only_here(&record);
-        let before = instance.lock().open_here.replace(only_here);
-        if before.is_some_and(|before| before != only_here) {
+        let opened = rustset::Opened::of(&record);
+        instance.show_companion(None);
+        let before = instance.lock().opened.replace(opened.clone());
+        if before.is_some_and(|before| before != opened) {
             // Bekleyen değişiklik bu açılışla geçerli oldu.
             rustset::tell(instance);
         }
         let local = only_here || self.config().local_only;
-        let args = arguments(&record, &ports, &access.password, identity, local);
+        let wine = self.wine();
+        let map = (record.map.as_ref())
+            .map(|map| rustmapsource::address(map, instance.folder(), wine.as_ref()))
+            .transpose()?;
+        let plus = opened.plus.filter(|_| !local);
+        if let Some(port) = plus {
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).map_err(|_| {
+                format!("{port} portu (TCP, Rust+) başka bir program tarafından kullanılıyor.")
+            })?;
+        }
+        let args = arguments(&record, &ports, &access.password, identity, local, map);
         let (game_port, query) = (ports.game, ports.query);
         let text = if only_here {
             format!(
@@ -290,8 +321,11 @@ impl Service {
             )
         };
         instance.say(LineKind::Info, text);
+        if plus.is_none() {
+            let text = "Rust+ telefon uygulaması kapalı. Oyuna etkisi yok, Ayarlar'dan açılır.";
+            instance.say(LineKind::Info, text.into());
+        }
         self.warn_about_memory(instance, record.world_size);
-        let wine = self.wine();
         let _one = self.0.wine.lock().await;
         if let Some(wine) = &wine {
             // Kurulumda hazırlandı; silinmiş ya da eskimişse burada tamamlanır.
@@ -299,8 +333,7 @@ impl Service {
             wine.prepare(self.web(), &mut show).await?;
         }
         instance.show_step("Oyun dosyaları yükleniyor");
-        // Oyun `HarmonyMods`'u programının yanında arar; Oxide'da o, sunucunun kendi kopyasıdır.
-        let program = carbon.game.clone().unwrap_or(game);
+        // Oyun `HarmonyMods`'u programının yanında arar.
         let door = instance.attach_rust(&program, wine.as_ref()).await;
         let child = spawn(&place, &program, &args, carbon, wine.as_ref(), door)?;
         // Kilit bırakılmadan: kapanan başka sunucu Wine'ı bunun altından kapatmasın.
@@ -608,7 +641,8 @@ async fn heard(link: &mut Option<Link>) -> Option<News> {
 
 /// Bu satırdan sonra ne yapılıyor? Oyun `[6.2s] Terrain Erosion` satırını o iş bitince yazar.
 fn step_after(line: &str) -> Option<&'static str> {
-    const STEPS: [(&str, &str); 7] = [
+    const STEPS: [(&str, &str); 8] = [
+        ("Loading custom map", "Harita indiriliyor"),
         ("Generating procedural map", "Harita hazırlanıyor"),
         ("Terrain Erosion", "Önemli yerler kuruluyor"),
         ("Underwater Labs", "Kayalar yerleştiriliyor"),
@@ -647,6 +681,24 @@ fn fatal(line: &str) -> Option<(String, bool)> {
             ),
             false,
         ));
+    }
+    // Hazır harita. Oyun bunlardan sonra boş dünyayla açılmaya çalışıp asılı kalabiliyor.
+    if let Some(rest) = line.strip_prefix("Couldn't Download Level: ") {
+        let why = rest
+            .rsplit_once('(')
+            .map_or(rest, |(_, why)| why.trim_end_matches(')'));
+        return Some((
+            format!("Harita indirilemedi ({why}). Adresin hâlâ açıldığını denetleyin."),
+            false,
+        ));
+    }
+    if line.starts_with("World File Outdated: ") {
+        let text = "Bu harita oyunun şimdiki sürümüyle açılmıyor. Haritayı yapandan yeni sürümünü \
+                    alın ya da Ayarlar'dan başka bir harita seçin.";
+        return Some((text.to_owned(), false));
+    }
+    if line.starts_with("Could not find file ") && line.ends_with(".map\"") {
+        return Some(("Oyun haritanın dosyasını bulamadı.".to_owned(), false));
     }
     // Oyunun Mono'su Intel kodunu işlemcinin adres sınırına sığdıramadı. Rosetta'da görülmüş.
     if line.contains("Assertion at ") && line.contains("x86-codegen.h") {
@@ -717,7 +769,20 @@ impl Watch<'_> {
             } else {
                 LineKind::Info
             };
-            self.instance.say(kind, line);
+            self.tell(kind, line);
+        }
+    }
+
+    /// Oyunun satırını konsola koyar; Rust+'ınkileri anlaşılır hâliyle.
+    fn tell(&self, kind: LineKind, line: String) {
+        let port = self.instance.lock().opened.as_ref().and_then(|o| o.plus);
+        match rustplus::read(&line, port) {
+            Some(Told::Nothing) => {}
+            Some(Told::Instead(text)) => {
+                self.instance.show_companion(Some(false));
+                self.instance.say(LineKind::Warn, text);
+            }
+            None => self.instance.say(kind, line),
         }
     }
 
@@ -795,7 +860,7 @@ impl Watch<'_> {
                 for line in shown(&message.text) {
                     self.hear_steam(&line);
                     self.instance.hear_plugins(&line);
-                    self.instance.say(kind, line);
+                    self.tell(kind, line);
                 }
             }
             SAVE_ID => {
@@ -1080,7 +1145,6 @@ mod tests {
         let game = busy.wrapping_sub(200).max(2000);
         if let Ok(ports) = Ports::choose(game, &[game + 1]) {
             assert!(ports.query > game + 1);
-            assert_ne!(ports.rcon, ports.app);
         }
     }
 

@@ -1,8 +1,5 @@
 //! Rust oyununun ayarları: PvE, çürüme, gün uzunluğu ve sunucu listesinde görünen yazılar.
 
-use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, Stateful, Window, div, prelude::*, px,
-};
 use slice_proto::{Ask, FrameworkKind, ModuleChange, Modules, RustSettings};
 
 use crate::{
@@ -27,17 +24,7 @@ type Choice = (
     Get,
     Set,
 );
-const CHOICES: [Choice; 6] = [
-    (
-        "Yalnız bu bilgisayar",
-        "Başka bilgisayardan da girilebilir",
-        "Başka bilgisayardan girilemez",
-        "lock",
-        0x3E8E5A,
-        false,
-        |s| s.only_here,
-        |s, v| s.only_here = Some(v),
-    ),
+const CHOICES: [Choice; 5] = [
     (
         "PvE",
         "Oyuncular birbirine zarar verir",
@@ -249,16 +236,6 @@ pub fn knob(
         .child(part("more", "+", true))
 }
 
-const WORDS: [(Field, &str, &str); 3] = [
-    (Field::About, "Açıklama", "Sunucunu anlat"),
-    (Field::Website, "Web sitesi ya da Discord", "https://"),
-    (
-        Field::Banner,
-        "Kapak resminin adresi",
-        "https://…/resim.jpg",
-    ),
-];
-
 impl Shell {
     pub fn ask_rust(&mut self) {
         let Some(live) = &mut self.live else { return };
@@ -299,10 +276,11 @@ impl Shell {
     /// Servisin bildirdiği hâl; yazılar kutulara konur.
     pub fn take_rust(&mut self, settings: RustSettings) {
         type Read = fn(&RustSettings) -> &Option<String>;
-        let texts: [(Field, Read); 3] = [
+        let texts: [(Field, Read); 4] = [
             (Field::About, |s| &s.description),
             (Field::Website, |s| &s.website),
             (Field::Banner, |s| &s.header_image),
+            (Field::Logo, |s| &s.logo_image),
         ];
         let old = self.live.as_ref().and_then(|l| l.rust.clone());
         for (field, read) in texts {
@@ -312,24 +290,30 @@ impl Shell {
                 self.texts[field as usize] = text.replace('\n', " ");
             }
         }
+        let port = settings.rust_plus_port;
+        if old.and_then(|old| old.rust_plus_port) != port {
+            self.texts[Field::PlusPort as usize] = port.map_or_else(String::new, |p| p.to_string());
+        }
         if let Some(live) = &mut self.live {
             live.rust = Some(settings);
         }
+        self.ask_previews();
     }
 
     fn set_rust(&mut self, change: RustSettings) {
         self.order(|server| Ask::SetRust { server, change });
     }
 
-    fn save_words(&mut self) {
+    pub fn save_words(&mut self) {
         let text = |field| Some(self.text(field).trim().to_owned());
         let change = RustSettings {
             description: text(Field::About),
             website: text(Field::Website),
             header_image: text(Field::Banner),
+            logo_image: text(Field::Logo),
             ..RustSettings::default()
         };
-        let links = [&change.website, &change.header_image];
+        let links = [&change.website, &change.header_image, &change.logo_image];
         let good = |link: &&Option<String>| {
             let link = link.as_deref().unwrap_or_default();
             link.is_empty() || link.starts_with("https://") || link.starts_with("http://")
@@ -342,7 +326,7 @@ impl Shell {
         self.tell("Kaydedildi");
     }
 
-    pub fn rust_game_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn rust_game_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(now) = self.live.as_ref().and_then(|l| l.rust.as_ref()) else {
             return div().into_any_element();
         };
@@ -443,19 +427,6 @@ impl Shell {
             })
         });
         let boosts = boosts.into_iter().flatten();
-        let words = WORDS.iter().map(|&(field, name, hint)| {
-            div().relative().child(bold(16., name).mb(px(7.))).child(
-                div()
-                    .h(px(50.))
-                    .px(px(18.))
-                    .rounded(px(16.))
-                    .bg(white(0.13))
-                    .text_size(px(16.))
-                    .overflow_hidden()
-                    .child(self.input(field, hint, window, cx)),
-            )
-        });
-        let words: Vec<_> = words.collect();
         let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(16.));
         let bar = self.restart_bar(cx).map(|bar| {
             let place = div().absolute().left_0().right_0().bottom(px(146.));
@@ -490,22 +461,6 @@ impl Shell {
                                     .children(need),
                             )
                             .child(card().child(title("Hız ve sınırlar")).children(dials)),
-                    )
-                    .child(
-                        column().child(
-                            card()
-                                .gap(px(16.))
-                                .child(title("Sunucu listesinde"))
-                                .children(words)
-                                .child(
-                                    pill("save-words", "Kaydet", c(LIME), c(0x10200A))
-                                        .relative()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_words();
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
                     ),
             );
         div()

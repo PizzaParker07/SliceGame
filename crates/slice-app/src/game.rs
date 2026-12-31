@@ -48,6 +48,14 @@ pub const SOFTWARE: [(Software, &str, &str, u32); 5] = [
     ),
 ];
 
+/// Ayarlar'ın sekmeleri.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Game,
+    Server,
+    Files,
+}
+
 /// Kurucu programın kendi satırları kullanıcıya bir şey anlatmaz; işin adı kalır.
 pub fn install_step(step: &str) -> &str {
     step.split_once(" kuruluyor: ")
@@ -229,10 +237,12 @@ impl Shell {
         self.order(|server| Ask::SetGame { server, change });
     }
 
-    /// Ayarlar'ın üstündeki iki sekme.
+    /// Ayarlar'ın üstündeki sekmeler.
     pub fn settings_tabs(&self, cx: &mut Context<Self>) -> Div {
-        let game = self.live.as_ref().is_some_and(|l| l.game_tab);
-        let part = |label: &'static str, value: bool, cx: &mut Context<Self>| {
+        let tab = self.live.as_ref().map_or(Tab::Game, |l| l.tab);
+        // Kaydedilmemiş dosya başka sekmedeyken de unutulmasın.
+        let waits = self.files.dirty && tab != Tab::Files;
+        let part = |label: &'static str, value: Tab, cx: &mut Context<Self>| {
             div()
                 .id(label)
                 .relative()
@@ -243,10 +253,10 @@ impl Shell {
                 .rounded(px(17.))
                 .cursor_pointer()
                 .taps()
-                .when(game == value, |d| d.text_color(ink()))
+                .when(tab == value, |d| d.text_color(ink()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(live) = &mut this.live {
-                        live.game_tab = value;
+                        live.tab = value;
                     }
                     cx.notify();
                 }))
@@ -264,9 +274,20 @@ impl Shell {
                     div()
                         .relative()
                         .flex()
-                        .child(thumb("tabs", usize::from(!game), 2, gpui::white(), 17.))
-                        .child(part("Oyun", true, cx))
-                        .child(part("Sunucu", false, cx)),
+                        .child(thumb("tabs", tab as usize, 3, gpui::white(), 17.))
+                        .child(part("Oyun", Tab::Game, cx))
+                        .child(part("Sunucu", Tab::Server, cx))
+                        .child(part("Dosyalar", Tab::Files, cx).when(waits, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(7.))
+                                    .right(px(10.))
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(c(AMBER)),
+                            )
+                        })),
                 ),
             )
     }

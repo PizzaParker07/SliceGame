@@ -1,6 +1,6 @@
 //! Rust sunucularının haritası: `slice-rustmap` ne zaman açılır, ne zaman yenilenir.
 //!
-//! Harita dosyasını oyun ilk açılışta yazar ve temizliğe (wipe) kadar değiştirmez. Klasörde birden
+//! Harita dosyasını oyun ilk açılışta yazar ya da indirir ve temizliğe (wipe) kadar değiştirmez. Klasörde birden
 //! çok varsa en son yazılan geçerlidir.
 
 use std::{
@@ -58,11 +58,8 @@ pub fn data_folder(folder: &Path) -> PathBuf {
 
 fn newest(folder: &Path) -> Option<Stamp> {
     let entries = fs::read_dir(data_folder(folder)).ok()?.flatten();
-    let maps = entries.filter(|entry| {
-        let name = entry.file_name();
-        let name = name.to_str().unwrap_or("");
-        name.starts_with("proceduralmap.") && name.ends_with(".map")
-    });
+    // Hazır haritanın adını adresi belirler, `proceduralmap` ile başlamaz.
+    let maps = entries.filter(|entry| entry.path().extension().is_some_and(|end| end == "map"));
     let stamp = |entry: fs::DirEntry| {
         let data = entry.metadata().ok()?;
         Some(Stamp(entry.path(), data.len(), data.modified().ok()?))

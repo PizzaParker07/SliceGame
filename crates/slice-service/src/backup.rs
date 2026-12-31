@@ -22,7 +22,8 @@ const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Sunucu klasörünün kökünde yedeklenmeyenler: yeniden indirilen ya da üretilenler.
 /// Geri dönüşte eski klasörden yenisine geçerler.
-pub const REMADE: [&str; 20] = [
+pub const REMADE: [&str; 21] = [
+    crate::filetrash::FOLDER,
     ".fabric",
     "libraries",
     "versions",
@@ -57,7 +58,7 @@ const OWN: [&str; 5] = [
     "slice-rcon.json",
 ];
 
-fn skipped(parts: &[&str]) -> bool {
+pub fn skipped(parts: &[&str]) -> bool {
     let Some(last) = parts.last() else {
         return true;
     };
@@ -71,7 +72,9 @@ fn skipped(parts: &[&str]) -> bool {
     root || *last == "session.lock"
         // Rust: ortak dosyalara giden öteki bağ.
         || matches!(parts, ["cfg", "ai", ..])
+        || matches!(parts, ["server", name, ..] if name.starts_with(crate::rustmapsource::LINK))
         || parts.contains(&".paper-remapped")
+        || last.starts_with("slice-gelen-")
         || last.ends_with(".yeni")
         || last.ends_with(".indiriliyor")
 }

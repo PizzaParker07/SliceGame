@@ -154,6 +154,8 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
             "/v1/servers/{server}/harms/{harm}/{file}",
             get(harm_picture),
         )
+        .route("/v1/servers/{server}/logo.png", get(logo))
+        .route("/v1/servers/{server}/banner.png", get(banner))
         .route("/v1/plugins/{file}", get(plugin_icon))
         .route("/v1/items/{file}", get(item_icon))
         .route("/v1/servers/{server}/icons.bin", get(icon_pack))
@@ -202,7 +204,8 @@ async fn retire(State(api): State<Arc<Api>>, headers: HeaderMap, uri: Uri) -> Re
 
 async fn connect(State(api): State<Arc<Api>>, upgrade: WebSocketUpgrade) -> Response {
     upgrade
-        .max_message_size(64 * 1024)
+        // Düzenleyicideki en büyük dosya 1 MB; JSON'da kaçışlarla birkaç katına çıkabilir.
+        .max_message_size(8 * 1024 * 1024)
         .on_upgrade(move |socket| talk(api, socket))
 }
 
@@ -259,10 +262,25 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::Unban { .. }
                             | Ask::Bans { .. }
                             | Ask::Things { .. }
-                            | Ask::PlanWipe { .. }
+                            | Ask::SaveWipe { .. }
+                            | Ask::DeleteWipe { .. }
+                            | Ask::SkipWipe { .. }
+                            | Ask::PreviewWipe { .. }
                             | Ask::RustSettings { .. }
                             | Ask::Staff { .. }
                             | Ask::Reach { .. }
+                            | Ask::Files { .. }
+                            | Ask::FindFiles { .. }
+                            | Ask::ReadFile { .. }
+                            | Ask::SaveFile { .. }
+                            | Ask::MakeFolder { .. }
+                            | Ask::RenameFile { .. }
+                            | Ask::DeleteFile { .. }
+                            | Ask::BringFile { .. }
+                            | Ask::Unzip { .. }
+                            | Ask::Trash { .. }
+                            | Ask::Untrash { .. }
+                            | Ask::EmptyTrash { .. }
                             | Ask::SetStaff { .. }
                             | Ask::SetRust { .. }
                             | Ask::Delete { .. }
@@ -465,6 +483,33 @@ async fn plugin_icon(
         return StatusCode::NOT_FOUND.into_response();
     };
     match api.service.modrinth().icon(project).await {
+        Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Rust: sunucu listesindeki logo ve kapak resmi; ayarlardaki adresten inip küçültülür.
+async fn logo(api: State<Arc<Api>>, headers: HeaderMap, server: Path<String>) -> Response {
+    look_picture(api, headers, server, true).await
+}
+
+async fn banner(api: State<Arc<Api>>, headers: HeaderMap, server: Path<String>) -> Response {
+    look_picture(api, headers, server, false).await
+}
+
+async fn look_picture(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(server): Path<String>,
+    logo: bool,
+) -> Response {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(server) = ServerId::parse(&server) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match api.service.look_picture(&server, logo).await {
         Some(png) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
