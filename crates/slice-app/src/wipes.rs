@@ -17,6 +17,7 @@ use crate::{
     icons::icon,
     live::Wait,
     motion::{rise, slide, thumb},
+    options::Section,
     shell::{Field, Page, Shell},
     sound::{self, Sound, Taps},
     ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, switch, tip, white},
@@ -330,6 +331,9 @@ fn typed_map(text: &str, size: u32) -> Result<MapChoice, &'static str> {
     if text.starts_with("http://") || text.starts_with("https://") {
         return Ok(MapChoice::Url { url: text.into() });
     }
+    if std::path::Path::new(text).is_absolute() {
+        return Ok(MapChoice::File { path: text.into() });
+    }
     let seed = match text {
         "" => None,
         _ => match text.parse::<u32>() {
@@ -465,6 +469,8 @@ impl Shell {
 
     pub fn open_wipes(&mut self) {
         self.page = Page::Settings;
+        // Geri dönünce kartın olduğu bölüm açılsın.
+        self.section = Section::World;
         if let Some(live) = &mut self.live {
             live.game_tab = false;
             live.wipes = Some(Desk::default());
@@ -1133,11 +1139,7 @@ impl Shell {
                     })),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .children(trouble.map(|why| bold(15., why.clone()).text_color(c(AMBER)))),
-            )
+            .child(div().flex_1())
             .child(if last {
                 go("wipe-save", "Planı kaydet")
                     .when(trouble.is_some(), |d| d.opacity(0.45))
@@ -1151,6 +1153,14 @@ impl Shell {
                     cx.notify();
                 }))
             });
+        // Yan sütun dar; yazı düğmelerin yanında değil üstünde durur.
+        let feet = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .children(trouble.map(|why| bold(15., why.clone()).text_color(c(AMBER))))
+            .child(feet);
         let page = self
             .glass(30.)
             .relative()

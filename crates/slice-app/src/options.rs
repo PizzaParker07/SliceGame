@@ -491,7 +491,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(bold(16., "Öğrenilen planlar da silinsin"))
+                    .child(bold(16., "Blueprint'ler de silinsin"))
                     .child(
                         switch("map-plans", draft.plans, c(LIME)).on_click(cx.listener(
                             |this, _, _, cx| {
