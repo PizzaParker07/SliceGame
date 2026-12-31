@@ -282,11 +282,11 @@ impl Service {
             let access = Access::renew(instance.folder(), ports.rcon, ports.query)?;
             (ports, access)
         };
+        // Oxide'lı sunucunun oyunu kendi klasöründeki kopyadır.
+        let program = carbon.game.clone().unwrap_or_else(|| game.clone());
         let (place, mut identity) = place(instance.folder(), &game, carbon.game.is_some())?;
-        if record.map.is_some() && place != game {
-            // Oyun haritayı programının yanına indirir; Oxide'da o, sunucunun kendi kopyasıdır.
-            let program = carbon.game.as_ref().unwrap_or(&game);
-            identity = rustmapsource::identity(&instance.id, instance.folder(), program)?;
+        if record.map.is_some() && place != program {
+            identity = rustmapsource::identity(&instance.id, instance.folder(), &program)?;
         }
         let only_here = rustset::only_here(&record);
         let opened = rustset::Opened::of(&record);
@@ -333,8 +333,7 @@ impl Service {
             wine.prepare(self.web(), &mut show).await?;
         }
         instance.show_step("Oyun dosyaları yükleniyor");
-        // Oyun `HarmonyMods`'u programının yanında arar; Oxide'da o, sunucunun kendi kopyasıdır.
-        let program = carbon.game.clone().unwrap_or(game);
+        // Oyun `HarmonyMods`'u programının yanında arar.
         let door = instance.attach_rust(&program, wine.as_ref()).await;
         let child = spawn(&place, &program, &args, carbon, wine.as_ref(), door)?;
         // Kilit bırakılmadan: kapanan başka sunucu Wine'ı bunun altından kapatmasın.
