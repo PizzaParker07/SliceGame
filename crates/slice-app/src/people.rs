@@ -143,7 +143,7 @@ fn told(deed: &Deed, items: &[ItemKind]) -> (String, &'static str, u32) {
 
 impl Shell {
     /// Sunucunun bu oyuncu için kullandığı kimlik.
-    fn player_id(&self, i: usize) -> Option<String> {
+    pub fn player_id(&self, i: usize) -> Option<String> {
         let person = &self.people[i];
         if self.on_rust() {
             person.steam.clone()
