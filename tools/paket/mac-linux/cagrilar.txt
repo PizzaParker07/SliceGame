@@ -287,6 +287,7 @@
   _NSKeyValueChangeNewKey
   _NSProcessInfoPowerStateDidChangeNotification
   _NSProcessInfoThermalStateDidChangeNotification
+  _NSURLErrorDomain
 /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit 1.0.0 275.0.0
   _IOIteratorNext
   _IOObjectRelease
@@ -415,6 +416,7 @@
   _dispatch_source_create
   _dispatch_source_merge_data
   _dispatch_source_set_event_handler_f
+  _dispatch_sync_f
   _dispatch_time
   _dlclose
   _dlerror
@@ -465,9 +467,11 @@
   _getifaddrs
   _getpeername
   _getpid
+  _getpwuid_r
   _getsockname
   _getsockopt
   _gettimeofday
+  _getuid
   _host_processor_info
   _host_statistics64
   _hypot
@@ -639,6 +643,8 @@
   dyld_stub_binder x86_64
 /usr/lib/libiconv.2.dylib 7.0.0 7.0.0
 /usr/lib/libobjc.A.dylib 1.0.0 228.0.0
+  _OBJC_EHTYPE_id
+  ___objc_personality_v0
   _class_addIvar
   _class_addMethod
   _class_addProtocol
@@ -655,9 +661,11 @@
   _objc_autoreleasePoolPop
   _objc_autoreleasePoolPush
   _objc_autoreleaseReturnValue
+  _objc_begin_catch
   _objc_copyWeak
   _objc_destroyWeak
   _objc_disposeClassPair
+  _objc_end_catch
   _objc_getAssociatedObject
   _objc_getClass
   _objc_getProtocol

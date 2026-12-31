@@ -155,6 +155,11 @@ impl Mods {
         self.busy || self.path.is_some() || self.offer.is_some() || self.next.is_some()
     }
 
+    /// Onay kartı ekranda.
+    pub fn offering(&self) -> bool {
+        self.offer.is_some()
+    }
+
     pub fn offered(&mut self, reply: Reply) {
         if let Reply::PluginFile {
             plugin,
@@ -319,6 +324,9 @@ impl Shell {
         let Some(framework) = mods.installed().filter(|_| mods.choosing.is_none()) else {
             return self.frames_page(closed, cx);
         };
+        if self.browsing() {
+            return self.web_page(window, cx);
+        }
         let list = live.plugins.list.as_deref().unwrap_or_default();
         let chosen = mods.chosen(list);
         let rows = list.iter().enumerate().map(|(i, plugin)| {
@@ -413,7 +421,9 @@ impl Shell {
                         pill("find-mod", "Eklenti bul", c(LIME), c(0x10200A))
                             .flex_1()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(mods) = this.mods() {
+                                if !this.open_web(false, cx)
+                                    && let Some(mods) = this.mods()
+                                {
                                     mods.store.get_or_insert_default();
                                 }
                                 cx.notify();

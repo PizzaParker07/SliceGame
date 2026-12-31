@@ -157,7 +157,7 @@ pub fn ask_address(page: &str, parts: &[(&str, &str)]) -> String {
 }
 
 impl Shell {
-    fn plugin_files(&self) -> &'static [&'static str] {
+    pub fn plugin_files(&self) -> &'static [&'static str] {
         if self.on_rust() {
             &["cs", "zip"]
         } else {
@@ -213,15 +213,7 @@ impl Shell {
                 live.mods.busy = false;
                 match copy {
                     Ok(path) if live.current.as_ref() == Some(&server) => {
-                        live.mods.path = Some(path.clone());
-                        live.ask(
-                            Ask::ReadPlugin {
-                                server,
-                                path,
-                                inside: None,
-                            },
-                            Wait::PluginFile,
-                        );
+                        this.ask_file(path);
                     }
                     Ok(_) => {}
                     Err(e) => this.tell(format!("Dosya okunamadı: {e}")),
@@ -232,25 +224,62 @@ impl Shell {
         .detach();
     }
 
-    fn browse_curseforge(&mut self, cx: &mut Context<Self>) {
-        let text = self.text(Field::Plugin).trim().to_owned();
-        let Some(server) = self.live.as_ref().and_then(|l| l.server()) else {
+    /// Bizim klasörümüzdeki dosyayı servise okutur; içindekiler gösterilip sorulur.
+    pub fn ask_file(&mut self, path: PathBuf) {
+        let Some(live) = &mut self.live else { return };
+        let Some(server) = live.current.clone() else {
             return;
         };
-        let url = search(server.software, &server.minecraft, &text);
-        self.browse("CurseForge", url, cx);
+        live.mods.path = Some(path.clone());
+        let inside = None;
+        live.ask(
+            Ask::ReadPlugin {
+                server,
+                path,
+                inside,
+            },
+            Wait::PluginFile,
+        );
+    }
+
+    pub fn asking_file(&self) -> bool {
+        let live = self.live.as_ref();
+        live.is_some_and(|l| l.mods.asking() || l.plugins.work.is_some())
+    }
+
+    pub fn curseforge_address(&self) -> Option<String> {
+        let text = self.text(Field::Plugin).trim();
+        let server = self.live.as_ref()?.server()?;
+        Some(search(server.software, &server.minecraft, text))
+    }
+
+    /// Uygulamanın içinde; olmuyorsa tarayıcıda.
+    fn browse_curseforge(&mut self, cx: &mut Context<Self>) {
+        if !self.open_web(true, cx)
+            && let Some(url) = self.curseforge_address()
+        {
+            self.browse("CurseForge", url, cx);
+        }
+    }
+
+    pub fn store_address(&self) -> String {
+        let mods = self.live.as_ref().map(|l| &l.mods);
+        let store = mods.and_then(|m| m.store).unwrap_or_default();
+        let kind = mods.and_then(|m| m.installed()).map(|f| f.kind);
+        store.address(self.text(Field::Plugin), kind)
     }
 
     pub fn browse_store(&mut self, cx: &mut Context<Self>) {
-        let text = self.text(Field::Plugin).to_owned();
-        let Some(live) = &self.live else { return };
-        let store = live.mods.store.unwrap_or_default();
-        let url = store.address(&text, live.mods.installed().map(|f| f.kind));
-        self.browse(store.site.name(), url, cx);
+        if self.open_web(false, cx) {
+            return;
+        }
+        let store = self.live.as_ref().and_then(|l| l.mods.store);
+        let url = self.store_address();
+        self.browse(store.unwrap_or_default().site.name(), url, cx);
     }
 
     /// Adresi açar, inecek dosyayı bekler.
-    fn browse(&mut self, site: &'static str, url: String, cx: &mut Context<Self>) {
+    pub fn browse(&mut self, site: &'static str, url: String, cx: &mut Context<Self>) {
         let ends = self.plugin_files();
         let Some(folder) = downloads() else {
             cx.open_url(&url);

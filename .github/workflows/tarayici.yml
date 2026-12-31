@@ -1,0 +1,63 @@
+# Uygulamanın içindeki eklenti sitesi, gerçek Mac ve Windows penceresinde (tools/paket/tarayici.py).
+# Gerçek sitelere yalnız birer arama açılır; hesap ve indirme yoktur.
+#
+# Yalnız `claude/slice-paket` dalına iletisinde `[tarayici]` olan commit gönderilince başlar.
+name: Tarayıcı görünümü
+
+on:
+  push:
+    branches: [claude/slice-paket]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    tarayici-${{ (github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[tarayici]'))
+      && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  deneme:
+    name: Tarayıcı görünümü (${{ matrix.runner }})
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[tarayici]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: tarayici-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: tarayici-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Derle
+        run: cargo build --locked -p slice-app -p slice-service
+      - name: Gerçek pencerede dene
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" tools/paket/tarayici.py target/debug/slicegame$([ "$RUNNER_OS" = Windows ] && echo .exe) target/tarayici
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: tarayici-${{ matrix.runner }}
+          path: target/tarayici
+          if-no-files-found: ignore
+          retention-days: 7

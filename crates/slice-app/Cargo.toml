@@ -22,3 +22,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # Arayüz sesleri. Linux'ta derlemek ALSA geliştirme paketi isterdi; orada ses yok.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rodio = { version = "0.22", default-features = false, features = ["playback"] }
+
+# Eklenti sitelerinin kendi sayfası pencerenin içinde: Mac'te WKWebView, Windows'ta WebView2.
+# Linux'ta GTK isterdi; orada site tarayıcıda açılır. gnullvm (Linux'ta yapılan deneme paketi)
+# Microsoft'un yükleyicisini ayrı DLL olarak isterdi, o da tarayıcıyı kullanır. Koşul `build.rs`'te de var.
+[target.'cfg(any(all(windows, not(target_abi = "llvm")), target_os = "macos"))'.dependencies]
+wry = { version = "0.58", default-features = false }
+
+# wry sayfanın açılamadığını söylemiyor; WebView2'den kendimiz soruyoruz. Sürümü wry'ninkidir.
+[target.'cfg(all(windows, not(target_abi = "llvm")))'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"

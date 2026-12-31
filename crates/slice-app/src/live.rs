@@ -147,6 +147,10 @@ pub struct Live {
     pub mods: crate::carbon::Mods,
     pub rust: Option<RustSettings>,
     pub watch: Option<crate::bring::Watch>,
+    /// Uygulamanın içinde açık eklenti sitesi.
+    pub web: Option<crate::web::Web>,
+    /// Bırakılacak siteler; görünüm arayüzün kilidi dışında kapatılır.
+    pub left: Vec<crate::web::Web>,
     pub staff: Vec<Staff>,
     /// Oyunculara yapılanlar, eskiden yeniye.
     pub deeds: Vec<Deed>,
@@ -286,6 +290,8 @@ impl Live {
             mods: Default::default(),
             rust: None,
             watch: None,
+            web: None,
+            left: Vec::new(),
             staff: Vec::new(),
             deeds: Vec::new(),
             bans: Vec::new(),
@@ -480,6 +486,7 @@ impl Shell {
         }
         self.pace();
         self.deep_people();
+        self.web_tick(frame, cx);
         let (area, dim, view) = (self.area, self.dim, self.views[self.dim]);
         // Oyuncular ekranı kimse seçilmemişken en uzun oynayanı gösterir; çantası da sorulsun.
         if self.page == Page::Players && self.selected.is_none_or(|i| self.gone.contains(&i)) {
@@ -1327,6 +1334,7 @@ impl Shell {
             live.mods = Default::default();
             live.rust = None;
             live.watch = None;
+            live.left.extend(live.web.take());
             live.staff.clear();
             live.deeds.clear();
             live.bans.clear();
