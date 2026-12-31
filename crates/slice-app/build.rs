@@ -8,6 +8,13 @@ use std::{env, fs, path::Path};
 const ICON: &str = "../../tools/paket/simge/slicegame.ico";
 
 fn main() {
+    // Tarayıcı görünümü (`webview.rs`) nerede var? Cargo.toml'daki koşulun aynısı.
+    println!("cargo:rustc-check-cfg=cfg(webview)");
+    let is = |name: &str| std::env::var(name).unwrap_or_default();
+    let windows = is("CARGO_CFG_TARGET_OS") == "windows" && is("CARGO_CFG_TARGET_ABI") != "llvm";
+    if windows || is("CARGO_CFG_TARGET_OS") == "macos" {
+        println!("cargo:rustc-cfg=webview");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={ICON}");
     let target = |name: &str| env::var(name).unwrap_or_default();

@@ -1,9 +1,9 @@
 //! Rust eklenti mağazaları: uMod ve Codefling.
 //!
-//! İki sitenin koşulları da eklentilerini başka bir programda listelemeye izin vermiyor (bkz.
-//! docs/rust.md). Bu yüzden burada yalnızca ne arandığı seçilir; sonuçlar kullanıcının
-//! tarayıcısında, sitenin kendi sayfasında çıkar. İndirmeyi ve satın almayı kullanıcı orada yapar,
-//! inen dosyayı `bring.rs` yakalar.
+//! İki sitenin koşulları da eklentilerinin bilgisini toplayıp başka yerde listelemeye izin vermiyor
+//! (bkz. docs/rust.md). Bu yüzden burada yalnızca ne arandığı seçilir; sonuçlar sitenin kendi
+//! sayfasında çıkar: uygulamanın içinde (`web.rs`), olmuyorsa kullanıcının tarayıcısında. İndirmeyi
+//! ve satın almayı kullanıcı orada yapar, inen dosyayı biz yakalarız.
 
 use gpui::{AnyElement, Context, Hsla, Window, div, prelude::*, px};
 use slice_proto::FrameworkKind;
@@ -14,6 +14,7 @@ use crate::{
     shell::{Field, Shell},
     sound::Taps,
     ui::{LIME, bold, c, pill, round, soft, white},
+    webview::is_here,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -43,8 +44,8 @@ pub enum Order {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Store {
     pub site: Site,
-    price: Price,
-    order: Order,
+    pub price: Price,
+    pub order: Order,
 }
 
 impl Site {
@@ -55,7 +56,7 @@ impl Site {
         }
     }
 
-    fn color(self) -> Hsla {
+    pub fn color(self) -> Hsla {
         c(match self {
             Self::Umod => 0xF0562D,
             Self::Codefling => 0x3B6FE0,
@@ -63,7 +64,7 @@ impl Site {
     }
 
     /// İndirmek için sitenin istediği.
-    fn terms(self) -> &'static str {
+    pub fn terms(self) -> &'static str {
         match self {
             Self::Umod => {
                 "uMod artık OxideMod'un sitesinde. Koşullarına göre indirmek için 18 yaşında olmalısın."
@@ -136,7 +137,7 @@ impl Store {
 }
 
 impl Shell {
-    fn turn_store(&mut self, change: impl FnOnce(&mut Store)) {
+    pub fn turn_store(&mut self, change: impl FnOnce(&mut Store)) {
         if let Some(store) = self.live.as_mut().and_then(|l| l.mods.store.as_mut()) {
             change(store);
         }
@@ -293,7 +294,11 @@ impl Shell {
                     .gap(px(6.))
                     .child(soft(
                         15.,
-                        "Bu siteler listelerinin başka uygulamada gösterilmesine izin vermiyor, o yüzden tarayıcında açılır. Eklentiyi orada indir; .cs ya da .zip İndirilenler'e gelince içinde ne olduğunu gösterip sorarım.",
+                        if is_here() {
+                            "Sitenin kendi sayfası burada, uygulamanın içinde açılır. İndirdiğin .cs ya da .zip bize gelir; içinde ne olduğunu gösterip sorarım."
+                        } else {
+                            "Sitenin kendi sayfası tarayıcında açılır. Eklentiyi orada indir; .cs ya da .zip İndirilenler'e gelince içinde ne olduğunu gösterip sorarım."
+                        },
                     ))
                     .child(soft(14.5, store.site.terms())),
             )

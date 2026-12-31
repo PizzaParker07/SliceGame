@@ -24,6 +24,7 @@ icons!(
     "archive",
     "arrow-clockwise",
     "arrow-left",
+    "arrow-right",
     "arrow-square-out",
     "arrow-up",
     "arrows-out",

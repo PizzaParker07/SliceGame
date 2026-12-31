@@ -27,7 +27,7 @@ Türler `slice-proto` içinde: `Plugin`, `FoundPlugin`, `PluginOffer`.
 
 CurseForge'un API'si geliştiriciye özel, paylaşılması yasak bir anahtar ister ([koşullar](https://support.curseforge.com/support/solutions/articles/9000207405)); uygulamanın içine konan anahtar herkese açılmış olur. Dosyaları doğrudan indirmek de anahtar ister. Bu yüzden API kullanılmaz ve site taranmaz:
 
-1. "CurseForge'da ara" siteyi kullanıcının tarayıcısında, sunucunun sürümü ve yükleyicisiyle açar. İndirmeyi kullanıcı yapar.
+1. "CurseForge'da ara" sitenin kendi sayfasını uygulamanın içinde, sunucunun sürümü ve yükleyicisiyle açar (ayrıntı: `rust.md`, "Mağazalar"). Linux'ta ve WebView2'si olmayan Windows'ta kullanıcının tarayıcısında açılır. İndirmeyi kullanıcı yapar.
 2. Uygulama yarım saat boyunca İndirilenler klasörüne yeni gelen `.jar` dosyalarına bakar (`bring.rs`). Boyu iki bakışta değişmeyen dosya inmiş sayılır.
 3. Dosya `<veri>/gelen/` altına kopyalanır, çünkü Mac İndirilenler'i yalnızca izin verilen programa açar. Servis kopyayı okur (`Ask::ReadPlugin`), kullanıcı onaylarsa ekler (`Ask::AddPlugin`, `plugfile.rs`).
 
