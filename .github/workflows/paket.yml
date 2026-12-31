@@ -5,6 +5,7 @@ name: Paket
 # isteğiyle (`pull_request_target` dahil) başlamaz: dışarıdan gelen kod burada çalışmaz.
 #   [paket]      Windows paketi
 #   [paket mac]  Windows ve iki Mac paketi, Linux'ta derlenen Mac paketi de
+#   [paket kisa] bütün paketler, uzun denemeler olmadan: açılış, eklenti sitesi, 3B oyuncular
 #   [paket silicon]  yalnız Apple Silicon paketi, kısa açılış denemesiyle
 #   [paket capraz]   yalnız Linux'ta derlenen Apple Silicon paketi; gerçek Mac'te açılır
 #   [test]       uzun testler, Windows'ta
@@ -40,18 +41,21 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
+  KISA: ${{ contains(github.event.head_commit.message, '[paket kisa]') }}
 
 jobs:
   mac:
     name: macOS (${{ matrix.name }})
     if: >-
       ${{ inputs.mac || contains(github.event.head_commit.message, '[paket mac]')
+      || contains(github.event.head_commit.message, '[paket kisa]')
       || contains(github.event.head_commit.message, '[paket silicon]') }}
     strategy:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON((inputs.mac || contains(github.event.head_commit.message, '[paket mac]'))
+          ${{ fromJSON((inputs.mac || contains(github.event.head_commit.message, '[paket mac]')
+          || contains(github.event.head_commit.message, '[paket kisa]'))
           && '[{"runner": "macos-15", "name": "apple-silicon"}, {"runner": "macos-15-intel", "name": "intel"}]'
           || '[{"runner": "macos-15", "name": "apple-silicon"}]') }}
     runs-on: ${{ matrix.runner }}
@@ -97,17 +101,17 @@ jobs:
           python3 tools/paket/duman.py target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/pencere.png
       # Paper'ı yalnız kurar; açmaz, EULA'yı onaylamaz.
       - name: Tohum haritası
-        if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[paket silicon]') }}
+        if: ${{ !cancelled() && env.KISA != 'true' && !contains(github.event.head_commit.message, '[paket silicon]') }}
         run: python3 tools/paket/tohum.py target/deneme/SliceGame.app/Contents/MacOS/slice-service target/goruntu/tohum.png
       # Paketteki programın içinde eklenti sitesi. Gerçek siteler yalnız bir Mac'te açılır.
       - name: Eklenti sitesi
         if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[paket silicon]') }}
         timeout-minutes: 15
-        run: python3 tools/paket/tarayici.py ${{ matrix.name == 'intel' && '--yerel' || '' }} target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/tarayici
+        run: python3 tools/paket/tarayici.py ${{ (matrix.name == 'intel' || env.KISA == 'true') && '--yerel' || '' }} target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/tarayici
       # Kullanıcıda olabilecek sürümlerden (0.4.0, 0.5.0) geçiş, sunucu kapalıyken ve açıkken.
       # `fake_paper` bizim sahte sunucumuzdur, içinde Minecraft yoktur.
       - name: Önceki sürümleri derle
-        if: ${{ !cancelled() && matrix.name == 'apple-silicon' && !contains(github.event.head_commit.message, '[paket silicon]') }}
+        if: ${{ !cancelled() && env.KISA != 'true' && matrix.name == 'apple-silicon' && !contains(github.event.head_commit.message, '[paket silicon]') }}
         shell: bash
         run: |
           for old in 0.4.0=070fcb2cd5745aed62a66cc6e9540cde9a51ec8d 0.5.0=33e1c2b9b1a24b0b91829e4fb998a08cb0cd677e; do
@@ -120,7 +124,7 @@ jobs:
             cp target/onceki/debug/slice-service target/onceki/debug/examples/fake_paper "$to"
           done
       - name: Önceki sürümlerden geçiş
-        if: ${{ !cancelled() && matrix.name == 'apple-silicon' && !contains(github.event.head_commit.message, '[paket silicon]') }}
+        if: ${{ !cancelled() && env.KISA != 'true' && matrix.name == 'apple-silicon' && !contains(github.event.head_commit.message, '[paket silicon]') }}
         shell: bash
         run: |
           py=$(command -v python3 || command -v python)
@@ -162,6 +166,7 @@ jobs:
     name: Mac paketi, Linux'ta
     if: >-
       ${{ inputs.mac || contains(github.event.head_commit.message, '[paket mac]')
+      || contains(github.event.head_commit.message, '[paket kisa]')
       || contains(github.event.head_commit.message, '[paket capraz]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -218,6 +223,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch'
       || contains(github.event.head_commit.message, '[paket]')
+      || contains(github.event.head_commit.message, '[paket kisa]')
       || contains(github.event.head_commit.message, '[paket mac]') }}
     runs-on: windows-2025
     timeout-minutes: 120
@@ -275,12 +281,12 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           python tools/paket/duman.py target/deneme/SliceGame/slicegame.exe target/goruntu/pencere.png
       - name: Tohum haritası
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.KISA != 'true' }}
         run: python tools/paket/tohum.py target/deneme/SliceGame/slice-service.exe target/goruntu/tohum.png
       - name: Eklenti sitesi
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: python tools/paket/tarayici.py target/deneme/SliceGame/slicegame.exe target/goruntu/tarayici
+        run: python tools/paket/tarayici.py ${{ env.KISA == 'true' && '--yerel' || '' }} target/deneme/SliceGame/slicegame.exe target/goruntu/tarayici
       # İnsan gövdeli Rust oyuncuları ve küplü gövde; 50 kişiyle kare süresi. Görüntüye gözle bakılır.
       - name: 3B oyuncular
         if: ${{ !cancelled() }}
@@ -309,7 +315,7 @@ jobs:
           retention-days: 7
       # Paket yukarıda yüklendi: bu düşerse de iner, ama iş kırmızı olur. Oyun Steam'den iner.
       - name: Gerçek Rust sunucusu
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.KISA != 'true' }}
         timeout-minutes: 35
         shell: pwsh
         run: python tools/paket/rust_deneme.py target/deneme/SliceGame/slice-service.exe target/rust-gunluk
@@ -323,7 +329,7 @@ jobs:
       # Harita karosu serilmiş arazi, DX12 ile. Makinede ekran kartı yok, Windows'un yazılım
       # çizicisi (WARP) çizer. Çizemezse düşer.
       - name: 3B arazi
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.KISA != 'true' }}
         timeout-minutes: 15
         shell: bash
         env:
@@ -336,7 +342,7 @@ jobs:
       # Kullanıcıda olabilecek sürümlerden (0.4.0, 0.5.0) geçiş, sunucu kapalıyken ve açıkken.
       # `fake_paper` bizim sahte sunucumuzdur, içinde Minecraft yoktur.
       - name: Önceki sürümleri derle
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.KISA != 'true' }}
         shell: bash
         run: |
           for old in 0.4.0=070fcb2cd5745aed62a66cc6e9540cde9a51ec8d 0.5.0=33e1c2b9b1a24b0b91829e4fb998a08cb0cd677e; do
@@ -349,7 +355,7 @@ jobs:
             cp target/onceki/debug/slice-service.exe target/onceki/debug/examples/fake_paper.exe "$to"
           done
       - name: Önceki sürümlerden geçiş
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.KISA != 'true' }}
         shell: bash
         run: |
           py=$(command -v python3 || command -v python)
