@@ -1271,6 +1271,7 @@ impl Shell {
                 if live.current.as_ref() == Some(&id) && land(old) != land(&server) {
                     live.places = Default::default();
                     live.asked_places = [[0; 4]; 3];
+                    self.map_draft = crate::options::MapDraft::of(&server);
                 }
                 if live.current.as_ref() == Some(&id) && old.extra != server.extra {
                     self.texts[Field::Extra as usize].clone_from(&server.extra);
