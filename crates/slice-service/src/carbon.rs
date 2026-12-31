@@ -1,7 +1,8 @@
-//! Rust sunucusunun eklentileri: Carbon'un klasörü, `.cs` dosyaları, ayarları ve konsola yazdığı
-//! hatalar.
+//! Rust sunucusunun eklentileri: Carbon'un ve Oxide'ın klasörü, `.cs` dosyaları, ayarları ve
+//! konsola yazılan hatalar.
 //!
-//! Carbon ortak oyun dosyalarına dokunmaz; her şeyi sunucunun `carbon/` klasöründedir ve yalnızca
+//! İki çatı aynı eklentileri çalıştırır; klasörlerinin adı, açılışı ve komutları ayrıdır. Aynı
+//! anda biri kurulu olur. Oxide'ın oyuna yerleşmesi `oxide.rs`'te. Carbon ortak oyun dosyalarına dokunmaz; her şeyi sunucunun `carbon/` klasöründedir ve yalnızca
 //! o sunucu açılırken araya girer. Eklentiyi çalışan sunucuda kendisi yükler ve bırakır, yeniden
 //! başlatmak gerekmez. Gerekçesi ve denenenler docs/rust.md'de. Buradaki işler beklemelidir.
 
@@ -16,10 +17,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use slice_proto::FrameworkKind;
 
-use crate::{Result, files, steam};
+use crate::{
+    Result, files,
+    oxide::{self, Oxide},
+    steam,
+};
 
-pub const FOLDER: &str = "carbon";
+const CARBON: FrameworkKind = FrameworkKind::Carbon;
+const OXIDE: FrameworkKind = FrameworkKind::Oxide;
 const OFF: &str = ".kapali";
 /// Bilinen en büyük eklentiler bir megabaytın altındadır.
 const MOST: u64 = 2 * 1024 * 1024;
@@ -57,6 +64,8 @@ pub struct Source {
     pub author: String,
     pub version: String,
     pub about: Option<String>,
+    /// Carbon'un kendi sınıflarıyla yazılmış; Oxide derleyemez.
+    pub only_carbon: bool,
 }
 
 /// Kullanıcının bilgisayarındaki, henüz eklenmemiş dosya.
@@ -68,20 +77,48 @@ pub struct Candidate {
     text: Vec<u8>,
 }
 
+/// Okunan dosyada ya da pakette bulunanlar.
+pub struct Found {
+    pub new: Candidate,
+    /// Paketteki yeri.
+    pub inside: Option<String>,
+    /// Paketteki sonraki eklentiler.
+    pub more: Vec<String>,
+    /// Eklenmeyecek öteki dosyalar.
+    pub extras: usize,
+}
+
+const NO_PLUGIN: &str =
+    "Bu dosyada Rust eklentisi bulunamadı: `[Info(\"ad\", \"yazar\", \"sürüm\")]` satırı yok.";
+
 impl Candidate {
-    pub fn read(path: &Path) -> Result<Self> {
-        let right = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("cs"));
-        if !right {
-            return Err("Rust eklentisi `.cs` uzantılı tek bir dosyadır.".into());
+    /// `.cs` dosyası ya da içinde `.cs` bulunan paket. `inside`: paketteki hangisi.
+    pub fn read(path: &Path, inside: Option<&str>) -> Result<Found> {
+        let is = |end: &str| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(end))
+        };
+        if is("zip") {
+            return from_package(path, inside);
         }
-        let text = small_file(path, MOST)?;
+        if !is("cs") {
+            return Err(
+                "Rust eklentisi `.cs` dosyasıdır ya da içinde `.cs` olan bir `.zip`.".into(),
+            );
+        }
+        let new = Self::parse(small_file(path, MOST)?)?;
+        Ok(Found {
+            new,
+            inside: None,
+            more: Vec::new(),
+            extras: 0,
+        })
+    }
+
+    fn parse(text: Vec<u8>) -> Result<Self> {
         let words = std::str::from_utf8(&text)
             .map_err(|_| "Dosya okunamadı: UTF-8 metni değil.".to_owned())?;
-        let source = Source::parse(words).ok_or(
-            "Bu dosyada Rust eklentisi bulunamadı: `[Info(\"ad\", \"yazar\", \"sürüm\")]` satırı yok.",
-        )?;
+        let source = Source::parse(words).ok_or(NO_PLUGIN)?;
         let sha256 = files::hex(&Sha256::digest(&text));
         Ok(Self {
             source,
@@ -91,7 +128,59 @@ impl Candidate {
     }
 }
 
-/// Düz ve küçük dosya. Bağ, klasör ya da aygıt okunmaz; boy okurken de sınırlıdır.
+/// Mağazalardan inen paket: bir ya da birkaç eklenti, yanında ayar, resim ve belge. Diske
+/// açılmaz, yalnızca istenen eklenti okunur.
+fn from_package(path: &Path, inside: Option<&str>) -> Result<Found> {
+    let broken = |e: &dyn std::fmt::Display| format!("Paket açılamadı: {e}");
+    let file = File::open(path).map_err(|e| broken(&e))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| broken(&e))?;
+    if zip.len() > MOST_FILES {
+        return Err("Paketin içinde fazla dosya var.".into());
+    }
+    let (mut plugins, mut extras) = (Vec::new(), 0);
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| broken(&e))?;
+        let name = entry.name().replace('\\', "/");
+        let low = name.to_lowercase();
+        // Mac'in pakete eklediği gölgeler.
+        if !entry.is_file() || low.starts_with("__macosx/") || low.contains("/._") {
+            continue;
+        }
+        if !low.ends_with(".cs") {
+            let papers = [".txt", ".md", ".pdf", ".html", ".url", ".ds_store"];
+            extras += usize::from(!papers.iter().any(|end| low.ends_with(end)));
+            continue;
+        }
+        let mut text = Vec::new();
+        let read = entry.by_ref().take(MOST + 1).read_to_end(&mut text);
+        read.map_err(|e| broken(&e))?;
+        if text.len() as u64 > MOST {
+            return Err(format!("\"{}\" fazla büyük.", clean(&name)));
+        }
+        // Eklenti olmayan `.cs` (örnek, yardımcı kod) sayılmaz.
+        if let Ok(found) = Candidate::parse(text) {
+            plugins.push((name, found));
+        }
+        if plugins.len() > 50 {
+            return Err("Paketin içinde fazla eklenti var.".into());
+        }
+    }
+    plugins.sort_by(|a, b| a.0.cmp(&b.0));
+    let at = match inside {
+        Some(name) => plugins.iter().position(|(n, _)| n == name),
+        None => (!plugins.is_empty()).then_some(0),
+    };
+    let at = at.ok_or("Bu pakette Rust eklentisi (`.cs`) bulunamadı.")?;
+    let more = plugins.split_off(at + 1);
+    let (name, new) = plugins.pop().ok_or(NO_PLUGIN)?;
+    Ok(Found {
+        new,
+        inside: Some(name),
+        more: more.into_iter().map(|(name, _)| name).collect(),
+        extras,
+    })
+}
+
 /// Carbon'la gelen, ekranda gösterdiğimiz modüller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Module {
@@ -108,6 +197,7 @@ impl Module {
     }
 }
 
+/// Düz ve küçük dosya. Bağ, klasör ya da aygıt okunmaz; boy okurken de sınırlıdır.
 fn small_file(path: &Path, most: u64) -> Result<Vec<u8>> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let fail = |e: std::io::Error| format!("\"{name}\" okunamadı: {e}");
@@ -218,8 +308,8 @@ impl Source {
             texts.collect()
         };
         let info = start("Info")?;
-        let class = (info..words.len()).find(|at| is(*at, "class"))?;
-        let Word::Name(class) = words.get(class + 1)? else {
+        let class_at = (info..words.len()).find(|at| is(*at, "class"))?;
+        let Word::Name(class) = words.get(class_at + 1)? else {
             return None;
         };
         // Dosya adı olacak: yalnızca düz harf, rakam ve alt çizgi.
@@ -234,6 +324,12 @@ impl Source {
             return None;
         }
         let [name, author, version] = given(info).try_into().ok()?;
+        let only_carbon = words.windows(2).any(|pair| {
+            matches!(pair, [Word::Name("namespace"), Word::Name(name)]
+                if *name == "Carbon" || name.starts_with("Carbon."))
+        }) || (class_at..words.len())
+            .take_while(|at| !mark(*at, '{'))
+            .any(|at| is(at, "CarbonPlugin"));
         let about = start("Description").and_then(|at| given(at).into_iter().next());
         Some(Self {
             class: (*class).to_owned(),
@@ -241,6 +337,7 @@ impl Source {
             author,
             version,
             about: about.filter(|text| !text.is_empty()),
+            only_carbon,
         })
     }
 }
@@ -262,37 +359,163 @@ pub struct Installed {
     pub settings: bool,
 }
 
-/// Bir sunucunun `carbon/` klasörü.
-pub struct Carbon {
+/// Bir sunucuda bir çatının klasörü.
+pub struct Mods {
+    pub kind: FrameworkKind,
+    server: PathBuf,
     root: PathBuf,
 }
 
-impl Carbon {
-    pub fn new(server: &Path) -> Self {
+/// Bu adla başlayan veriler çatının kendisinindir (izinler, oyuncu adları); ötekine taşınmaz.
+const OWN_DATA: [&str; 2] = ["oxide.", "carbon"];
+
+impl Mods {
+    pub fn new(server: &Path, kind: FrameworkKind) -> Self {
         Self {
-            root: server.join(FOLDER),
+            kind,
+            server: server.to_owned(),
+            root: server.join(match kind {
+                CARBON => "carbon",
+                OXIDE => "oxide",
+            }),
+        }
+    }
+
+    /// Kurulu olanınki. Hiçbiri kurulu değilse eklentilerin durduğu; o da yoksa Carbon'unki.
+    pub fn of(server: &Path) -> Self {
+        let both = [Self::new(server, CARBON), Self::new(server, OXIDE)];
+        let [carbon, oxide] = both;
+        if oxide.is_installed() && !carbon.is_installed() {
+            return oxide;
+        }
+        if !carbon.is_installed() && carbon.files().is_empty() && !oxide.files().is_empty() {
+            return oxide;
+        }
+        carbon
+    }
+
+    pub fn other(&self) -> Self {
+        Self::new(
+            &self.server,
+            match self.kind {
+                CARBON => OXIDE,
+                OXIDE => CARBON,
+            },
+        )
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self.kind {
+            CARBON => "Carbon",
+            OXIDE => "Oxide",
         }
     }
 
     pub fn is_installed(&self) -> bool {
-        self.root.join(ENTRY).is_file()
+        match self.kind {
+            CARBON => self.root.join(ENTRY).is_file(),
+            OXIDE => Oxide::new(&self.server).is_installed(),
+        }
     }
 
     pub fn version(&self) -> Option<Version> {
         if !self.is_installed() {
             return None;
         }
+        if self.kind == OXIDE {
+            return Oxide::new(&self.server).version();
+        }
         let text = fs::read(self.root.join(VERSION)).ok()?;
         serde_json::from_slice(&text).ok()
     }
 
-    /// Doğrulanmış paketi açar ve programı yerine koyar; eklentilere ve ayarlara dokunmaz. Sunucu
-    /// kapalıyken çağrılır. `game`: ortak oyun klasörü.
-    pub fn install(&self, archive: &Path, version: &Version, game: &Path) -> Result<()> {
-        let fail = |e: std::io::Error| format!("Carbon kurulamadı: {e}");
+    /// Kurulu sürüm güncellenen oyuna uymuyor.
+    pub fn waits(&self, game: &Path) -> bool {
+        self.kind == OXIDE && Oxide::new(&self.server).waits(game)
+    }
+
+    fn folder(&self, what: &str) -> PathBuf {
+        self.root.join(match (what, self.kind) {
+            ("ayar", CARBON) => "configs",
+            ("ayar", OXIDE) => "config",
+            _ => what,
+        })
+    }
+
+    /// Doğrulanmış paketi kurar. Öteki çatı kuruluysa ya da eklentiler onda kaldıysa yerine geçer:
+    /// önce dosyalar kopyalanır, sonra bu kurulur, en son ötekinin programı ve eklentileri gider.
+    /// Sunucu kapalıyken çağrılır; yedeği çağıran alır.
+    pub fn install(&self, package: &Path, version: &Version, game: &Path) -> Result<()> {
         if fs::symlink_metadata(&self.root).is_ok_and(|data| !data.is_dir()) {
-            return Err("Sunucunun `carbon` klasörü bir bağ, dokunulmadı.".into());
+            return Err(format!(
+                "Sunucunun `{}` klasörü bir bağ, dokunulmadı.",
+                self.root.file_name().unwrap_or_default().to_string_lossy()
+            ));
         }
+        if self.kind == OXIDE && !Oxide::fits(package, game)? {
+            return Err(oxide::MISFIT.into());
+        }
+        let other = self.other();
+        // Kendisi kuruluysa ötekinde kalan eskidir.
+        let carried = match self.is_installed() && !self.files().is_empty() {
+            true => Vec::new(),
+            false => self.carry()?,
+        };
+        match self.kind {
+            CARBON => self.install_carbon(package, version, game)?,
+            OXIDE => {
+                fs::create_dir_all(&self.root).map_err(|e| format!("Klasör açılamadı: {e}"))?;
+                Oxide::new(&self.server).install(package, version, game)?;
+            }
+        }
+        other.remove_program()?;
+        other.let_go(&carried)
+    }
+
+    /// Eklentileri, ayarlarını, verilerini ve dillerini öteki çatıdan kopyalar. Oradaki yenidir:
+    /// eklentiler hep kullanılan çatının klasöründe durur. Kopyalanan eklenti dosyaları döner.
+    fn carry(&self) -> Result<Vec<String>> {
+        let other = self.other();
+        let theirs = other.files();
+        if theirs.is_empty() {
+            return Ok(theirs);
+        }
+        let fail = |e: std::io::Error| format!("Eklentiler taşınamadı: {e}");
+        for old in self.files() {
+            fs::remove_file(self.plugins().join(old)).map_err(fail)?;
+        }
+        fs::create_dir_all(self.plugins()).map_err(fail)?;
+        for name in &theirs {
+            fs::copy(other.plugins().join(name), self.plugins().join(name)).map_err(fail)?;
+        }
+        for what in ["ayar", "data", "lang"] {
+            copy_plain(&other.folder(what), &self.folder(what), 0).map_err(fail)?;
+        }
+        Ok(theirs)
+    }
+
+    fn let_go(&self, files: &[String]) -> Result<()> {
+        for name in files {
+            fs::remove_file(self.plugins().join(name))
+                .map_err(|e| format!("Eski \"{name}\" silinemedi: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Yedekten dönen eklentiler, o yedeğin alındığı çatının klasöründedir; kurulu olan başkaysa
+    /// onunkine geçer.
+    pub fn gather(&self) -> Result<()> {
+        if self.is_installed() && self.files().is_empty() {
+            let carried = self.carry()?;
+            self.other().let_go(&carried)?;
+        }
+        Ok(())
+    }
+
+    /// Paketi açar ve programı yerine koyar; eklentilere ve ayarlara dokunmaz. `game`: ortak oyun
+    /// klasörü.
+    fn install_carbon(&self, archive: &Path, version: &Version, game: &Path) -> Result<()> {
+        let fail = |e: std::io::Error| format!("Carbon kurulamadı: {e}");
         fs::create_dir_all(&self.root).map_err(fail)?;
         let staged = files::Temporary(self.root.join("kurulum.yeni"));
         let _ = fs::remove_dir_all(&staged.0);
@@ -325,6 +548,13 @@ impl Carbon {
     /// Eklentiler, ayarları ve verileri durur. Windows'taki ortak dosya da durur: kapalıdır, başka
     /// sunucu kullanıyor olabilir.
     pub fn remove_program(&self) -> Result<()> {
+        if self.kind == OXIDE {
+            Oxide::new(&self.server).remove()?;
+            for part in oxide::COMPILER {
+                let _ = fs::remove_file(self.server.join(part));
+            }
+            return Ok(());
+        }
         // Önce giriş dosyası: yarıda kesilirse sunucu sade açılır.
         for part in [ENTRY].iter().chain(&PROGRAM) {
             let path = self.root.join(part);
@@ -342,6 +572,13 @@ impl Carbon {
     /// göndermez. İlk kurulumda (`fresh`) dışarıdan resim çeken yönetici paneli de kapatılır; onu
     /// kullanıcı açabilir. Her açılıştan önce de çağrılır.
     pub fn quiet(&self, fresh: bool) -> Result<()> {
+        if self.kind == OXIDE {
+            // Satırlara renk kodu karıştırır, Windows'ta da pencere açabilir.
+            return self.set(
+                "oxide.config.json",
+                &[(&["OxideConsole", "Enabled"], false)],
+            );
+        }
         self.set(
             "config.json",
             &[
@@ -478,11 +715,15 @@ impl Carbon {
         files::write_atomic(&path, &text)
     }
 
-    /// Oyunun açılışına eklenecekler. Carbon kurulu değilse boştur, oyun sade açılır.
-    pub fn launch(&self, game: &Path) -> Launch {
+    /// Oyunun açılışına eklenecekler. Çatı kurulu değilse boştur, oyun sade açılır.
+    pub fn launch(&self, game: &Path) -> Result<Launch> {
         let mut launch = Launch::default();
         if !self.is_installed() {
-            return launch;
+            return Ok(launch);
+        }
+        if self.kind == OXIDE {
+            launch.game = Some(Oxide::new(&self.server).ready(game)?);
+            return Ok(launch);
         }
         let entry = self.root.join(ENTRY);
         launch.args = [
@@ -507,7 +748,7 @@ impl Carbon {
                 ("LD_PRELOAD", self.root.join("libdoorstop.so").into()),
             ];
         }
-        launch
+        Ok(launch)
     }
 
     fn plugins(&self) -> PathBuf {
@@ -524,28 +765,32 @@ impl Carbon {
 
     fn settings_path(&self, file: &str) -> PathBuf {
         let stem = file.strip_suffix(".cs").unwrap_or(file);
-        self.root.join("configs").join(format!("{stem}.json"))
+        self.folder("ayar").join(format!("{stem}.json"))
     }
 
-    /// Ada göre sıralı. Bağlar ve alt klasörler sayılmaz.
-    pub fn list(&self) -> Vec<Installed> {
+    /// Klasördeki eklenti dosyaları, kapalı olanlar da. Bağlar ve alt klasörler sayılmaz.
+    fn files(&self) -> Vec<String> {
         let folder = self.plugins();
         if !fs::symlink_metadata(&folder).is_ok_and(|data| data.is_dir()) {
             return Vec::new();
         }
-        let mut found = Vec::new();
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let (file, on) = match name.strip_suffix(OFF) {
-                Some(file) => (file, false),
-                None => (name, true),
-            };
-            let plain = entry.file_type().is_ok_and(|kind| kind.is_file());
-            if plain && file.len() > 3 && file.ends_with(".cs") {
-                found.push((file.to_owned(), on));
-            }
-        }
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        let plain = entries.filter(|e| e.file_type().is_ok_and(|kind| kind.is_file()));
+        let names = plain.filter_map(|e| e.file_name().into_string().ok());
+        let right = |name: &String| {
+            let file = name.strip_suffix(OFF).unwrap_or(name);
+            file.len() > 3 && file.ends_with(".cs")
+        };
+        names.filter(right).collect()
+    }
+
+    /// Ada göre sıralı.
+    pub fn list(&self) -> Vec<Installed> {
+        let split = |name: String| match name.strip_suffix(OFF) {
+            Some(file) => (file.to_owned(), false),
+            None => (name, true),
+        };
+        let mut found: Vec<_> = self.files().into_iter().map(split).collect();
         // Aynı adın hem açığı hem kapalısı varsa Carbon'un gördüğü açık olandır.
         found.sort_by(|a, b| (&a.0, !a.1).cmp(&(&b.0, !b.1)));
         found.dedup_by(|later, first| later.0 == first.0);
@@ -576,7 +821,7 @@ impl Carbon {
             return Err("Dosya, size gösterildikten sonra değişmiş. Yeniden seçin.".into());
         }
         if !self.is_installed() {
-            return Err("Önce Carbon kurulmalı.".into());
+            return Err("Önce Carbon ya da Oxide kurulmalı.".into());
         }
         let file = format!("{}.cs", candidate.source.class);
         // Windows ve Mac'te "a.cs" ile "A.cs" aynı dosyadır.
@@ -594,7 +839,8 @@ impl Carbon {
         Ok(file)
     }
 
-    /// Carbon dosyanın gelişini ve gidişini kendisi görür.
+    /// Carbon dosyanın gelişini ve gidişini kendisi görür; Oxide ad değişikliğini görmez, konsoldan
+    /// söylenir.
     pub fn switch(&self, file: &str, on: bool) -> Result<()> {
         let plugin = self.find(file)?;
         if plugin.on == on {
@@ -659,6 +905,31 @@ impl Carbon {
 pub struct Launch {
     pub args: Vec<OsString>,
     pub env: Vec<(&'static str, OsString)>,
+    /// Ortak klasördeki yerine açılacak oyun.
+    pub game: Option<PathBuf>,
+}
+
+/// Düz dosyaları alt klasörleriyle kopyalar; aynı adlının yerine geçer. Çatının kendi verileri
+/// ve bağlar alınmaz.
+fn copy_plain(from: &Path, to: &Path, depth: u32) -> std::io::Result<()> {
+    if depth > 12 || !fs::symlink_metadata(from).is_ok_and(|data| data.is_dir()) {
+        return Ok(());
+    }
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (name, kind) = (entry.file_name(), entry.file_type()?);
+        let low = name.to_string_lossy().to_lowercase();
+        if OWN_DATA.iter().any(|own| low.starts_with(own)) {
+            continue;
+        }
+        if kind.is_dir() {
+            copy_plain(&entry.path(), &to.join(name), depth + 1)?;
+        } else if kind.is_file() {
+            fs::create_dir_all(to)?;
+            fs::copy(entry.path(), to.join(name))?;
+        }
+    }
+    Ok(())
 }
 
 /// Kurulacak dosyaların hedefi. Paketteki öteki her şey (başlatma betiği, boş klasörler) alınmaz.
@@ -741,7 +1012,7 @@ fn place_hook(from: &Path, game: &Path) -> Result<()> {
     })
 }
 
-/// Konsol satırlarından eklentilerin son hatası. Yalnızca Carbon'un yazdığı biçimler tanınır.
+/// Konsol satırlarından eklentilerin son hatası. Yalnızca iki çatının yazdığı biçimler tanınır.
 #[derive(Default)]
 pub struct Troubles {
     /// Dosya adının uzantısız hâlinden hataya.
@@ -761,6 +1032,20 @@ fn opening<'a>(text: &'a str, before: &str, after: &str) -> Option<&'a str> {
     text.strip_prefix(before)?.split_once(after).map(|p| p.0)
 }
 
+/// "[Oxide] 11:51 [Error] söz": baştaki işaret ve saat atılır.
+pub fn unmarked(line: &str) -> &str {
+    let said = |rest: &'_ str| {
+        let (time, rest) = rest.split_once(" [")?;
+        let (level, _) = rest.split_once("] ")?;
+        let clock = time.chars().all(|c| c.is_ascii_digit() || c == ':');
+        (clock && level.chars().all(char::is_alphabetic)).then_some(level.len() + time.len() + 4)
+    };
+    let text = line.trim();
+    let rest = text.strip_prefix("[Oxide] ");
+    let found = rest.and_then(|rest| rest.get(said(rest)?..));
+    found.unwrap_or(text)
+}
+
 impl Troubles {
     pub fn get(&self, file: &str) -> Option<&str> {
         let stem = file.strip_suffix(".cs").unwrap_or(file);
@@ -774,7 +1059,7 @@ impl Troubles {
 
     /// Bir şey değiştiyse `true`. `names`: eklentinin görünen adından dosyasına.
     pub fn line(&mut self, line: &str, names: impl Fn(&str) -> Option<String>) -> bool {
-        let text = line.trim();
+        let text = unmarked(line);
         if let Some((file, waiting)) = &mut self.open {
             // "  1. metin [CS0029]", ardından "     (Dosya 121 line 1)". İlk hata yeter.
             let number = text
@@ -810,7 +1095,9 @@ impl Troubles {
             // Yüklendikten sonra gelen hata daha yenidir ve durur.
             return name.is_some_and(|file| self.found.remove(stem(&file)).is_some());
         }
-        let (file, said) = if let Some(file) = opening(text, "Invalid plugin format in '", ".cs'") {
+        let (file, said) = if let Some((file, why)) = oxide_trouble(text) {
+            (file.to_owned(), why)
+        } else if let Some(file) = opening(text, "Invalid plugin format in '", ".cs'") {
             let said =
                 "Yüklenemedi: dosyanın adı ile içindeki eklentinin adı farklı ya da biçimi bozuk.";
             (file.to_owned(), said.to_owned())
@@ -827,7 +1114,8 @@ impl Troubles {
                 return false;
             };
             let name = name.rsplit_once(" v").map_or(name, |(name, _)| name);
-            let why = text.split_once("] (").map_or(text, |(_, why)| why);
+            let end = text.split_once("] (").or_else(|| text.split_once("' ("));
+            let why = end.map_or(text, |(_, why)| why);
             let file = names(name).map_or_else(|| name.to_owned(), |file| stem(&file).to_owned());
             (
                 file,
@@ -843,6 +1131,32 @@ impl Troubles {
         self.found.insert(file, said);
         new
     }
+}
+
+/// Oxide'ın derleme ve açılış hataları. Biçimler gerçek sunucudan.
+fn oxide_trouble(text: &str) -> Option<(&str, String)> {
+    if let Some(rest) = text.strip_prefix("Error while compiling ") {
+        let (file, why) = rest.split_once(": ")?;
+        let said = if let Some(need) = why.strip_prefix("Missing dependency: ") {
+            format!("Çalışması için gereken eklenti yok: {}", clean(need))
+        } else if why.starts_with("Plugin filename ") {
+            "Yüklenemedi: dosyanın adı ile içindeki eklentinin adı farklı.".to_owned()
+        } else {
+            match why.rsplit_once(" | Line: ") {
+                Some((why, at)) => {
+                    let row = at.split(',').next().unwrap_or(at);
+                    format!("Derlenemedi, {}. satır: {}", clean(row), clean(why))
+                }
+                None => format!("Derlenemedi: {}", clean(why)),
+            }
+        };
+        return Some((file, said));
+    }
+    let rest = text.strip_prefix("Failed to initialize plugin '")?;
+    let (name, why) = rest.split_once("' (")?;
+    let file = name.rsplit_once(" v").map_or(name, |(name, _)| name);
+    let why = clean(why.trim_end_matches(')'));
+    Some((file, format!("Açılırken hata verdi: {why}")))
 }
 
 /// Nesne değilse boş nesneyle değiştirir.
@@ -875,6 +1189,10 @@ namespace Oxide.Plugins
     [Description(@"C:\ev ""tırnak""")]
     public class GuzelEv : RustPlugin { string s = "class Baska"; char c = '"'; }
 }"#;
+
+    fn read(path: &Path) -> Result<Candidate> {
+        Candidate::read(path, None).map(|found| found.new)
+    }
 
     struct Place(PathBuf);
 
@@ -937,9 +1255,9 @@ namespace Oxide.Plugins
     #[test]
     fn a_plugin_is_added_switched_and_deleted() {
         let place = Place::new();
-        let carbon = Carbon::new(&place.0);
+        let carbon = Mods::new(&place.0, CARBON);
         // İndirilen dosyanın adı ne olursa olsun sınıfın adını alır.
-        let one = Candidate::read(&place.outside("ev (1).cs", GOOD)).unwrap();
+        let one = read(&place.outside("ev (1).cs", GOOD)).unwrap();
         assert!(carbon.add(&one, "başka").is_err());
         assert_eq!(carbon.add(&one, &one.sha256).unwrap(), "GuzelEv.cs");
         let listed = carbon.find("GuzelEv.cs").unwrap();
@@ -949,7 +1267,7 @@ namespace Oxide.Plugins
         assert!(place.0.join("carbon/plugins/GuzelEv.cs.kapali").is_file());
         // Yenisi eklenince kapalı olan kapalı kalır.
         let two = GOOD.replace("1.2.3", "1.3.0");
-        let two = Candidate::read(&place.outside("yeni.cs", two)).unwrap();
+        let two = read(&place.outside("yeni.cs", two)).unwrap();
         carbon.add(&two, &two.sha256).unwrap();
         let listed = carbon.list();
         assert_eq!((listed.len(), listed[0].on), (1, false));
@@ -966,24 +1284,24 @@ namespace Oxide.Plugins
     #[test]
     fn odd_files_are_not_read() {
         let place = Place::new();
-        assert!(Candidate::read(&place.outside("a.dll", GOOD)).is_err());
-        assert!(Candidate::read(&place.outside("ikili.cs", [0xff, 0xfe, 0])).is_err());
+        assert!(read(&place.outside("a.dll", GOOD)).is_err());
+        assert!(read(&place.outside("ikili.cs", [0xff, 0xfe, 0])).is_err());
         let huge = vec![b' '; MOST as usize + 1];
-        assert!(Candidate::read(&place.outside("koca.cs", huge)).is_err());
-        assert!(Candidate::read(&place.0.join("yok.cs")).is_err());
+        assert!(read(&place.outside("koca.cs", huge)).is_err());
+        assert!(read(&place.0.join("yok.cs")).is_err());
         #[cfg(unix)]
         {
             let link = place.0.join("bag.cs");
             std::os::unix::fs::symlink(place.outside("asil.cs", GOOD), &link).unwrap();
-            assert!(Candidate::read(&link).is_err());
+            assert!(read(&link).is_err());
         }
     }
 
     #[test]
     fn settings_are_not_spoiled() {
         let place = Place::new();
-        let carbon = Carbon::new(&place.0);
-        let one = Candidate::read(&place.outside("ev.cs", GOOD)).unwrap();
+        let carbon = Mods::new(&place.0, CARBON);
+        let one = read(&place.outside("ev.cs", GOOD)).unwrap();
         carbon.add(&one, &one.sha256).unwrap();
         assert!(carbon.settings("GuzelEv.cs").is_err());
         let path = place.outside("carbon/configs/GuzelEv.json", "{\"a\": 1}");
@@ -1008,21 +1326,25 @@ namespace Oxide.Plugins
     #[test]
     fn a_plain_server_starts_plain() {
         let place = Place::new();
-        let carbon = Carbon::new(&place.0);
+        let carbon = Mods::new(&place.0, CARBON);
         assert!(
             carbon
                 .launch(Path::new("/oyun"))
+                .unwrap()
                 .args
                 .contains(&"-carbon.rootdir".into())
         );
         fs::remove_file(place.0.join("carbon/managed/Carbon.Preloader.dll")).unwrap();
-        assert_eq!(carbon.launch(Path::new("/oyun")), Launch::default());
+        assert_eq!(
+            carbon.launch(Path::new("/oyun")).unwrap(),
+            Launch::default()
+        );
     }
 
     #[test]
     fn multipliers_leave_the_users_own_numbers() {
         let place = Place::new();
-        let carbon = Carbon::new(&place.0);
+        let carbon = Mods::new(&place.0, CARBON);
         let set = |module, value| {
             let json = carbon.module_with(module, value).unwrap();
             json.inspect(|json| carbon.save_module(module, json).unwrap())
@@ -1077,8 +1399,8 @@ namespace Oxide.Plugins
         let place = Place::new();
         let game = place.0.join("oyun");
         fs::create_dir(&game).unwrap();
-        let carbon = Carbon::new(&place.0);
-        let one = Candidate::read(&place.outside("ev.cs", GOOD)).unwrap();
+        let carbon = Mods::new(&place.0, CARBON);
+        let one = read(&place.outside("ev.cs", GOOD)).unwrap();
         carbon.add(&one, &one.sha256).unwrap();
         place.outside(
             "carbon/config.json",
@@ -1124,7 +1446,7 @@ namespace Oxide.Plugins
     #[test]
     fn a_strange_package_changes_nothing() {
         let place = Place::new();
-        let carbon = Carbon::new(&place.0);
+        let carbon = Mods::new(&place.0, CARBON);
         let version = Version {
             version: "1".into(),
             sha256: "1".into(),
@@ -1203,5 +1525,126 @@ namespace Oxide.Plugins
         assert_eq!(troubles.get("Sahte.cs"), None);
         troubles.forget("Bozuk.cs");
         assert_eq!(troubles.get("Bozuk.cs"), None);
+    }
+
+    #[test]
+    fn plugins_move_between_the_two_but_permissions_do_not() {
+        let place = Place::new();
+        let (carbon, oxide) = (Mods::new(&place.0, CARBON), Mods::new(&place.0, OXIDE));
+        let put = |path: &str, text: &str| {
+            let path = place.0.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        put("carbon/plugins/GuzelEv.cs", GOOD);
+        put("carbon/plugins/Kapali.cs.kapali", GOOD);
+        put("carbon/plugins/devs/Taslak.cs", GOOD);
+        put("carbon/configs/GuzelEv.json", "yeni ayar");
+        put("carbon/data/GuzelEv/evler.json", "veri");
+        put("carbon/data/oxide.users.data", "izin");
+        put("carbon/lang/tr/GuzelEv.json", "dil");
+        put("oxide/plugins/Eski.cs", GOOD);
+        put("oxide/config/GuzelEv.json", "eski ayar");
+        assert_eq!(Mods::of(&place.0).kind, CARBON);
+
+        let carried = oxide.carry().unwrap();
+        carbon.let_go(&carried).unwrap();
+        let read = |path: &str| fs::read_to_string(place.0.join(path)).unwrap_or_default();
+        let mut files = oxide.files();
+        files.sort();
+        assert_eq!(files, ["GuzelEv.cs", "Kapali.cs.kapali"]);
+        assert_eq!(read("oxide/config/GuzelEv.json"), "yeni ayar");
+        assert_eq!(read("oxide/data/GuzelEv/evler.json"), "veri");
+        assert_eq!(read("oxide/lang/tr/GuzelEv.json"), "dil");
+        assert_eq!(read("oxide/data/oxide.users.data"), "");
+        assert!(
+            carbon.files().is_empty() && place.0.join("carbon/plugins/devs/Taslak.cs").is_file()
+        );
+        // Carbon kurulu ama eklentiler ötekinde (yedekten döndü): açılışta toplanır.
+        carbon.gather().unwrap();
+        assert_eq!((carbon.files().len(), oxide.files().len()), (2, 0));
+    }
+
+    #[test]
+    fn a_package_is_read_without_unpacking() {
+        let place = Place::new();
+        let path = place.0.join("paket.zip");
+        let two = GOOD
+            .replace("GuzelEv", "Ikinci")
+            .replace("RustPlugin", "CarbonPlugin");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (name, text) in [
+            ("Paket/b/Ikinci.cs", two.as_str()),
+            ("Paket/a/GuzelEv.cs", GOOD),
+            ("Paket/yardimci.cs", "class Baska {}"),
+            ("Paket/OKU.txt", "oku"),
+            ("Paket/config/GuzelEv.json", "{}"),
+            ("__MACOSX/Paket/._GuzelEv.cs", GOOD),
+        ] {
+            let plain = zip::write::SimpleFileOptions::default();
+            zip.start_file(name, plain).unwrap();
+            std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let first = Candidate::read(&path, None).unwrap();
+        assert_eq!(first.new.source.class, "GuzelEv");
+        assert!(!first.new.source.only_carbon);
+        assert_eq!(
+            (first.more.as_slice(), first.extras),
+            (&["Paket/b/Ikinci.cs".to_owned()][..], 1)
+        );
+        let next = Candidate::read(&path, Some("Paket/b/Ikinci.cs")).unwrap();
+        assert!(next.new.source.only_carbon && next.more.is_empty());
+        assert!(Candidate::read(&path, Some("../baska.cs")).is_err());
+        let single = read(&place.outside("ev.cs", GOOD)).unwrap();
+        assert_eq!(single.sha256, first.new.sha256);
+    }
+
+    /// Satırlar gerçek Oxide 2.0.8158'den.
+    #[test]
+    fn oxide_errors_are_understood() {
+        let mut troubles = Troubles::default();
+        let names = |name: &str| (name == "Slice Deneme").then(|| "SliceDeneme.cs".to_owned());
+        for (line, file, said) in [
+            (
+                "Error while compiling SliceBozuk: Cannot implicitly convert type 'string' to 'int' | Line: 10, Pos: 24",
+                "SliceBozuk.cs",
+                "Derlenemedi, 10. satır: Cannot implicitly convert type 'string' to 'int'",
+            ),
+            (
+                "Error while compiling SliceMuhtac: Missing dependency: OlmayanEklenti",
+                "SliceMuhtac.cs",
+                "Çalışması için gereken eklenti yok: OlmayanEklenti",
+            ),
+            (
+                "Error while compiling SliceAd: Plugin filename SliceAd.cs must match the main class BaskaAd (should be BaskaAd.cs)",
+                "SliceAd.cs",
+                "Yüklenemedi: dosyanın adı ile içindeki eklentinin adı farklı.",
+            ),
+            (
+                "Failed to initialize plugin 'SliceInit v1.0.0' (NullReferenceException: Object reference not set to an instance of an object)",
+                "SliceInit.cs",
+                "Açılırken hata verdi: NullReferenceException: Object reference not set to an instance of an object",
+            ),
+            (
+                "Failed to call hook 'Patla' on plugin 'SlicePatlak v1.0.0' (NullReferenceException: Object reference not set to an instance of an object)",
+                "SlicePatlak.cs",
+                "Çalışırken hata verdi: NullReferenceException: Object reference not set to an instance of an object",
+            ),
+        ] {
+            assert!(troubles.line(line, names), "{line}");
+            assert_eq!(troubles.get(file), Some(said));
+        }
+        troubles.line(
+            "[Oxide] 11:51 [Error] Error while compiling SliceDeneme: x | Line: 1, Pos: 1",
+            names,
+        );
+        assert!(troubles.line(
+            "[Oxide] 11:51 [Info] Loaded plugin Slice Deneme v1.0.0 by SliceGame",
+            names
+        ));
+        assert_eq!(troubles.get("SliceDeneme.cs"), None);
+        assert_eq!(unmarked("[Oxide] Ali: [Error] x"), "[Oxide] Ali: [Error] x");
+        assert!(!troubles.line("[CHAT] Ali: Error while compiling SliceDeneme: x", names));
     }
 }

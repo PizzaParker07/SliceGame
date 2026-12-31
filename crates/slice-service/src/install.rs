@@ -46,6 +46,10 @@ pub struct Sources {
     pub carbon_release: String,
     /// Carbon paketi yalnızca buradan iner.
     pub carbon_files: String,
+    /// Oxide'ın son yayımı.
+    pub oxide_release: String,
+    /// Oxide paketi yalnızca buradan iner.
+    pub oxide_files: String,
 }
 
 impl Default for Sources {
@@ -76,6 +80,9 @@ impl Default for Sources {
                 "https://api.github.com/repos/CarbonCommunity/Carbon/releases/tags/production_build"
                     .into(),
             carbon_files: "https://github.com/CarbonCommunity/Carbon/releases/download/".into(),
+            oxide_release: "https://api.github.com/repos/OxideMod/Oxide.Rust/releases/latest"
+                .into(),
+            oxide_files: "https://github.com/OxideMod/Oxide.Rust/releases/download/".into(),
         }
     }
 }
@@ -122,7 +129,7 @@ pub struct Web {
     client: reqwest::Client,
     sources: Sources,
     pub catalog: Catalog,
-    pub(crate) carbon: std::sync::Mutex<Option<(std::time::Instant, crate::carbonwork::Offer)>>,
+    pub(crate) frameworks: std::sync::Mutex<crate::carbonwork::Offers>,
 }
 
 impl Web {
@@ -135,6 +142,8 @@ impl Web {
             &sources.carbon_builds,
             &sources.carbon_release,
             &sources.carbon_files,
+            &sources.oxide_release,
+            &sources.oxide_files,
         ]
         .iter()
         .all(|url| url.starts_with("https://"));
@@ -149,7 +158,7 @@ impl Web {
             client,
             sources,
             catalog: Catalog::default(),
-            carbon: std::sync::Mutex::default(),
+            frameworks: std::sync::Mutex::default(),
         })
     }
 

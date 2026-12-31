@@ -1,8 +1,9 @@
-//! Bilgisayardaki dosyadan eklenti: seçerek ya da CurseForge'un sitesinden indirerek.
+//! Bilgisayardaki dosyadan eklenti: seçerek ya da mağazanın sitesinden indirerek (Minecraft'ta
+//! CurseForge, Rust'ta uMod ve Codefling).
 //!
 //! CurseForge'un API'si, uygulamaya konamayacak kişisel bir anahtar ister. Bu yüzden site
 //! kullanıcının tarayıcısında açılır, indirmeyi kullanıcı yapar; burada yalnızca İndirilenler
-//! klasörüne yeni bir `.jar` geldi mi diye bakılır.
+//! klasörüne yeni bir eklenti dosyası geldi mi diye bakılır. Rust mağazalarının nedeni `store.rs`'te.
 
 use std::{
     collections::HashMap,
@@ -32,6 +33,7 @@ pub struct Watch {
     /// Eski döngü yenisinin işine karışmasın.
     turn: u64,
     since: Instant,
+    site: &'static str,
     /// Zaten orada duranlar ve sorulmuş olanlar.
     known: Files,
     last: Files,
@@ -78,14 +80,12 @@ fn downloads() -> Option<PathBuf> {
     Some(named.unwrap_or_else(|| home.join("Downloads")))
 }
 
-fn jars(folder: &Path) -> io::Result<Files> {
+/// `ends`: eklenti dosyasının uzantıları.
+fn files(folder: &Path, ends: &[&str]) -> io::Result<Files> {
     let mut found = Files::new();
     for entry in fs::read_dir(folder)?.flatten() {
         let path = entry.path();
-        let jar = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("jar"));
-        if jar
+        if right(&path, ends)
             && let Ok(data) = entry.metadata()
             && data.is_file()
         {
@@ -93,6 +93,11 @@ fn jars(folder: &Path) -> io::Result<Files> {
         }
     }
     Ok(found)
+}
+
+fn right(path: &Path, ends: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|e| ends.iter().any(|end| e.eq_ignore_ascii_case(end)))
 }
 
 /// Dosyayı servisin okuyabileceği yere kopyalar: Mac, İndirilenler'i yalnızca izin verilen
@@ -124,9 +129,20 @@ fn search(software: Software, minecraft: &str, text: &str) -> String {
         Software::NeoForge => ("mc-mods", Some(6)),
         _ => ("bukkit-plugins", None),
     };
-    let mut url = format!("https://www.curseforge.com/minecraft/search?class={class}");
-    let mut add = |key: &str, value: &str| {
-        url.push('&');
+    let gate = loader.map(|n: u32| n.to_string());
+    let mut parts = vec![("class", class), ("version", minecraft)];
+    parts.extend(gate.as_deref().map(|gate| ("gameVersionTypeId", gate)));
+    if !text.is_empty() {
+        parts.push(("search", text));
+    }
+    ask_address("https://www.curseforge.com/minecraft/search", &parts)
+}
+
+/// Sorgusu olan adres; değerler kaçışlanır.
+pub fn ask_address(page: &str, parts: &[(&str, &str)]) -> String {
+    let mut url = page.to_owned();
+    for (i, (key, value)) in parts.iter().enumerate() {
+        url.push(if i == 0 { '?' } else { '&' });
         url.push_str(key);
         url.push('=');
         for byte in value.bytes() {
@@ -136,20 +152,21 @@ fn search(software: Software, minecraft: &str, text: &str) -> String {
                 url.push_str(&format!("%{byte:02X}"));
             }
         }
-    };
-    add("version", minecraft);
-    if let Some(loader) = loader {
-        add("gameVersionTypeId", &loader.to_string());
-    }
-    if !text.is_empty() {
-        add("search", text);
     }
     url
 }
 
 impl Shell {
+    fn plugin_files(&self) -> &'static [&'static str] {
+        if self.on_rust() {
+            &["cs", "zip"]
+        } else {
+            &["jar"]
+        }
+    }
+
     pub fn pick_plugin(&mut self, cx: &mut Context<Self>) {
-        let end = if self.on_rust() { "cs" } else { "jar" };
+        let ends = self.plugin_files();
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -163,14 +180,15 @@ impl Shell {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let right = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(end));
+            let right = right(&path, ends);
             let _ = this.update(cx, |this, cx| {
                 if right {
                     this.bring(path, cx);
                 } else {
-                    this.tell(format!("Eklenti dosyası .{end} uzantılıdır"));
+                    this.tell(format!(
+                        "Eklenti dosyası .{} uzantılıdır",
+                        ends.join(" ya da .")
+                    ));
                 }
                 cx.notify();
             });
@@ -196,7 +214,14 @@ impl Shell {
                 match copy {
                     Ok(path) if live.current.as_ref() == Some(&server) => {
                         live.mods.path = Some(path.clone());
-                        live.ask(Ask::ReadPlugin { server, path }, Wait::PluginFile);
+                        live.ask(
+                            Ask::ReadPlugin {
+                                server,
+                                path,
+                                inside: None,
+                            },
+                            Wait::PluginFile,
+                        );
                     }
                     Ok(_) => {}
                     Err(e) => this.tell(format!("Dosya okunamadı: {e}")),
@@ -207,13 +232,26 @@ impl Shell {
         .detach();
     }
 
-    /// Siteyi açar ve İndirilenler'e bakmaya başlar.
     fn browse_curseforge(&mut self, cx: &mut Context<Self>) {
         let text = self.text(Field::Plugin).trim().to_owned();
         let Some(server) = self.live.as_ref().and_then(|l| l.server()) else {
             return;
         };
         let url = search(server.software, &server.minecraft, &text);
+        self.browse("CurseForge", url, cx);
+    }
+
+    pub fn browse_store(&mut self, cx: &mut Context<Self>) {
+        let text = self.text(Field::Plugin).to_owned();
+        let Some(live) = &self.live else { return };
+        let store = live.mods.store.unwrap_or_default();
+        let url = store.address(&text, live.mods.installed().map(|f| f.kind));
+        self.browse(store.site.name(), url, cx);
+    }
+
+    /// Adresi açar, inecek dosyayı bekler.
+    fn browse(&mut self, site: &'static str, url: String, cx: &mut Context<Self>) {
+        let ends = self.plugin_files();
         let Some(folder) = downloads() else {
             cx.open_url(&url);
             return;
@@ -223,7 +261,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let look = |cx: &mut gpui::AsyncApp| {
                 let folder = folder.clone();
-                cx.background_spawn(async move { jars(&folder) })
+                cx.background_spawn(async move { files(&folder, ends) })
             };
             // Önce bakılır: site açılmadan inmiş olanlar sorulmasın.
             let before = look(cx).await;
@@ -241,6 +279,7 @@ impl Shell {
                 live.watch = Some(Watch {
                     turn,
                     since: Instant::now(),
+                    site,
                     last: known.clone(),
                     known,
                 });
@@ -314,7 +353,7 @@ impl Shell {
 
     /// İndirilenler'e bakılırken alttaki şerit.
     pub fn watch_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.live.as_ref()?.watch.as_ref()?;
+        let site = self.live.as_ref()?.watch.as_ref()?.site;
         let stop = pill("watch-stop", "Bitti", white(0.16), gpui::white())
             .h(px(44.))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -338,10 +377,10 @@ impl Shell {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .child(bold(16., "CurseForge tarayıcında açıldı"))
+                    .child(bold(16., format!("{site} tarayıcında açıldı")))
                     .child(soft(
                         14.5,
-                        "Modu sitede indir. İndirilenler'e gelince burada soracağım.",
+                        "Sitede indir. İndirilenler'e gelince burada soracağım.",
                     )),
             )
             .child(div().relative().child(stop));
@@ -364,6 +403,7 @@ mod tests {
         let mut watch = Watch {
             turn: 1,
             since: Instant::now(),
+            site: "CurseForge",
             last: known.clone(),
             known,
         };

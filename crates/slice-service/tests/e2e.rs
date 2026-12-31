@@ -334,6 +334,8 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         carbon_builds: root.clone(),
         carbon_release: root.clone(),
         carbon_files: root.clone(),
+        oxide_release: root.clone(),
+        oxide_files: root.clone(),
     }
 }
 
@@ -4195,10 +4197,12 @@ async fn a_mod_is_added_from_a_file() {
     let read = |path: &Path| Ask::ReadPlugin {
         server: id.clone(),
         path: path.into(),
+        inside: None,
     };
     let add = |path: &Path, sha256: &str| Ask::AddPlugin {
         server: id.clone(),
         path: path.into(),
+        inside: None,
         sha256: sha256.into(),
     };
 
@@ -4219,6 +4223,7 @@ async fn a_mod_is_added_from_a_file() {
         plugin,
         replaces,
         sha256,
+        ..
     }) = c.ask(read(&first)).await
     else {
         panic!()
@@ -4242,6 +4247,7 @@ async fn a_mod_is_added_from_a_file() {
         plugin,
         replaces,
         sha256: new,
+        ..
     }) = c.ask(read(&second)).await
     else {
         panic!()

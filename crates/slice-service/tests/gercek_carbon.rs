@@ -2,8 +2,9 @@
 //!
 //! `SLICE_RUST_EV=<gercek_rust'ın klasörü> cargo test -p slice-service --test gercek_carbon -- --ignored --nocapture`
 //!
-//! Yayım bilgisi GitHub'dan sorulur. GitHub API'sine çıkılamayan yerde `SLICE_CARBON=<adres>`
-//! verilir: `<adres>/surumler`, `<adres>/yayim` ve `<adres>/` altındaki paket.
+//! Yayım bilgisi GitHub'dan sorulur. GitHub API'sine çıkılamayan yerde `SLICE_CARBON=<adres>` ve
+//! `SLICE_OXIDE=<adres>` verilir: `<adres>/surumler` (Carbon), `<adres>/yayim` ve `<adres>/`
+//! altındaki paket.
 
 use std::{
     fs,
@@ -112,6 +113,7 @@ impl Bench {
         let ask = Ask::ReadPlugin {
             server: self.id.clone(),
             path: path.into(),
+            inside: None,
         };
         let Reply::PluginFile { sha256, .. } = self.ask(ask).await else {
             panic!();
@@ -119,15 +121,15 @@ impl Bench {
         self.work(Ask::AddPlugin {
             server: self.id.clone(),
             path: path.into(),
+            inside: None,
             sha256,
         })
         .await;
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "gerçek sunucu ister"]
-async fn carbon_runs_in_the_real_game() {
+/// Sunucuyu açar; yoksa kurar.
+async fn bench(name: &str) -> (PathBuf, Bench) {
     let home = PathBuf::from(std::env::var_os("SLICE_RUST_EV").expect("SLICE_RUST_EV boş"));
     let mut config = Config {
         local_only: true,
@@ -143,8 +145,12 @@ async fn carbon_runs_in_the_real_game() {
             ..config.sources
         };
     }
+    if let Ok(from) = std::env::var("SLICE_OXIDE") {
+        config.sources.oxide_release = format!("{from}/yayim");
+        config.sources.oxide_files = format!("{from}/");
+    }
     let service = Service::open(config).unwrap();
-    let old = service.servers().into_iter().next();
+    let old = service.servers().into_iter().find(|s| s.name == name);
     let mut b = Bench {
         events: service.events(),
         service,
@@ -154,11 +160,11 @@ async fn carbon_runs_in_the_real_game() {
     };
     if old.is_none() {
         let server = NewServer {
-            name: "Carbon".into(),
+            name: name.into(),
             game: Game::Rust,
             software: Software::Facepunch,
             version: None,
-            port: 28435,
+            port: if name == "Oxide" { 28435 } else { 28445 },
             slots: 5,
             memory_mb: 4096,
             invite_only: false,
@@ -172,15 +178,24 @@ async fn carbon_runs_in_the_real_game() {
         b.id = server.id;
         b.state(|s| *s == State::Stopped).await;
     }
+    (home, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "gerçek sunucu ister"]
+async fn carbon_runs_in_the_real_game() {
+    let (home, mut b) = bench("Carbon").await;
     let id = b.id.clone();
     let server = || id.clone();
     let framework = b.ask(Ask::Framework { server: server() }).await;
-    let Reply::Framework { framework } = framework else {
+    let Reply::Framework { frameworks, .. } = framework else {
         panic!();
     };
+    let framework = frameworks.into_iter().next().unwrap();
     println!("{framework:?}");
     b.work(Ask::InstallFramework {
         server: server(),
+        framework: FrameworkKind::Carbon,
         version: framework.latest.expect("sürüm bilinmiyor"),
     })
     .await;
@@ -308,4 +323,190 @@ async fn carbon_runs_in_the_real_game() {
             .join("carbon/managed")
             .exists()
     );
+}
+
+/// Carbon'un oyunun yanına koydukları: günlüğü ve Windows'taki kapalı kancası.
+const OF_CARBON: [&str; 3] = ["harmony_log.txt", "winhttp.dll", "doorstop_config.ini"];
+
+/// Ortak oyunun öteki dosyaları: ad, boy, zaman.
+fn shared(home: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let (mut out, mut left) = (Vec::new(), vec![home.join("rust")]);
+    while let Some(folder) = left.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let data = entry.metadata().unwrap();
+            if data.is_dir() {
+                left.push(entry.path());
+            } else if !OF_CARBON.iter().any(|own| entry.file_name() == *own) {
+                out.push((entry.path(), data.len(), data.modified().unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Oyunun dosyaları olduğu gibi. Windows sunucusu yanlarına Steam'in günlüklerini ekleyebilir.
+fn same(before: &[(PathBuf, u64, std::time::SystemTime)], home: &Path) -> bool {
+    let now = shared(home);
+    let steam = |path: &Path| {
+        let inside = path.strip_prefix(home.join("rust")).unwrap();
+        ["appcache", "config", "logs"]
+            .iter()
+            .any(|own| inside.starts_with(own))
+    };
+    before
+        .iter()
+        .all(|file| steam(&file.0) || now.binary_search(file).is_ok())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "gerçek sunucu ister"]
+async fn oxide_runs_in_the_real_game() {
+    let (home, mut b) = bench("Oxide").await;
+    let before = shared(&home);
+    let id = b.id.clone();
+    let server = || id.clone();
+    let folder = home.join("servers").join(&id.0);
+    let framework = b.ask(Ask::Framework { server: server() }).await;
+    let Reply::Framework { frameworks, .. } = framework else {
+        panic!();
+    };
+    println!("{frameworks:?}");
+    let latest = frameworks[1].latest.clone();
+    b.work(Ask::InstallFramework {
+        server: server(),
+        framework: FrameworkKind::Oxide,
+        version: latest.expect("sürüm bilinmiyor"),
+    })
+    .await;
+    let file = home.join("deneme.cs");
+    fs::write(&file, PLUGIN).unwrap();
+    b.add(&file).await;
+
+    // Açık gelen eklenti ve `oxide.version`.
+    b.ask(Ask::Start { server: server() }).await;
+    b.state(|s| matches!(s, State::Running { .. })).await;
+    b.ask(Ask::Console {
+        server: server(),
+        line: "oxide.version".into(),
+    })
+    .await;
+    b.line("Oxide.Rust Version").await;
+    let mut plugin = b.plugin().await;
+    for _ in 0..60 {
+        if plugin.settings {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        plugin = b.plugin().await;
+    }
+    assert!(
+        plugin.on && plugin.settings && plugin.trouble.is_none(),
+        "{plugin:?}"
+    );
+    assert!(folder.join("oxide/config/SliceDeneme.json").is_file());
+    assert!(!home.join("rust/server").exists(), "dünya ortak klasörde");
+
+    // Ayar canlı değişir.
+    let name = || "SliceDeneme.cs".to_owned();
+    let ask = Ask::PluginSettings {
+        server: server(),
+        file: name(),
+    };
+    let Reply::PluginSettings { text, stamp } = b.ask(ask).await else {
+        panic!();
+    };
+    b.ask(Ask::SavePluginSettings {
+        server: server(),
+        file: name(),
+        text: text.replace("merhaba", "selam"),
+        stamp,
+    })
+    .await;
+    b.line("SLICE selam").await;
+
+    // Bozuk sürüm hatasını söyler, düzgünü gelince hata gider.
+    fs::write(&file, PLUGIN.replace("Puts(", "Yok(")).unwrap();
+    b.add(&file).await;
+    b.line("Error while compiling SliceDeneme").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let trouble = b.plugin().await.trouble.expect("hata görülmedi");
+    println!("{trouble}");
+    assert!(trouble.contains("Derlenemedi, 22. satır"), "{trouble}");
+    fs::write(&file, PLUGIN).unwrap();
+    b.add(&file).await;
+    b.line("Loaded plugin Slice Deneme").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(b.plugin().await.trouble, None);
+
+    // Kapatma, açma ve silme hemen geçerli olur.
+    let switch = |on| Ask::SwitchPlugin {
+        server: server(),
+        file: name(),
+        on,
+    };
+    b.ask(switch(false)).await;
+    b.line("Unloaded plugin Slice Deneme").await;
+    b.ask(switch(true)).await;
+    b.line("Loaded plugin Slice Deneme").await;
+    let file = || name();
+    b.ask(Ask::DeletePlugin {
+        server: server(),
+        file: file(),
+    })
+    .await;
+    b.line("Unloaded plugin Slice Deneme").await;
+
+    b.ask(Ask::Stop { server: server() }).await;
+    b.state(|s| *s == State::Stopped).await;
+    assert!(same(&before, &home), "ortak oyun değişti");
+    // Carbon'a geçiş ve dönüş: eklenti ve ayarı iki çatıda da çalışır.
+    if std::env::var_os("SLICE_CARBON").is_some() {
+        let file = home.join("deneme.cs");
+        b.add(&file).await;
+        for (at, kind, settings) in [
+            (0, FrameworkKind::Carbon, "carbon/configs/SliceDeneme.json"),
+            (1, FrameworkKind::Oxide, "oxide/config/SliceDeneme.json"),
+        ] {
+            let framework = b.ask(Ask::Framework { server: server() }).await;
+            let Reply::Framework {
+                frameworks,
+                plugins,
+                ..
+            } = framework
+            else {
+                panic!();
+            };
+            assert_eq!(plugins, 1);
+            b.work(Ask::InstallFramework {
+                server: server(),
+                framework: kind,
+                version: frameworks[at].latest.clone().unwrap(),
+            })
+            .await;
+            assert_eq!(b.plugin().await.file, "SliceDeneme.cs");
+            b.ask(Ask::Start { server: server() }).await;
+            b.state(|s| matches!(s, State::Running { .. })).await;
+            let word = ["c", "oxide"][at];
+            b.ask(Ask::Console {
+                server: server(),
+                line: format!("{word}.reload SliceDeneme"),
+            })
+            .await;
+            // Ayarı da geldi.
+            b.line("SLICE selam").await;
+            let text = fs::read_to_string(folder.join(settings)).unwrap();
+            assert!(text.contains("selam"));
+            assert_eq!(b.plugin().await.trouble, None);
+            b.ask(Ask::Stop { server: server() }).await;
+            b.state(|s| *s == State::Stopped).await;
+        }
+        assert!(same(&before, &home), "ortak oyun değişti");
+    }
+    b.work(Ask::RemoveFramework { server: server() }).await;
+    assert!(!folder.join("oxide-oyun").exists() && same(&before, &home));
+    b.ask(Ask::Start { server: server() }).await;
+    b.state(|s| matches!(s, State::Running { .. })).await;
+    b.ask(Ask::Stop { server: server() }).await;
+    b.state(|s| *s == State::Stopped).await;
 }

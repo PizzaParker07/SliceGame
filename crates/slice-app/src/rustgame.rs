@@ -3,7 +3,7 @@
 use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, Stateful, Window, div, prelude::*, px,
 };
-use slice_proto::{Ask, ModuleChange, Modules, RustSettings};
+use slice_proto::{Ask, FrameworkKind, ModuleChange, Modules, RustSettings};
 
 use crate::{
     icons::icon,
@@ -268,7 +268,9 @@ impl Shell {
     }
 
     fn has_carbon(&self) -> bool {
-        self.live.as_ref().is_some_and(|l| l.mods.ready())
+        self.live
+            .as_ref()
+            .is_some_and(|l| l.mods.has(FrameworkKind::Carbon))
     }
 
     pub fn ask_boosts(&mut self) {
@@ -409,6 +411,8 @@ impl Shell {
         let dials: Vec<_> = dials.collect();
         let boosts = self.live.as_ref().and_then(|l| l.boosts);
         let boosts = boosts.filter(|_| self.has_carbon());
+        let mods = self.live.as_ref().map(|l| &l.mods);
+        let oxide = mods.is_some_and(|m| m.has(FrameworkKind::Oxide));
         let need = (!self.has_carbon()).then(|| {
             div()
                 .relative()
@@ -417,7 +421,11 @@ impl Shell {
                 .gap(px(14.))
                 .child(soft(
                     15.5,
-                    "2x, 5x gibi toplama oranları için Carbon gerekir. Eklentiler sayfasından kurulur.",
+                    if oxide {
+                        "2x, 5x ayarı Carbon'la gelir. Oxide'da bunun için bir toplama eklentisi kurman gerekir."
+                    } else {
+                        "2x, 5x gibi toplama oranları için Carbon gerekir. Eklentiler sayfasından kurulur."
+                    },
                 ))
                 .child(
                     pill("to-carbon", "Eklentilere git", white(0.16), gpui::white())

@@ -219,7 +219,7 @@ pub struct Instance {
     /// Son gösterilen liste ve yeniden başlatmak gerekip gerekmediği.
     shown_plugins: Mutex<Option<(Vec<Plugin>, bool)>>,
     offers: Mutex<Vec<modrinth::Plan>>,
-    /// Carbon eklentilerinin son hataları. Yalnızca Rust.
+    /// Eklentilerin son hataları. Yalnızca Rust.
     pub troubles: Mutex<crate::carbon::Troubles>,
     /// Rust: modül ayarları sırayla değişsin.
     pub modules: tokio::sync::Mutex<()>,
@@ -991,11 +991,12 @@ impl Service {
             Ask::Deeds { server } => Ok(Reply::Deeds {
                 deeds: deeds::list(self.instance(&server)?.folder()),
             }),
-            Ask::ReadPlugin { server, path } => self.read_plugin(&server, path).await,
+            Ask::ReadPlugin { server, path, .. } => self.read_plugin(&server, path).await,
             Ask::AddPlugin {
                 server,
                 path,
                 sha256,
+                ..
             } => self.add_plugin(&server, path, sha256),
             Ask::Framework { .. }
             | Ask::InstallFramework { .. }

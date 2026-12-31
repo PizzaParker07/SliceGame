@@ -6,6 +6,9 @@ mod synth;
 
 mod modem;
 
+#[path = "ortak/derleme.rs"]
+mod derleme;
+
 use std::{
     fs,
     io::Write,
@@ -112,8 +115,26 @@ fn carbon_package() -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
+/// Oxide'ınki gibi bir paket: oyunun `code` kodlu yapısı için.
+fn oxide_package(code: u8) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut heart = derleme::assembly(code);
+    heart.extend_from_slice(b"oxide");
+    for (name, bytes) in [
+        ("Assembly-CSharp.dll", heart.as_slice()),
+        ("Oxide.Core.dll", b"asil"),
+    ] {
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(format!("RustDedicated_Data/Managed/{name}"), options)
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 async fn sources() -> Sources {
     use sha2::Digest;
+    let oxide = Bytes::from(oxide_package(1));
     let archive = Bytes::from(archive());
     let carbon = Bytes::from(carbon_package());
     let digest = format!("sha256:{}", files::hex(&sha2::Sha256::digest(&carbon)));
@@ -141,6 +162,17 @@ async fn sources() -> Sources {
                 )
             }
             "/carbon/paket" => Some(carbon.clone().into_response()),
+            "/oxide/yayim" => {
+                let digest = format!("sha256:{}", files::hex(&sha2::Sha256::digest(&oxide)));
+                let asset = |name: &str| {
+                    serde_json::json!({"name": name, "size": oxide.len(), "digest": digest,
+                        "browser_download_url": format!("http://{host}/oxide/paket")})
+                };
+                let assets = [asset("Oxide.Rust-linux.zip"), asset("Oxide.Rust.zip")];
+                let release = serde_json::json!({"tag_name": "2.0.8159", "assets": assets});
+                Some(release.to_string().into_response())
+            }
+            "/oxide/paket" => Some(oxide.clone().into_response()),
             _ => None,
         };
         if let Some(reply) = carbon {
@@ -161,6 +193,8 @@ async fn sources() -> Sources {
         carbon_builds: format!("{steam}/carbon/surumler"),
         carbon_release: format!("{steam}/carbon/yayim"),
         carbon_files: format!("{steam}/carbon/"),
+        oxide_release: format!("{steam}/oxide/yayim"),
+        oxide_files: format!("{steam}/oxide/"),
         steam,
         ..Sources::default()
     }
@@ -1580,24 +1614,32 @@ impl Bench {
         }
     }
 
-    async fn framework(&self, id: &ServerId) -> Framework {
+    /// Carbon ve Oxide.
+    async fn frameworks(&self, id: &ServerId) -> [Framework; 2] {
         let ask = Ask::Framework { server: id.clone() };
         match self.service.answer(ask).await.unwrap() {
-            Reply::Framework { framework } => framework,
+            Reply::Framework { frameworks, .. } => frameworks.try_into().unwrap(),
             other => panic!("{other:?}"),
         }
+    }
+
+    async fn framework(&self, id: &ServerId) -> Framework {
+        let [carbon, _] = self.frameworks(id).await;
+        carbon
     }
 
     async fn read_plugin(&self, id: &ServerId, path: &Path) -> (Plugin, Option<String>, String) {
         let ask = Ask::ReadPlugin {
             server: id.clone(),
             path: path.into(),
+            inside: None,
         };
         match self.service.answer(ask).await.unwrap() {
             Reply::PluginFile {
                 plugin,
                 replaces,
                 sha256,
+                ..
             } => (plugin, replaces, sha256),
             other => panic!("{other:?}"),
         }
@@ -1648,6 +1690,7 @@ async fn carbon_and_a_plugin_from_a_file() {
     assert_eq!(b.read(&id, "kanca.txt"), "");
     let install = |version: &str| Ask::InstallFramework {
         server: server(),
+        framework: FrameworkKind::Carbon,
         version: version.into(),
     };
     assert!(b.service.answer(install("2.0.274")).await.is_err());
@@ -1672,6 +1715,7 @@ async fn carbon_and_a_plugin_from_a_file() {
     let add = |sha256: String| Ask::AddPlugin {
         server: server(),
         path: file.clone(),
+        inside: None,
         sha256,
     };
     fs::write(&file, format!("{PLUGIN} ")).unwrap();
@@ -1767,6 +1811,119 @@ async fn carbon_and_a_plugin_from_a_file() {
 }
 
 #[tokio::test]
+async fn oxide_has_its_own_copy_of_the_game() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let plain = b.installed("Sade", "").await;
+    let server = || id.clone();
+    let install = |framework, version: &str| Ask::InstallFramework {
+        server: server(),
+        framework,
+        version: version.into(),
+    };
+    let heart = "RustDedicated_Data/Managed/Assembly-CSharp.dll";
+    let shared = b.home.0.join("rust").join(heart);
+    let original = fs::read(&shared).unwrap();
+
+    // Carbon'dan Oxide'a: eklenti, ayarı ve kapalı oluşu gelir; Carbon'un programı gider.
+    let carbon = install(FrameworkKind::Carbon, "2.0.274");
+    assert_eq!(b.plugin_work(carbon).await, None);
+    let own = b.folder(&id);
+    fs::create_dir_all(own.join("carbon/plugins")).unwrap();
+    fs::create_dir_all(own.join("carbon/configs")).unwrap();
+    fs::write(own.join("carbon/plugins/KoyMeydani.cs"), PLUGIN).unwrap();
+    let only_carbon = PLUGIN.replace("KoyMeydani", "Karbonlu");
+    let only_carbon = only_carbon.replace("RustPlugin", "CarbonPlugin");
+    fs::write(own.join("carbon/plugins/Karbonlu.cs.kapali"), only_carbon).unwrap();
+    fs::write(own.join("carbon/configs/KoyMeydani.json"), "{\"a\": 1}").unwrap();
+    let ask = Ask::Framework { server: server() };
+    let Ok(Reply::Framework {
+        plugins,
+        only_carbon,
+        ..
+    }) = b.service.answer(ask).await
+    else {
+        panic!()
+    };
+    assert_eq!((plugins, only_carbon.len()), (2, 1));
+    let oxide = install(FrameworkKind::Oxide, "2.0.8159");
+    assert_eq!(b.plugin_work(oxide.clone()).await, None);
+    let [carbon, now] = b.frameworks(&id).await;
+    assert_eq!((carbon.installed, now.waits), (None, false));
+    assert_eq!(now.installed.as_deref(), Some("2.0.8159"));
+    assert!(!own.join("carbon/managed").exists());
+    assert_eq!(fs::read(&shared).unwrap(), original, "ortak oyun değişti");
+    assert_eq!(b.plugins(&id).await.len(), 2);
+
+    // İki sunucu yan yana: biri kendi kopyasıyla, öteki sade.
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert!(matches!(b.start(&plain).await, State::Running { .. }));
+    assert!(b.read(&id, "program.txt").contains("oxide-oyun"));
+    assert!(!b.read(&plain, "program.txt").contains("oxide-oyun"));
+    assert!(!b.read(&id, "args.txt").contains("carbon"));
+    b.type_in(&id, "oxide.derle").await;
+    let broken = |p: &Plugin| p.trouble.as_ref().is_some_and(|t| t.contains("7. satır"));
+    b.plugin_until(&id, broken).await;
+    let file = || "KoyMeydani.cs".to_owned();
+    let said = async |b: &Bench, wanted: &str| {
+        for _ in 0..100 {
+            if b.read(&id, "yeniden.txt") == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{}", b.read(&id, "yeniden.txt"));
+    };
+    for (on, wanted) in [
+        (false, "oxide.unload KoyMeydani"),
+        (true, "oxide.reload KoyMeydani"),
+    ] {
+        let (server, file) = (server(), file());
+        let switch = Ask::SwitchPlugin { server, file, on };
+        b.service.answer(switch).await.unwrap();
+        said(&b, wanted).await;
+    }
+    // Carbon'un çarpanları burada yoktur.
+    let modules = Ask::Modules { server: server() };
+    assert!(b.service.answer(modules).await.is_err());
+    b.stop(&id).await;
+    b.stop(&plain).await;
+
+    // Oyun güncellendi: sade sunucu açılır, Oxide'lı yenisini bekler.
+    fs::write(&shared, [derleme::assembly(2), b"uzun".to_vec()].concat()).unwrap();
+    let [_, now] = b.frameworks(&id).await;
+    assert!(now.waits && !now.misfit);
+    match b.start(&id).await {
+        State::Crashed { reason } => assert!(reason.contains("Oyun güncellendi"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(b.start(&plain).await, State::Running { .. }));
+    b.stop(&plain).await;
+    let why = b.plugin_work(oxide).await.unwrap();
+    assert!(why.contains("uymuyor"), "{why}");
+    let [_, now] = b.frameworks(&id).await;
+    assert!(now.waits && now.misfit && now.installed.is_some());
+
+    // Kaldırınca sade açılır; eklentiler durur, yedeğe oyunun kopyası girmez.
+    let remove = Ask::RemoveFramework { server: server() };
+    assert_eq!(b.plugin_work(remove).await, None);
+    assert!(!own.join("oxide-oyun").exists());
+    assert_eq!(b.plugins(&id).await.len(), 2);
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    b.stop(&id).await;
+    let backups = fs::read_dir(b.home.0.join("backups").join(&id.0)).unwrap();
+    let zips = backups.flatten().map(|e| e.path());
+    let zips: Vec<_> = zips
+        .filter(|p| p.extension().is_some_and(|e| e == "zip"))
+        .collect();
+    assert!(zips.len() >= 2, "geçişten ve kaldırmadan önce yedek");
+    for zip in zips {
+        let zip = zip::ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+        assert!(!zip.file_names().any(|name| name.starts_with("oxide-oyun")));
+    }
+}
+
+#[tokio::test]
 async fn multipliers_change_while_closed_and_open() {
     let mut b = bench(|_| {}).await;
     let id = b.installed("Köy", "").await;
@@ -1786,6 +1943,7 @@ async fn multipliers_change_while_closed_and_open() {
     assert!(b.service.answer(set(Some(2.0), None)).await.is_err());
     let install = Ask::InstallFramework {
         server: id.clone(),
+        framework: FrameworkKind::Carbon,
         version: "2.0.274".into(),
     };
     assert_eq!(b.plugin_work(install).await, None);
@@ -1834,7 +1992,7 @@ async fn the_framework_is_told_without_the_network() {
 }
 
 #[tokio::test]
-async fn there_is_no_store_for_rust_yet() {
+async fn rust_stores_are_not_searched_here() {
     let mut b = bench(|_| {}).await;
     let id = b.installed("Köy", "").await;
     let find = Ask::FindPlugins {

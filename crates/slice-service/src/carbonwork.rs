@@ -1,36 +1,41 @@
-//! Rust sunucusunda eklenti istekleri: Carbon'u kurma ve kaldırma, bilgisayardaki dosyadan ekleme,
-//! ayarlar. Dosya işleri `carbon.rs`'te.
+//! Rust sunucusunda eklenti istekleri: Carbon'u ya da Oxide'ı kurma, kaldırma ve aralarında geçiş,
+//! bilgisayardaki dosyadan ekleme, ayarlar. Dosya işleri `carbon.rs` ve `oxide.rs`'te.
 //!
-//! uMod'a bağlanılmaz: koşulları 18 yaş istiyor ve taramayı yasaklıyor, bkz. docs/rust.md.
+//! uMod'a ve Codefling'e buradan bağlanılmaz: ikisinin koşulları da izin vermiyor, bkz.
+//! docs/rust.md. Uygulama onları kullanıcının tarayıcısında açar.
 
 use std::{
     path::Path,
-    sync::{Arc, PoisonError},
+    sync::{Arc, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 use serde::Deserialize;
 use slice_proto::{
-    Ask, BackupReason, Event, Framework, Game, ModuleChange, Modules, Plugin, Reply, ServerId,
+    Ask, BackupReason, Event, Framework, FrameworkKind, Game, ModuleChange, Modules, Plugin, Reply,
+    ServerId,
 };
 
 use crate::{
     Result,
-    carbon::{Candidate, Carbon, Installed, Module, Version},
+    carbon::{Candidate, Installed, Mods, Module, Version, unmarked},
     files,
     install::{Download, Hash, Web},
+    oxide,
     plugwork::changeable,
     service::{Instance, Service},
     steam,
     work::{Job, blocking, not_busy, until_cancelled},
 };
 
-const NAME: &str = "Carbon";
-const PAGE: &str = "https://carbonmod.gg";
+const CARBON: FrameworkKind = FrameworkKind::Carbon;
+const OXIDE: FrameworkKind = FrameworkKind::Oxide;
 /// Kararlı yapının adı. Aynı ad altında yenilenir; bu yüzden özet her seferinde sorulur.
 const BUILD: &str = "production_build";
 const WINDOWS: &str = "Carbon.Windows.Release.zip";
 const LINUX: &str = "Carbon.Linux.Release.tar.gz";
+const OXIDE_WINDOWS: &str = "Oxide.Rust.zip";
+const OXIDE_LINUX: &str = "Oxide.Rust-linux.zip";
 /// GitHub anahtarsız saatte 60 soruya izin verir.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
@@ -54,7 +59,27 @@ struct Build {
 
 #[derive(Deserialize)]
 struct Release {
+    #[serde(default)]
+    tag_name: String,
     assets: Vec<Asset>,
+}
+
+/// Son sorulan paketler. `misfit`: indirilip kurulu oyuna (Steam'in yapı numarası) uymadığı
+/// görülen Oxide paketinin özeti.
+#[derive(Default)]
+pub struct Offers {
+    carbon: Option<(Instant, Offer)>,
+    oxide: Option<(Instant, Offer)>,
+    misfit: Option<(String, Option<u32>)>,
+}
+
+impl Offers {
+    fn of(&mut self, kind: FrameworkKind) -> &mut Option<(Instant, Offer)> {
+        match kind {
+            CARBON => &mut self.carbon,
+            OXIDE => &mut self.oxide,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,25 +91,26 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// `files`: paketin inebileceği tek adres.
-fn offer(builds: Vec<Build>, release: Release, files: &str, windows: bool) -> Result<Offer> {
+/// Carbon'un sürümü yayımın adında yazmaz, kendi listesinden okunur.
+fn build(builds: Vec<Build>) -> Result<String> {
     let version = builds.into_iter().find(|build| build.name == BUILD);
-    let version = version
+    Ok(version
         .ok_or("Carbon'un kararlı sürümü bulunamadı.")?
-        .version;
-    let asset = release
-        .assets
-        .into_iter()
-        .find(|a| a.name == if windows { WINDOWS } else { LINUX });
-    let asset = asset.ok_or("Carbon'un bu bilgisayara uyan paketi bulunamadı.")?;
+        .version)
+}
+
+/// `files`: paketin inebileceği tek adres.
+fn offer(version: String, release: Release, files: &str, wanted: &str) -> Result<Offer> {
+    let asset = release.assets.into_iter().find(|a| a.name == wanted);
+    let asset = asset.ok_or("Bu bilgisayara uyan paket bulunamadı.")?;
     let sha256 = asset
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"));
-    let sha256 = sha256.ok_or("Carbon paketinin özeti yayımlanmamış, güvenle kurulamıyor.")?;
-    let plain = version.len() < 40 && version.chars().all(|c| c.is_ascii_graphic());
+    let sha256 = sha256.ok_or("Paketin özeti yayımlanmamış, güvenle kurulamıyor.")?;
+    let plain = (1..40).contains(&version.len()) && version.chars().all(|c| c.is_ascii_graphic());
     if !plain || !asset.browser_download_url.starts_with(files) {
-        return Err("Carbon'un yayım bilgisi beklenen biçimde değil.".into());
+        return Err("Yayım bilgisi beklenen biçimde değil.".into());
     }
     Ok(Offer {
         version,
@@ -95,21 +121,37 @@ fn offer(builds: Vec<Build>, release: Release, files: &str, windows: bool) -> Re
 }
 
 impl Web {
+    fn offers(&self) -> MutexGuard<'_, Offers> {
+        self.frameworks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// `windows`: oyunun kurulu olduğu sistem; hizmet süresince değişmez.
-    async fn carbon(&self, windows: bool) -> Result<Offer> {
-        let kept = || self.carbon.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, offer)) = &*kept()
+    async fn framework(&self, kind: FrameworkKind, windows: bool) -> Result<Offer> {
+        if let Some((at, offer)) = self.offers().of(kind)
             && at.elapsed() < FRESH
         {
             return Ok(offer.clone());
         }
         let sources = self.sources();
-        let (builds, release) = tokio::try_join!(
-            self.json(&sources.carbon_builds),
-            self.json(&sources.carbon_release),
-        )?;
-        let offer = offer(builds, release, &sources.carbon_files, windows)?;
-        *kept() = Some((Instant::now(), offer.clone()));
+        let offer = match kind {
+            CARBON => {
+                let (builds, release) = tokio::try_join!(
+                    self.json(&sources.carbon_builds),
+                    self.json(&sources.carbon_release),
+                )?;
+                let wanted = if windows { WINDOWS } else { LINUX };
+                offer(build(builds)?, release, &sources.carbon_files, wanted)?
+            }
+            OXIDE => {
+                let release: Release = self.json(&sources.oxide_release).await?;
+                let wanted = if windows { OXIDE_WINDOWS } else { OXIDE_LINUX };
+                let version = release.tag_name.trim_start_matches('v').to_owned();
+                offer(version, release, &sources.oxide_files, wanted)?
+            }
+        };
+        *self.offers().of(kind) = Some((Instant::now(), offer.clone()));
         Ok(offer)
     }
 }
@@ -136,13 +178,14 @@ fn shown(found: Installed, trouble: Option<String>) -> Plugin {
 }
 
 impl Instance {
-    fn carbon(&self) -> Carbon {
-        Carbon::new(self.folder())
+    /// Kurulu çatının klasörü.
+    fn mods(&self) -> Mods {
+        Mods::of(self.folder())
     }
 
     /// Diskteki liste ve bilinen son hatalar.
     fn carbon_plugins(&self) -> Vec<Plugin> {
-        let list = self.carbon().list();
+        let list = self.mods().list();
         let troubles = self.troubles.lock().unwrap_or_else(PoisonError::into_inner);
         let mut list: Vec<Plugin> = list
             .into_iter()
@@ -173,7 +216,7 @@ impl Instance {
     /// Konsolun her satırı buradan geçer; eklentilerin hataları listede de görünsün.
     pub fn hear_plugins(self: &Arc<Self>, line: &str) {
         let file_of = |name: &str| {
-            let list = self.carbon().list().into_iter();
+            let list = self.mods().list().into_iter();
             let mut same = list.filter(|p| p.source.as_ref().is_some_and(|s| s.name == name));
             same.next().map(|p| p.file)
         };
@@ -181,7 +224,7 @@ impl Instance {
         let changed = troubles.line(line, file_of);
         drop(troubles);
         // Yeni yüklenen eklentinin ayar dosyası da o anda oluşur.
-        if changed || line.starts_with("Loaded plugin ") {
+        if changed || unmarked(line).starts_with("Loaded plugin ") {
             let instance = self.clone();
             tokio::task::spawn_blocking(move || instance.publish_carbon());
         }
@@ -244,44 +287,79 @@ impl Service {
                 })
             }
             Ask::Framework { .. } => {
-                let latest = self.carbon_offer().await;
-                Ok(Reply::Framework {
-                    framework: Framework {
-                        name: NAME.into(),
-                        installed: installed(&instance),
-                        bytes: latest.as_ref().map(|offer| offer.bytes),
-                        latest: latest.map(|offer| offer.version),
-                        page: PAGE.into(),
-                    },
+                let (carbon, oxide) = tokio::join!(
+                    self.framework_offer(CARBON),
+                    self.framework_offer(OXIDE)
+                );
+                let misfit = self.web().offers().misfit.clone();
+                let home = self.home().to_owned();
+                off_thread(move || {
+                    let (game, build) = (steam::game_folder(&home), steam::installed(&home));
+                    let one = |kind, page: &str, latest: Option<Offer>| {
+                        let mods = Mods::new(instance.folder(), kind);
+                        Framework {
+                            kind,
+                            name: mods.name().into(),
+                            installed: installed(&mods),
+                            waits: mods.waits(&game),
+                            misfit: latest.as_ref().is_some_and(|offer| {
+                                kind == OXIDE && misfit == Some((offer.sha256.clone(), build))
+                            }),
+                            bytes: latest.as_ref().map(|offer| offer.bytes),
+                            latest: latest.map(|offer| offer.version),
+                            page: page.into(),
+                        }
+                    };
+                    let list = instance.mods().list();
+                    let bound = list.iter().filter_map(|p| p.source.as_ref());
+                    let bound = bound.filter(|source| source.only_carbon);
+                    Ok(Reply::Framework {
+                        plugins: list.len(),
+                        only_carbon: bound.map(|source| source.name.clone()).collect(),
+                        frameworks: vec![
+                            one(CARBON, "https://carbonmod.gg", carbon),
+                            one(OXIDE, "https://oxidemod.com", oxide),
+                        ],
+                    })
                 })
+                .await
             }
-            Ask::InstallFramework { version, .. } => {
+            Ask::InstallFramework {
+                framework, version, ..
+            } => {
                 must_be_closed(&instance)?;
-                self.plugin_job(
-                    server,
-                    "Carbon hazırlanıyor",
-                    move |service, job| async move { service.install_carbon(&job, &version).await },
-                )
+                self.plugin_job(server, "Hazırlanıyor", move |service, job| async move {
+                    service.install_framework(&job, framework, &version).await
+                })
             }
             Ask::RemoveFramework { .. } => {
                 must_be_closed(&instance)?;
-                if installed(&instance).is_none() {
-                    return Err("Carbon kurulu değil.".into());
+                let mods = instance.mods();
+                if installed(&mods).is_none() {
+                    return Err("Kurulu bir eklenti çatısı yok.".into());
                 }
-                self.plugin_job(server, "Hazırlanıyor", |service, job| async move {
+                self.plugin_job(server, "Hazırlanıyor", move |service, job| async move {
                     job.span(0.0, 0.95);
                     service
                         .make_backup(&job, BackupReason::BeforeUpdate)
                         .await?;
                     job.check()?;
-                    blocking(&job, |job| job.instance.carbon().remove_program()).await
+                    blocking(&job, move |_| mods.remove_program()).await
                 })
             }
-            Ask::ReadPlugin { path, .. } => {
+            Ask::ReadPlugin { path, inside, .. } => {
                 off_thread(move || {
-                    let new = Candidate::read(&path)?;
+                    let found = Candidate::read(&path, inside.as_deref())?;
+                    let new = found.new;
                     let file = format!("{}.cs", new.source.class);
-                    let old = instance.carbon().find(&file).ok();
+                    let mods = instance.mods();
+                    if new.source.only_carbon && mods.kind == OXIDE {
+                        return Err(format!(
+                            "\"{}\" yalnız Carbon için yazılmış, Oxide'da çalışmaz.",
+                            new.source.name
+                        ));
+                    }
+                    let old = mods.find(&file).ok();
                     let settings = old.as_ref().is_some_and(|old| old.settings);
                     // Okunamayan eskinin de yerine geçilecektir; sürümü boş söylenir.
                     let replaces = old.map(|o| o.source.map(|s| s.version).unwrap_or_default());
@@ -295,19 +373,28 @@ impl Service {
                         plugin: shown(plugin, None),
                         replaces,
                         sha256: new.sha256,
+                        inside: found.inside,
+                        more: found.more,
+                        extras: found.extras,
                     })
                 })
                 .await
             }
-            Ask::AddPlugin { path, sha256, .. } => {
+            Ask::AddPlugin {
+                path,
+                inside,
+                sha256,
+                ..
+            } => {
                 self.plugin_job(
                     server,
                     "Eklenti ekleniyor",
                     move |service, job| async move {
-                        let new = blocking(&job, move |_| Candidate::read(&path)).await?;
+                        let read = move |_: &Job| Candidate::read(&path, inside.as_deref());
+                        let new = blocking(&job, read).await?.new;
                         let file = format!("{}.cs", new.source.class);
-                        let carbon = job.instance.carbon();
-                        if carbon.find(&file).is_ok() {
+                        let mods = job.instance.mods();
+                        if mods.find(&file).is_ok() {
                             // Elle düzenlenmiş eskisi geri alınabilsin.
                             job.span(0.0, 0.95);
                             service
@@ -315,44 +402,54 @@ impl Service {
                                 .await?;
                             job.check()?;
                         }
-                        blocking(&job, move |job| {
-                            let file = carbon.add(&new, &sha256)?;
+                        let added = blocking(&job, move |job| {
+                            let file = mods.add(&new, &sha256)?;
                             job.instance.forget_trouble(&file);
-                            Ok(())
-                        })
-                        .await
+                            mods.find(&file)
+                        });
+                        let added = added.await?;
+                        if added.on {
+                            service.tell_oxide(&job.instance, "reload", &added.file);
+                        }
+                        Ok(())
                     },
                 )
             }
             Ask::SwitchPlugin { file, on, .. } => {
                 self.not_closing()?;
                 ready_to_change(&instance)?;
+                let (own, name) = (instance.clone(), file.clone());
                 off_thread(move || {
-                    instance.carbon().switch(&file, on)?;
-                    instance.forget_trouble(&file);
-                    instance.publish_carbon();
-                    Ok(Reply::Done)
+                    own.mods().switch(&file, on)?;
+                    own.forget_trouble(&file);
+                    own.publish_carbon();
+                    Ok(())
                 })
-                .await
+                .await?;
+                self.tell_oxide(&instance, if on { "reload" } else { "unload" }, &name);
+                Ok(Reply::Done)
             }
             Ask::DeletePlugin { file, .. } => {
-                instance.carbon().find(&file)?;
+                instance.mods().find(&file)?;
                 self.plugin_job(server, "Hazırlanıyor", move |service, job| async move {
                     job.span(0.0, 0.95);
                     service
                         .make_backup(&job, BackupReason::BeforeUpdate)
                         .await?;
                     job.check()?;
+                    let name = file.clone();
                     blocking(&job, move |job| {
-                        job.instance.carbon().delete(&file)?;
+                        job.instance.mods().delete(&file)?;
                         job.instance.forget_trouble(&file);
                         Ok(())
                     })
-                    .await
+                    .await?;
+                    service.tell_oxide(&job.instance, "unload", &name);
+                    Ok(())
                 })
             }
             Ask::PluginSettings { file, .. } => {
-                let read = off_thread(move || instance.carbon().settings(&file));
+                let read = off_thread(move || instance.mods().settings(&file));
                 let (text, stamp) = read.await?;
                 Ok(Reply::PluginSettings { text, stamp })
             }
@@ -364,22 +461,26 @@ impl Service {
                 let open = instance.is_open();
                 let name = file.trim_end_matches(".cs").to_owned();
                 let own = instance.clone();
-                off_thread(move || own.carbon().save_settings(&file, &text, &stamp)).await?;
+                off_thread(move || own.mods().save_settings(&file, &text, &stamp)).await?;
                 if open {
-                    // Carbon ayar dosyasını izlemez; eklenti yeniden yüklenince okur.
-                    self.console(server, &format!("c.reload {name}"))?;
+                    // Ayar dosyası izlenmez; eklenti yeniden yüklenince okur.
+                    let word = match instance.mods().kind {
+                        CARBON => "c",
+                        OXIDE => "oxide",
+                    };
+                    self.console(server, &format!("{word}.reload {name}"))?;
                 }
                 Ok(Reply::Done)
             }
             Ask::Modules { .. } => {
                 needs_carbon(&instance)?;
-                let modules = off_thread(move || modules(&instance.carbon())).await?;
+                let modules = off_thread(move || modules(&instance.mods())).await?;
                 Ok(Reply::Modules { modules })
             }
             Ask::SetModules { change, .. } => self.set_modules(server, instance, change).await,
             _ => Err(
-                "Rust eklentileri henüz bir mağazadan aranamıyor. Eklentiyi bilgisayarınızdaki \
-                      `.cs` dosyasından ekleyin."
+                "Rust mağazaları kendi sitelerinde aranır. İndirdiğiniz `.cs` ya da `.zip` dosyasını \
+                      ekleyin."
                     .into(),
             ),
         }
@@ -395,7 +496,7 @@ impl Service {
         let _turn = instance.modules.lock().await;
         ready_to_change(&instance)?;
         needs_carbon(&instance)?;
-        let carbon = instance.carbon();
+        let carbon = instance.mods();
         // Biri geçersizse hiçbiri değişmesin.
         let mut wanted = Vec::new();
         for (module, value) in [
@@ -428,7 +529,7 @@ impl Service {
     async fn change_live(
         &self,
         server: &ServerId,
-        carbon: &Carbon,
+        carbon: &Mods,
         module: Module,
         json: &serde_json::Value,
     ) -> Result<()> {
@@ -464,49 +565,89 @@ impl Service {
 
     /// Ekranda gösterilecek sürüm. Yanıt gecikirse son bilinen; soru arkada sürer, sonraki
     /// açılışa yetişir. Kurarken yeniden sorulduğu için eski bilgi yanlış paket kurdurmaz.
-    async fn carbon_offer(&self) -> Option<Offer> {
+    async fn framework_offer(&self, kind: FrameworkKind) -> Option<Offer> {
         let service = self.clone();
-        let asked =
-            tokio::spawn(async move { service.web().carbon(service.rust_is_windows()).await });
+        let asked = tokio::spawn(async move {
+            let windows = service.rust_is_windows();
+            service.web().framework(kind, windows).await
+        });
         if let Ok(Ok(Ok(offer))) = tokio::time::timeout(PATIENCE, asked).await {
             return Some(offer);
         }
-        let kept = self.web().carbon.lock();
-        let kept = kept.unwrap_or_else(PoisonError::into_inner);
-        kept.as_ref().map(|(_, offer)| offer.clone())
+        let mut offers = self.web().offers();
+        offers.of(kind).as_ref().map(|(_, offer)| offer.clone())
     }
 
-    async fn install_carbon(&self, job: &Arc<Job>, version: &str) -> Result<()> {
-        let offer = self.web().carbon(self.rust_is_windows()).await?;
+    async fn install_framework(
+        &self,
+        job: &Arc<Job>,
+        kind: FrameworkKind,
+        version: &str,
+    ) -> Result<()> {
+        let mods = Mods::new(job.instance.folder(), kind);
+        let name = mods.name();
+        let offer = self
+            .web()
+            .framework(kind, self.rust_is_windows())
+            .await
+            .map_err(|e| format!("{name} indirilemedi: {e}"))?;
         if offer.version != version {
-            return Err("Carbon'un yeni sürümü çıktı. Ekranı yenileyip yeniden deneyin.".into());
+            return Err(format!(
+                "{name} yeni bir sürüm çıkardı. Ekranı yenileyip yeniden deneyin."
+            ));
         }
-        // Paket ve açılmışı.
+        // Paket ve açılmışı; Oxide'da oyunun `Managed` klasörü de kopyalanır.
         let free = self.config().free_space;
-        crate::backup::check_space(free(self.home()), offer.bytes.saturating_mul(5))?;
-        job.span(0.0, 0.9);
-        let archive = files::Temporary(job.instance.folder().join("carbon-paketi.yeni"));
+        let copy = if kind == OXIDE { 100_000_000 } else { 0 };
+        let needed = offer.bytes.saturating_mul(5).saturating_add(copy);
+        crate::backup::check_space(free(self.home()), needed)?;
+        let place = format!("{}-paketi.yeni", name.to_lowercase());
+        let archive = files::Temporary(job.instance.folder().join(place));
+        job.span(0.0, 0.6);
         let file = Download {
-            name: NAME.into(),
+            name: name.into(),
             url: offer.url,
             hash: Hash::Sha256(offer.sha256.clone()),
             size: Some(offer.bytes),
         };
-        let show = |part| job.report("Carbon indiriliyor", part);
+        let step = format!("{name} indiriliyor");
+        let show = |part| job.report(&step, part);
         tokio::select! {
             result = self.web().download(&file, &archive.0, show) => result?,
             () = until_cancelled(job) => return job.check(),
         }
-        job.report("Carbon kuruluyor", 1.0);
         let game = steam::game_folder(self.home());
+        if kind == OXIDE {
+            // Yedekten ve dosya taşımaktan önce bilinsin.
+            let (package, game) = (archive.0.clone(), game.clone());
+            let fits = blocking(job, move |_| oxide::Oxide::fits(&package, &game));
+            if !fits.await? {
+                self.web().offers().misfit = Some((offer.sha256, steam::installed(self.home())));
+                return Err(oxide::MISFIT.into());
+            }
+        }
+        if !mods.is_installed() && !job.instance.mods().list().is_empty() {
+            job.span(0.6, 0.95);
+            self.make_backup(job, BackupReason::BeforeUpdate).await?;
+            job.check()?;
+        }
+        job.span(0.95, 1.0);
+        job.report(&format!("{name} kuruluyor"), 0.0);
         let version = Version {
             version: offer.version,
             sha256: offer.sha256,
         };
-        blocking(job, move |job| {
-            job.instance.carbon().install(&archive.0, &version, &game)
-        })
-        .await
+        blocking(job, move |_| mods.install(&archive.0, &version, &game)).await
+    }
+
+    /// Oxide yalnızca yeni ve silinen dosyayı görür; yerine geçeni ve adı değişeni görmez.
+    /// Sunucu kapalıysa ya da Carbon'luysa bir şey yapmaz.
+    fn tell_oxide(&self, instance: &Instance, word: &str, file: &str) {
+        if instance.is_open() && instance.mods().kind == OXIDE {
+            let name = file.trim_end_matches(".cs");
+            // Kapanmakta olan sunucu dinlemez; dosya yerinde, sonraki açılışta geçerlidir.
+            let _ = self.console(&instance.id, &format!("oxide.{word} {name}"));
+        }
     }
 
     pub(crate) async fn publish_carbon(&self, instance: &Arc<Instance>) {
@@ -526,11 +667,10 @@ impl Instance {
     }
 }
 
-fn installed(instance: &Instance) -> Option<String> {
-    let carbon = instance.carbon();
-    let version = carbon.version().map(|v| v.version);
+fn installed(mods: &Mods) -> Option<String> {
+    let version = mods.version().map(|v| v.version);
     // Elle kurulmuş Carbon'un sürümü yazmaz.
-    version.or_else(|| carbon.is_installed().then(|| "?".into()))
+    version.or_else(|| mods.is_installed().then(|| "?".into()))
 }
 
 fn ready_to_change(instance: &Instance) -> Result<()> {
@@ -540,13 +680,14 @@ fn ready_to_change(instance: &Instance) -> Result<()> {
 }
 
 fn needs_carbon(instance: &Instance) -> Result<()> {
-    if installed(instance).is_none() {
+    let mods = instance.mods();
+    if mods.kind != CARBON || !mods.is_installed() {
         return Err("Bu ayar için önce Carbon kurulmalı.".into());
     }
     Ok(())
 }
 
-fn modules(carbon: &Carbon) -> Result<Modules> {
+fn modules(carbon: &Mods) -> Result<Modules> {
     Ok(Modules {
         gather: carbon.module(Module::Gather)?,
         stack: carbon.module(Module::Stack)?,
@@ -555,7 +696,7 @@ fn modules(carbon: &Carbon) -> Result<Modules> {
 
 fn must_be_closed(instance: &Instance) -> Result<()> {
     if changeable(&instance.lock())? {
-        return Err("Carbon kurulurken ya da kaldırılırken sunucu kapalı olmalı.".into());
+        return Err("Eklenti çatısı kurulurken ya da kaldırılırken sunucu kapalı olmalı.".into());
     }
     Ok(())
 }
@@ -568,14 +709,15 @@ async fn off_thread<T: Send + 'static>(
         .map_err(|_| "İş beklenmedik şekilde durdu.")?
 }
 
-/// Oyunun açılışına eklenecekler. Carbon'un ayarı kullanıcı ya da eklenti eliyle değiştiyse kendini
+/// Oyunun açılışına eklenecekler. Çatının ayarı kullanıcı ya da eklenti eliyle değiştiyse kendini
 /// güncelleme ve istatistik yine kapatılır.
 pub fn prepare(folder: &Path, game: &Path) -> Result<crate::carbon::Launch> {
-    let carbon = Carbon::new(folder);
-    if carbon.is_installed() {
-        carbon.quiet(false)?;
+    let mods = Mods::of(folder);
+    if mods.is_installed() {
+        mods.gather()?;
+        mods.quiet(false)?;
     }
-    Ok(carbon.launch(game))
+    mods.launch(game)
 }
 
 #[cfg(test)]
@@ -603,22 +745,15 @@ mod tests {
         };
         let good = "https://github.com/CarbonCommunity/Carbon/releases/download/x";
         let from = "https://github.com/CarbonCommunity/Carbon/releases/download/";
-        let found = offer(builds(), release(Some("sha256:ab"), good), from, false).unwrap();
+        let offer = |builds, release| offer(build(builds)?, release, from, LINUX);
+        let found = offer(builds(), release(Some("sha256:ab"), good)).unwrap();
         assert_eq!(
             (found.version.as_str(), found.sha256.as_str()),
             ("2.0.274", "ab")
         );
-        assert!(offer(builds(), release(None, good), from, false).is_err());
-        assert!(offer(builds(), release(Some("md5:ab"), good), from, false).is_err());
-        assert!(
-            offer(
-                builds(),
-                release(Some("sha256:ab"), "https://baska.net/x"),
-                from,
-                false
-            )
-            .is_err()
-        );
-        assert!(offer(Vec::new(), release(Some("sha256:ab"), good), from, false).is_err());
+        assert!(offer(builds(), release(None, good)).is_err());
+        assert!(offer(builds(), release(Some("md5:ab"), good)).is_err());
+        assert!(offer(builds(), release(Some("sha256:ab"), "https://baska.net/x")).is_err());
+        assert!(offer(Vec::new(), release(Some("sha256:ab"), good)).is_err());
     }
 }

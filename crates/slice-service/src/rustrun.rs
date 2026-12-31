@@ -89,9 +89,10 @@ pub fn quiet_name(name: &str) -> String {
 ///
 /// Carbon'un Windows'taki kancası (`winhttp.dll`) oyunun yanında durur ve Carbon kapalıyken de
 /// çalışma dizinini oyunun klasörüne çevirir; sunucular tek dünyayı paylaşır. Bu yüzden Windows
-/// sunucusu hep orada açılır, verisinin yeri `server/` klasörüne göre söylenir.
-fn place(folder: &Path, game: &Path) -> Result<(PathBuf, String)> {
-    if !steam::is_windows_game(game) {
+/// sunucusu hep orada açılır, verisinin yeri `server/` klasörüne göre söylenir. Oxide'ın kopyasında
+/// (`own`) kanca yoktur; Oxide de eklentilerini çalışma dizininde arar.
+fn place(folder: &Path, game: &Path, own: bool) -> Result<(PathBuf, String)> {
+    if own || !steam::is_windows_game(game) {
         return Ok((folder.to_owned(), IDENTITY.into()));
     }
     let inside = (game.parent())
@@ -264,7 +265,7 @@ impl Service {
             let access = Access::renew(instance.folder(), ports.rcon, ports.query)?;
             (ports, access)
         };
-        let (place, identity) = place(instance.folder(), &game)?;
+        let (place, identity) = place(instance.folder(), &game, carbon.game.is_some())?;
         let only_here = rustset::only_here(&record);
         let before = instance.lock().open_here.replace(only_here);
         if before.is_some_and(|before| before != only_here) {
@@ -295,7 +296,8 @@ impl Service {
             wine.prepare(self.web(), &mut show).await?;
         }
         instance.show_step("Oyun dosyaları yükleniyor");
-        let child = spawn(&place, &game, &args, carbon, wine.as_ref())?;
+        let program = carbon.game.clone().unwrap_or(game);
+        let child = spawn(&place, &program, &args, carbon, wine.as_ref())?;
         // Kilit bırakılmadan: kapanan başka sunucu Wine'ı bunun altından kapatmasın.
         instance.remember(child.id());
         Ok((child, access))
@@ -1082,8 +1084,8 @@ mod tests {
         let (game, folder) = (home.join("rust"), home.join("servers").join("köy smp"));
         std::fs::create_dir_all(&game).unwrap();
         std::fs::write(game.join("RustDedicated.exe"), "").unwrap();
-        let found = place(&folder, &game);
-        let outside = place(Path::new("/baska/yer"), &game);
+        let found = place(&folder, &game, false);
+        let outside = place(Path::new("/baska/yer"), &game, false);
         std::fs::remove_dir_all(&home).unwrap();
         let identity = "../../servers/köy smp/server/dunya".to_owned();
         assert_eq!(found, Ok((game, identity)));

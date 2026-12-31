@@ -83,6 +83,9 @@ impl Service {
                 replaces: old.into_iter().next().map(|f| f.plugin.version),
                 plugin,
                 sha256,
+                inside: None,
+                more: Vec::new(),
+                extras: 0,
             })
         };
         let done = tokio::task::spawn_blocking(read).await;
