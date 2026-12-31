@@ -12,6 +12,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# Servise gömülü tek jar bizimdir; kaynaktan çıktığını `araci.py kaynak` denetler.
+AGENT = (ROOT / "crates/slice-service/agent/slice-live.jar").read_bytes()
 WINDOWS = {"slicegame.exe", "slice-service.exe", "OKU.txt", "LISANSLAR.txt"}
 MAC = {
     "Contents/Info.plist",
@@ -69,6 +71,10 @@ def main() -> None:
             bad.append(f"beklenmeyen ya da eksik dosya: {sorted(files ^ wanted)}")
         for name in package.namelist():
             data = package.read(name)
+            if name.endswith(("slice-service", "slice-service.exe")):
+                if AGENT not in data:
+                    bad.append(f"{name}: canlı bağlantı aracısı yok ya da depodakinden farklı")
+                data = data.replace(AGENT, b"")
             embedded = pictures(data) + sounds(data)
             alien = [part for part in embedded if part not in ours]
             print(f"{name}: {len(embedded)} gömülü resim ve ses, {len(alien)} yabancı")
