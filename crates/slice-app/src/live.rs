@@ -774,7 +774,10 @@ impl Shell {
             (Reply::Deaths { deaths }, Some(Wait::Deaths)) => live.deaths = deaths,
             (Reply::Reports { reports }, Some(Wait::Reports)) => live.reports = reports,
             (Reply::Done, Some(Wait::StaffSet)) => self.ask_staff(),
-            (Reply::Deeds { deeds }, Some(Wait::Deeds)) => live.deeds = deeds,
+            (Reply::Deeds { deeds }, Some(Wait::Deeds)) => {
+                live.deeds = deeds;
+                self.name_gifts();
+            }
             (Reply::Bans { bans }, Some(Wait::Bans)) => live.bans = bans,
             (Reply::StatsPast { points }, Some(Wait::StatsPast)) => live.stats_past = Some(points),
             (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),

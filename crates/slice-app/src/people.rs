@@ -99,8 +99,25 @@ pub fn rank_name(role: Option<Role>) -> &'static str {
     }
 }
 
+/// "64 minecraft:golden_apple" yerine "64 Altın Elma". Listede yoksa kimliği okunur yazılır.
+fn gift(note: &str, items: &[ItemKind]) -> String {
+    let Some((count, id)) = note.split_once(' ') else {
+        return note.to_owned();
+    };
+    // Oyundan verilen İngilizce adıyla yazılır.
+    let same = |item: &&ItemKind| item.id == id || item.alias.as_deref() == Some(id);
+    match items.iter().find(same) {
+        Some(item) => format!("{count} {}", item.name),
+        None if !id.contains(':') => note.to_owned(),
+        None => {
+            let bare = id.rsplit(':').next().unwrap_or(id);
+            format!("{count} {}", bare.replace('_', " "))
+        }
+    }
+}
+
 /// İşlemin anlatımı, simgesi ve rengi.
-fn told(deed: &Deed) -> (String, &'static str, u32) {
+fn told(deed: &Deed, items: &[ItemKind]) -> (String, &'static str, u32) {
     let note = deed.note.as_deref().filter(|n| !n.is_empty());
     let why = |text: &str| match note {
         Some(note) => format!("{text}: {note}"),
@@ -117,7 +134,7 @@ fn told(deed: &Deed) -> (String, &'static str, u32) {
         ),
         DeedKind::Demote => ("Yetkisi alındı".into(), "crown", 0x5B6166),
         DeedKind::Give => (
-            format!("Verildi: {}", note.unwrap_or("eşya")),
+            format!("Verildi: {}", gift(note.unwrap_or("eşya"), items)),
             "gift",
             0x3F7DF0,
         ),
@@ -181,12 +198,29 @@ impl Shell {
             item: None,
             count: 1,
         });
+        self.ask_items();
+    }
+
+    fn ask_items(&mut self) {
         let Some(live) = &mut self.live else { return };
         if live.items.is_none()
             && !live.waits.values().any(|w| matches!(w, Wait::Items))
             && let Some(server) = live.current.clone()
         {
             live.ask(Ask::Items { server }, Wait::Items);
+        }
+    }
+
+    /// Geçmişte eşya kimliği varsa adları da gerekir; liste o eşya verilirken inmiştir.
+    pub fn name_gifts(&mut self) {
+        let given =
+            |d: &Deed| d.kind == DeedKind::Give && d.note.as_ref().is_some_and(|n| n.contains(':'));
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.deeds.iter().any(given))
+        {
+            self.ask_items();
         }
     }
 
@@ -539,8 +573,10 @@ impl Shell {
     /// Kim ne zaman atıldı, yasaklandı, yetkilendirildi.
     pub fn past_page(&self) -> AnyElement {
         let deeds = self.live.as_ref().map_or(&[][..], |l| &l.deeds);
+        let items = self.live.as_ref().and_then(|l| l.items.as_deref());
+        let items = items.unwrap_or_default();
         let rows = deeds.iter().rev().take(200).map(|deed| {
-            let (text, glyph, color) = told(deed);
+            let (text, glyph, color) = told(deed, items);
             let by = match &deed.by {
                 Some(by) => format!("Oyunda {by}"),
                 None => "Panelden".into(),
@@ -717,16 +753,24 @@ mod tests {
     #[test]
     fn deeds_read_like_sentences() {
         let deed = |kind, role, note: Option<&str>| {
-            told(&Deed {
-                id: 1,
-                at_ms: 0,
-                kind,
-                player: "Baran".into(),
-                name: None,
-                by: None,
-                role,
-                note: note.map(Into::into),
-            })
+            told(
+                &Deed {
+                    id: 1,
+                    at_ms: 0,
+                    kind,
+                    player: "Baran".into(),
+                    name: None,
+                    by: None,
+                    role,
+                    note: note.map(Into::into),
+                },
+                &[ItemKind {
+                    id: "minecraft:golden_apple".into(),
+                    name: "Altın Elma".into(),
+                    alias: Some("Golden Apple".into()),
+                    stack: 64,
+                }],
+            )
             .0
         };
         assert_eq!(deed(DeedKind::Kick, None, Some("küfür")), "Atıldı: küfür");
@@ -735,5 +779,10 @@ mod tests {
             deed(DeedKind::Promote, Some(Role::Moderator), None),
             "Moderatör yapıldı"
         );
+        let given = |note| deed(DeedKind::Give, None, Some(note));
+        assert_eq!(given("64 minecraft:golden_apple"), "Verildi: 64 Altın Elma");
+        assert_eq!(given("1 mod:mavi_tas"), "Verildi: 1 mavi tas");
+        assert_eq!(given("2 Golden Apple"), "Verildi: 2 Altın Elma");
+        assert_eq!(given("64 Oak Log"), "Verildi: 64 Oak Log");
     }
 }

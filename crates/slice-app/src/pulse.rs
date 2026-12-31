@@ -178,11 +178,15 @@ impl Shell {
         let days = pulse.hours > 24;
         let all = live.stats_past.as_deref();
         let points = all.unwrap_or_default();
-        let speed: Read = if rust { |p| p.fps } else { |p| p.tps };
-        let speeds = series(points, speed, (from, to), if rust { 30.0 } else { 20.0 });
-        let memory: Read = |p| Some(p.memory_mb? as f32 / 1024.0);
-        let memories = series(points, memory, (from, to), 1.0);
+        // Eşik de grafiğin içinde kalsın.
         let limit = server.alarms;
+        let top = limit.memory_above_mb.map(|mb| mb as f32 / 1024.0);
+        let speed: Read = if rust { |p| p.fps } else { |p| p.tps };
+        let usual = if rust { 30.0 } else { 20.0 };
+        let least = limit.speed_below.map_or(usual, |v| v.max(usual));
+        let speeds = series(points, speed, (from, to), least);
+        let memory: Read = |p| Some(p.memory_mb? as f32 / 1024.0);
+        let memories = series(points, memory, (from, to), top.unwrap_or(1.0).max(1.0));
 
         let chips = SPANS.map(|(hours, label)| {
             let on = hours == pulse.hours;
@@ -232,7 +236,6 @@ impl Shell {
             ("TPS", " TPS")
         };
         let first = self.graph(names.0, names.1, SPEED, &speeds, limit.speed_below, pulse);
-        let top = limit.memory_above_mb.map(|mb| mb as f32 / 1024.0);
         let second = self.graph("Bellek", " GB", MEMORY, &memories, top, pulse);
         let area = pulse.plot.clone();
         // İki grafik aynı zamanı gösterir; fare ikisinde birden okur.
