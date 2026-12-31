@@ -36,7 +36,7 @@ Denenen yollar:
 - Ağ yokken vazgeçmez, sonsuza dek `Retrying...` yazar; üç dakika ilerlemezse biz kapatırız.
 - Kurulumun bittiği `steamapps/appmanifest_258550.acf` içindeki `StateFlags` 4 ile anlaşılır. Yarıda kesilen indirme kaldığı yerden sürer.
 - Valve SteamCMD paketleri için özet yayımlamıyor; yalnızca HTTPS'e güvenilir.
-- Windows'taki SteamCMD, **kendi yolunda** İngilizce olmayan harf varsa açılmaz (`Fatal Error: … cannot run from a folder path that includes non-English characters`, çıkış 254; Wine'da kod sayfası 1252 ve 1254 ile aynı). Veri klasörü `C:\Users\Şükrü\…` altındaysa hep olur. O zaman `%ProgramData%` içine kurulan geçici bir kavşaktan açılır, dosyalar yerinde kalır, iş bitince kavşak kalkar (`steam.rs`, `Way`). Mac ve Linux sürümünde bu sınır yoktur.
+- Windows'taki SteamCMD, **kendi yolunda** İngilizce olmayan harf varsa açılmaz (`Fatal Error: … cannot run from a folder path that includes non-English characters`, çıkış 254; Wine'da kod sayfası 1252 ve 1254 ile aynı). `+force_install_dir`'de de sistemin kod sayfasında olmayan harfi değiştirir: gerçek Windows'ta (1252) `Şans Köyü` yerine `sans köyü` klasörüne kurup "Success!" dedi. Servis bu yüzden veri klasörüne düz harfli bir yoldan ulaşır (docs/mimari.md, "Windows'ta düz yol"). Mac ve Linux sürümünde bu sınır yoktur.
 
 ## Açılış
 

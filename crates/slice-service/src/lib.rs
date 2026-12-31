@@ -61,6 +61,7 @@ mod settle;
 pub mod snbt;
 pub mod software;
 mod steam;
+pub mod straight;
 mod textures;
 mod told;
 pub mod track;

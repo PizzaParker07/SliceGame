@@ -2,14 +2,16 @@
 """Canlı bağlantı aracısının denemeleri. Minecraft açmaz, indirmez.
 
 Kullanım:
-  python3 araci.py kaynak         depodaki jar, yanındaki kaynaktan mı çıkmış?
-  python3 araci.py yol [java...]  aracı Türkçe harfli klasörden yükleniyor mu? (JDK klasörleri;
-                                  verilmezse GitHub makinesinin `JAVA_HOME_<sürüm>_…` Java'ları)
+  python3 araci.py kaynak
+      depodaki jar, yanındaki kaynaktan mı çıkmış?
+  python3 araci.py yol <slice-service programı> [java...]
+      veri klasörü Türkçe harfli olunca Java ve aracı açılıyor mu? (JDK klasörleri; verilmezse
+      GitHub makinesinin `JAVA_HOME_<sürüm>_…` Java'ları)
 
-`yol`, servisin kurduğu düzeni kurar: `<ev>/canli/slice-live.jar`, `<ev>/servers/koy/` ve ev
-klasörünün içinde duran Java. Üç kez açar: aracısız (Java o klasörde hiç açılıyor mu?), bugün
-servisin verdiği tam yolla (`agent.rs`, `attach_agent`) ve göreli yolla. Aracının sırrı söyleyip
-bağlandığını görür.
+`yol`, servisi o veri klasörüyle açar ve servisin çalıştıracağı yolu öğrenir (Windows'ta düz harfli
+kavşak, bkz. `straight.rs`). Sonra servisin kurduğu düzeni o yolda kurar: `canli/slice-live.jar`,
+`servers/koy/` ve klasörün içinde duran Java. Önce aracısız, sonra aracıyla açar; aracının sırrı
+söyleyip bağlandığını görür.
 """
 
 import os
@@ -19,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -60,6 +63,27 @@ def source() -> None:
     print("jar bayt olarak farklı ama sınıfların hepsi aynı")
 
 
+def served(program: Path, home: Path) -> Path:
+    """Servisin veri klasörüne ulaştığı yol."""
+    about = home / "service.json"
+    process = subprocess.Popen([str(program)], env={**os.environ, "SLICEGAME_HOME": str(home)})
+    try:
+        end = time.time() + 40
+        while not about.is_file():
+            assert time.time() < end and process.poll() is None, "servis açılmadı"
+            time.sleep(0.1)
+    finally:
+        process.kill()
+        process.wait()
+    about.unlink()
+    note = home / "slice-yol.txt"
+    if not note.is_file():
+        return home
+    plain = Path(note.read_text(encoding="utf-8"))
+    assert str(plain).isascii() and plain.samefile(home), plain
+    return plain
+
+
 def tried(java: Path, home: Path, way: str) -> str:
     folder = home / "servers" / "koy"
     door = folder / "slice-canli"
@@ -69,8 +93,7 @@ def tried(java: Path, home: Path, way: str) -> str:
         jar = home / "canli" / "slice-live.jar"
         option = {
             "aracısız": [],
-            "tam yol": [f"-javaagent:{jar}={door}"],
-            "göreli": [f"-javaagent:../../canli/{jar.name}={door.name}"],
+            "aracıyla": [f"-javaagent:{jar}={door}"],
         }[way]
         clean = {key: value for key, value in os.environ.items() if key not in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS")}
         process = subprocess.Popen(
@@ -105,7 +128,7 @@ def installed() -> list[str]:
     return [home for _, home in sorted((int(name[1]), home) for name, home in found if name)]
 
 
-def path(homes: list[str]) -> None:
+def path(program: Path, homes: list[str]) -> None:
     end = ".exe" if WINDOWS else ""
     failed = False
     # Kısa süren tek kaynaklı deneme; sınıf her Java'da çalışsın.
@@ -115,8 +138,11 @@ def path(homes: list[str]) -> None:
         newest = Path(homes[-1]) / "bin" / f"javac{end}"
         subprocess.run([str(newest), "--release", "8", "-Xlint:-options", "Bekle.java"], cwd=work, check=True)
         for name in NAMES:
-            home = work / name / "SliceGame"
-            (home / "canli").mkdir(parents=True)
+            real = work / name / "SliceGame"
+            real.mkdir(parents=True)
+            home = served(program, real)
+            print(f"{name}: {home}")
+            (home / "canli").mkdir(exist_ok=True)
             (home / "servers" / "koy").mkdir(parents=True)
             shutil.copy(AGENT / "slice-live.jar", home / "canli")
             shutil.copy(work / "Bekle.class", home / "servers" / "koy")
@@ -127,11 +153,15 @@ def path(homes: list[str]) -> None:
                     subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(place), java], check=True, stdout=subprocess.DEVNULL)
                 else:
                     place.symlink_to(java)
-                for way in ("aracısız", "tam yol", "göreli"):
+                for way in ("aracısız", "aracıyla"):
                     result = tried(place / "bin" / f"java{end}", home, way)
                     failed |= result != "tamam"
                     print(f"{name:6} {about(java):12} {way:9} {result}")
                 place.rmdir() if WINDOWS else place.unlink()
+            if home != real:
+                # Kavşak ve boş klasörü; gösterdiği yere dokunulmaz.
+                home.rmdir()
+                home.parent.rmdir()
     if failed:
         sys.exit("HATA: yukarıda `tamam` demeyen satırlar var")
 
@@ -141,7 +171,7 @@ if __name__ == "__main__":
         stream.reconfigure(encoding="utf-8", line_buffering=True)
     if sys.argv[1:] == ["kaynak"]:
         source()
-    elif sys.argv[1:2] == ["yol"] and (homes := sys.argv[2:] or installed()):
-        path(homes)
+    elif sys.argv[1:2] == ["yol"] and sys.argv[2:] and (homes := sys.argv[3:] or installed()):
+        path(Path(sys.argv[2]).resolve(), homes)
     else:
         sys.exit(__doc__)

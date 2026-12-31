@@ -334,18 +334,19 @@ jobs:
             target
           key: test-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
           restore-keys: test-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-      # Kullanıcı klasörü `Şükrü` olsa da Java ve aracı açılıyor mu? Minecraft açılmaz.
-      - name: Aracı, Türkçe klasörde
-        shell: bash
-        run: |
-          py=$(command -v python3 || command -v python)
-          "$py" tools/paket/araci.py yol
       - name: Clippy
-        if: ${{ !cancelled() }}
         run: cargo clippy --locked -p slice-app -p slice-service -p slice-3d --all-targets -- -D warnings
       - name: Testler
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p slice-app -p slice-service -p slice-3d
+      # Kullanıcı klasörü `Şükrü` olsa da Java ve aracı açılıyor mu? Minecraft açılmaz.
+      - name: Aracı, Türkçe klasörde
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          cargo build --locked -p slice-service
+          "$py" tools/paket/araci.py yol target/debug/slice-service${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Gerçek Java indirme
         if: ${{ !cancelled() }}
         run: cargo test --locked -p slice-service --lib real_java -- --ignored

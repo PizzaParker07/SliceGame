@@ -2,10 +2,6 @@
 //! kurar. Ne denendiği docs/rust.md'de.
 //!
 //! `<veri klasörü>/steam/komut`: SteamCMD, `steam/ev`: onun kendi kayıtları, `rust/`: oyun.
-//!
-//! Windows'taki SteamCMD, kendi yolunda İngilizce olmayan harf görünce açılmıyor; kullanıcı klasörü
-//! `Şükrü` olanda bu hep olur. O zaman `%ProgramData%` içine kurulan geçici bir bağdan açılır,
-//! dosyalar yerinde kalır (bkz. [`Way`]).
 
 use std::{
     fs,
@@ -20,7 +16,6 @@ use tokio::{io::AsyncBufReadExt, process::Command};
 use crate::{
     Result,
     backup::check_space,
-    facepunch,
     files::{self, Temporary},
     install::Web,
     process::{Running, hide_window},
@@ -224,7 +219,7 @@ fn explain(
         ),
         (None, Some(line)) if REFUSALS.iter().any(|refusal| line.contains(refusal)) => {
             Trouble::last(
-                "SteamCMD açılmadı: klasörünün yolunda İngilizce olmayan bir harf var. Veri klasörünü \
+                "SteamCMD açılmadı: veri klasörünün yolunda İngilizce olmayan bir harf var. Klasörü \
              SLICEGAME_HOME değişkeniyle C:\\SliceGame gibi bir yere alıp yeniden deneyin.",
             )
         }
@@ -245,8 +240,7 @@ pub struct Latest {
 pub async fn latest(web: &Web, home: &Path) -> Result<Latest> {
     let steam = prepare(home)?;
     fetch(web, &steam, &mut |_, _| {}).await?;
-    let way = Way::to(&steam)?;
-    let mut command = command(&way.folder);
+    let mut command = command(&steam);
     command
         .args(["+login", "anonymous", "+app_info_update", "1"])
         .args(["+app_info_print", APP, "+quit"]);
@@ -292,73 +286,6 @@ fn prepare(home: &Path) -> Result<PathBuf> {
     Ok(steam)
 }
 
-/// SteamCMD'nin açılacağı yol.
-struct Way {
-    folder: PathBuf,
-    /// Düşünce kaldırılacak bağ.
-    bridge: Option<PathBuf>,
-}
-
-impl Way {
-    fn to(steam: &Path) -> Result<Self> {
-        if !cfg!(windows) || steam.to_str().is_some_and(str::is_ascii) {
-            let (folder, bridge) = (steam.to_owned(), None);
-            return Ok(Self { folder, bridge });
-        }
-        let place = std::env::var_os("ProgramData").map(PathBuf::from);
-        let place = place.filter(|place| place.to_str().is_some_and(str::is_ascii));
-        Self::through(steam, &place.unwrap_or_else(|| r"C:\ProgramData".into()))
-    }
-
-    /// Ad her seferinde yenidir: `%ProgramData%` ortak klasördür, başkasının önceden koyduğu bir
-    /// bağa güvenilmez.
-    fn through(steam: &Path, place: &Path) -> Result<Self> {
-        const NAME: &str = "SliceGame-steam-";
-        let target = fs::canonicalize(steam).map_err(|e| format!("{}: {e}", steam.display()))?;
-        let leads = |path: &Path| fs::canonicalize(path).is_ok_and(|now| now == target);
-        // Çöken servisten kalan. Kurulum kilitlidir, kullanımda olan başka bağ yoktur.
-        for old in fs::read_dir(place).into_iter().flatten().flatten() {
-            if old.file_name().to_string_lossy().starts_with(NAME) && leads(&old.path()) {
-                unlink(&old.path());
-            }
-        }
-        let name = format!("{NAME}{}", files::random_hex(8)?);
-        let bridge = place.join(&name);
-        let made = facepunch::connect(place, &name, steam);
-        let way = Self {
-            folder: bridge.clone(),
-            bridge: Some(bridge),
-        };
-        // `mklink` hatayı yalnızca yazıyla söyleyebilir.
-        if made.is_err() || !leads(&way.folder) {
-            return Err(format!(
-                "Klasör yolunda İngilizce olmayan bir harf var, SteamCMD orada açılmıyor. {} içine \
-                 geçici bağ da kurulamadı. Veri klasörünü SLICEGAME_HOME değişkeniyle C:\\SliceGame \
-                 gibi bir yere alıp yeniden deneyin.",
-                place.display()
-            ));
-        }
-        Ok(way)
-    }
-}
-
-impl Drop for Way {
-    fn drop(&mut self) {
-        if let Some(bridge) = &self.bridge {
-            unlink(bridge);
-        }
-    }
-}
-
-/// Yalnız bağın kendisini kaldırır; içi dolu gerçek bir klasöre dokunamaz.
-fn unlink(bridge: &Path) {
-    let _ = if cfg!(windows) {
-        fs::remove_dir(bridge)
-    } else {
-        fs::remove_file(bridge)
-    };
-}
-
 /// Oyunu kurar ya da eksiğini tamamlar, yapı numarasını verir. Beklenirken düşürülürse SteamCMD
 /// kapatılır; inenler durur ve sonraki deneme kaldığı yerden sürer.
 ///
@@ -381,11 +308,10 @@ pub async fn install(
     check_space(free(home), NEEDED.saturating_sub(have))?;
 
     let steam = prepare(home)?;
-    let way = Way::to(&steam)?;
     let mut trouble = Trouble::last("SteamCMD çalıştırılamadı.");
     for attempt in 1..=TRIES {
         fetch(web, &steam, &mut report).await?;
-        match run(&steam, &way, &game, free, foreign, &mut report).await {
+        match run(&steam, &game, free, foreign, &mut report).await {
             Ok(()) => {
                 let _ = fs::remove_file(game.join(SPOILED));
                 return installed(home).ok_or_else(|| {
@@ -535,13 +461,12 @@ fn command(steam: &Path) -> Command {
 
 async fn run(
     steam: &Path,
-    way: &Way,
     game: &Path,
     free: fn(&Path) -> Option<u64>,
     foreign: bool,
     report: &mut impl FnMut(&str, f32),
 ) -> Result<(), Trouble> {
-    let mut command = command(&way.folder);
+    let mut command = command(steam);
     if foreign {
         command.args(["+@sSteamCmdForcePlatformType", "windows"]);
     }
@@ -675,37 +600,6 @@ mod tests {
             let trouble = explain(None, Some(&line), Some(254), None);
             assert!(!trouble.again && trouble.text.contains("İngilizce olmayan"));
         }
-    }
-
-    #[test]
-    fn a_turkish_folder_is_reached_by_a_plain_way() {
-        let root =
-            std::env::temp_dir().join(format!("slice-yol-{}", files::random_hex(4).unwrap()));
-        let root = Temporary(root);
-        let (steam, place) = (root.0.join("Şükrü/steam"), root.0.join("ortak"));
-        fs::create_dir_all(&steam).unwrap();
-        fs::create_dir_all(place.join("SliceGame-steam-baskasinin")).unwrap();
-        fs::write(steam.join("dosya"), "x").unwrap();
-
-        let left = Way::through(&steam, &place).unwrap();
-        assert!(left.folder.join("dosya").is_file());
-        assert!(
-            left.folder
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .is_ascii()
-        );
-        // Servis çökerse bağ kalır; sonraki kurulum onu kaldırır, yabancı klasöre dokunmaz.
-        let old = left.folder.clone();
-        std::mem::forget(left);
-        let way = Way::through(&steam, &place).unwrap();
-        assert!(fs::symlink_metadata(&old).is_err() && way.folder.is_dir());
-        drop(way);
-        assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
-        assert!(steam.join("dosya").is_file());
-        assert!(Way::through(&steam, &root.0.join("yok")).is_err());
     }
 
     #[test]

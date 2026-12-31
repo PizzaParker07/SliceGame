@@ -3,6 +3,7 @@ use std::{fs, net::Ipv4Addr};
 use slice_service::{
     Config, Service, api, files,
     replace::{self, Refusal},
+    straight,
 };
 
 #[tokio::main]
@@ -30,6 +31,7 @@ async fn run() -> Result<(), Refusal> {
     let replace = wish()?;
     let home = files::home()?;
     fs::create_dir_all(&home).map_err(|e| format!("{} açılamadı: {e}", home.display()))?;
+    let home = straight::path(&home);
     // İki servis aynı sunucuları yönetmesin.
     let _lock = replace::lock(&home, replace).await?;
 

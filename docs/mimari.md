@@ -25,6 +25,17 @@ slice-app (GPUI arayüzü)  ⇄  slice-service (arka plan servisi)  →  oyun su
 - Bilinmeyen değer `None` olur, uydurulmaz.
 - `slice-proto` değişikliği iki tarafı da etkiler: önce ana sohbette konuşulur.
 
+## Windows'ta düz yol
+
+Kullanıcı klasörü `Şükrü` olabilir. 31 Aralık 2026'da gerçek Windows'ta (Server 2025, kod sayfası 1252) denendi:
+
+| Klasör adı | Java 8, 11, 17, 21, 25 | SteamCMD |
+|---|---|---|
+| `Şükrü` (`ş` kod sayfasında yok) | hiçbiri açılmıyor: `could not find java.dll` | açılmıyor, oyunu da başka klasöre kuruyor |
+| `Gökçe` (harfleri kod sayfasında var) | açılıyor | açılmıyor (Wine'da görüldü) |
+
+Türkçe Windows'un kod sayfasında (1254) `ş` vardır; orada Java'nın `Gökçe` gibi davranması beklenir, denenmedi. Çözüm tek yerdedir (`straight.rs`): yolda İngilizce olmayan harf varsa servis, veri klasörüne `%ProgramData%\SliceGame-<rastgele>\ev` kavşağından ulaşır ve her programı o yoldan çalıştırır. Dosyalar yerinde kalır; kavşağın yolu veri klasöründeki `slice-yol.txt` içindedir ve her açılışta aynısı kullanılır. Klasör başka kullanıcılara kapatılır, yoksa kavşağı çevirip bize kendi programlarını çalıştırtabilirlerdi. Kavşak kurulamazsa özgün yolla devam edilir. Arayüz özgün yolu kullanır, ikisi aynı dosyalardır.
+
 ## Harita karoları
 
 Zoom 0'da bir karo 128×128 bloktur ve blok başına 4 piksel ile 512×512 PNG'dir. Her zoom adımında karo iki kat alanı kaplar, boyutu aynı kalır. `x` ve `z`, blok konumunun karo genişliğine tabana yuvarlanarak bölünmesidir.

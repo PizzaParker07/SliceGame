@@ -105,7 +105,7 @@ python3 tools/paket/duman.py target/release/slicegame goruntu.png
 
 `tools/paket/simge.py` çizer, çıktıları `tools/paket/simge/` içindedir. Windows'ta `crates/slice-app/build.rs` onu `.exe`'ye gömer (yalnızca msvc hedefi).
 
-`tools/paket/araci.py` canlı bağlantı aracısını (`crates/slice-service/agent/`) dener: `kaynak` depodaki jar'ın yanındaki kaynaktan çıktığını, `yol` ise Java'nın ve aracının `Şükrü` gibi bir klasörden açıldığını denetler. İkisi de Minecraft'ı açmaz ve indirmez.
+`tools/paket/araci.py` canlı bağlantı aracısını (`crates/slice-service/agent/`) dener: `kaynak` depodaki jar'ın yanındaki kaynaktan çıktığını, `yol` ise veri klasörü `Şükrü` gibi bir yerdeyken Java'nın ve aracının açıldığını denetler (servisi açıp onun kullandığı yola bakar). İkisi de Minecraft'ı açmaz ve indirmez.
 
 ## Yapılmayanlar
 
