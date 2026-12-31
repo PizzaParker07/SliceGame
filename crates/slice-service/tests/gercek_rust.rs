@@ -460,21 +460,40 @@ fn the_real_server_wipes_itself_on_time() {
         start(&service, &mut events, &id).await;
         let at = jiff::Zoned::now() + jiff::SignedDuration::from_secs(150);
         let plan = WipePlan {
-            every: WipeEvery::Weekly,
-            day: at.weekday().to_monday_one_offset() as u8,
-            hour: at.hour() as u8,
-            minute: at.minute() as u8,
-            seed: WipeSeed::List {
-                seeds: vec!["777".into()],
+            id: String::new(),
+            name: "Deneme".into(),
+            about: String::new(),
+            on: true,
+            when: WipeWhen {
+                every: WipeEvery::Weekly,
+                day: at.weekday().to_monday_one_offset() as u8,
+                hour: at.hour() as u8,
+                minute: at.minute() as u8,
+                date: None,
             },
-            blueprints_every: Some(1),
+            parts: WipeParts {
+                world: true,
+                blueprints_every: Some(1),
+                ..WipeParts::default()
+            },
+            maps: WipeMaps::List {
+                maps: vec![MapChoice::Made {
+                    seed: Some(777),
+                    size: 1000,
+                }],
+                shuffle: false,
+            },
+            extra: Vec::new(),
+            warn: vec![1],
+            message: String::new(),
         };
-        let ask = Ask::PlanWipe {
+        let ask = Ask::SaveWipe {
             server: id.clone(),
-            plan: Some(plan),
+            plan,
         };
         service.answer(ask).await.unwrap();
-        let planned = service.servers()[0].wipe_at_ms.unwrap();
+        let first = || service.servers()[0].wipes[0].clone();
+        let planned = first().outlook.next_ms[0];
         let timer = Ask::Console {
             server: id.clone(),
             line: "wipetimer.wipeunixtimestampoverride".into(),
@@ -495,10 +514,10 @@ fn the_real_server_wipes_itself_on_time() {
         assert!(late < 60_000);
         let server = service.servers().remove(0);
         assert_eq!(server.seed.as_deref(), Some("777"));
-        assert!(server.wipe_at_ms.unwrap() > planned);
-        let end = Ask::PlanWipe {
+        assert!(first().outlook.next_ms[0] > planned);
+        let end = Ask::DeleteWipe {
             server: id.clone(),
-            plan: None,
+            id: first().plan.id,
         };
         service.answer(end).await.unwrap();
         stop(&service, &mut events, &id).await;

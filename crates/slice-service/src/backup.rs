@@ -52,7 +52,7 @@ const OWN: [&str; 5] = [
     "slice-rcon.json",
 ];
 
-fn skipped(parts: &[&str]) -> bool {
+pub fn skipped(parts: &[&str]) -> bool {
     let Some(last) = parts.last() else {
         return true;
     };

@@ -153,13 +153,19 @@ fn arguments(
             set(name, value);
         }
     }
-    if let (Some(plan), Some(at)) = (&record.wipe_plan, record.wipe_at) {
+    if let Some(url) = &record.level_url {
+        // Tohum ve boy o zaman kullanılmaz.
+        set("server.levelurl", url.clone());
+    }
+    if let Some((at, every)) = wipeplan::next_world(record) {
         // Oyuncular oyunun kendi sayacında ve sunucu listesinde görsün.
         set(
             "wipetimer.wipeunixtimestampoverride",
             (at / 1000).to_string(),
         );
-        set("server.tags", wipeplan::tag(plan).into());
+        if let Some(tag) = wipeplan::tag(every) {
+            set("server.tags", tag.into());
+        }
     }
     // Açık kalırsa haritayı Facepunch'a yüklemeye çalışır ve açılış dakikalarca durabilir.
     set("server.autouploadmap", "false".into());

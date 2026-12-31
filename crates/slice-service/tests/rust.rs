@@ -1382,37 +1382,69 @@ async fn a_wipe_without_a_backup_touches_nothing() {
 }
 
 fn plan(every: WipeEvery) -> WipePlan {
+    let made = |seed| MapChoice::Made {
+        seed: Some(seed),
+        size: 2000,
+    };
     WipePlan {
-        every,
-        day: 4,
-        hour: 19,
-        minute: 0,
-        seed: WipeSeed::List {
-            seeds: vec!["11".into(), "22".into()],
+        id: String::new(),
+        name: "Perşembe".into(),
+        about: String::new(),
+        on: true,
+        when: WipeWhen {
+            every,
+            day: 4,
+            hour: 19,
+            minute: 0,
+            date: None,
         },
-        blueprints_every: Some(2),
+        parts: WipeParts {
+            world: true,
+            blueprints_every: Some(2),
+            ..WipeParts::default()
+        },
+        maps: WipeMaps::List {
+            maps: vec![made(11), made(22)],
+            shuffle: false,
+        },
+        extra: Vec::new(),
+        warn: vec![24 * 60, 60, 10],
+        message: String::new(),
     }
 }
 
+impl Bench {
+    async fn save_wipe(&self, id: &ServerId, plan: WipePlan) -> Result<Reply, String> {
+        let server = id.clone();
+        self.service.answer(Ask::SaveWipe { server, plan }).await
+    }
+
+    fn wipe_at(&self, id: &ServerId) -> u64 {
+        self.view(id).wipes[0].outlook.next_ms[0]
+    }
+
+    fn data(&self, id: &ServerId, files: &[&str]) -> PathBuf {
+        let data = self.folder(id).join("server/dunya");
+        fs::create_dir_all(&data).unwrap();
+        for file in files {
+            fs::write(data.join(file), "1234").unwrap();
+        }
+        data
+    }
+}
+
+const HOUR: u64 = 3_600_000;
+
 #[tokio::test]
 async fn a_planned_wipe_is_announced_and_done_once() {
-    const HOUR: u64 = 3_600_000;
     let mut b = bench(|_| {}).await;
     let id = b.installed("Köy", "").await;
-    let set = |plan| Ask::PlanWipe {
-        server: id.clone(),
-        plan,
-    };
-    let bad = WipePlan {
-        day: 9,
-        ..plan(WipeEvery::Weekly)
-    };
-    assert!(b.service.answer(set(Some(bad))).await.is_err());
-    b.service
-        .answer(set(Some(plan(WipeEvery::Weekly))))
-        .await
-        .unwrap();
-    let at = b.view(&id).wipe_at_ms.unwrap();
+    let mut bad = plan(WipeEvery::Weekly);
+    bad.when.day = 9;
+    assert!(b.save_wipe(&id, bad).await.is_err());
+    assert!(b.view(&id).wipes.is_empty());
+    b.save_wipe(&id, plan(WipeEvery::Weekly)).await.unwrap();
+    let at = b.wipe_at(&id);
     assert!(at > files::now_ms() && at <= files::now_ms() + 8 * 24 * HOUR);
     assert!(matches!(b.start(&id).await, State::Running { .. }));
     let args = b.read(&id, "args.txt");
@@ -1422,7 +1454,7 @@ async fn a_planned_wipe_is_announced_and_done_once() {
         "{args}"
     );
 
-    fs::create_dir_all(b.folder(&id).join("server/dunya")).unwrap();
+    b.data(&id, &[]);
     // Her eşik bir kez duyurulur.
     b.service.wipe_due(at - 30 * HOUR).await;
     for _ in 0..3 {
@@ -1438,19 +1470,20 @@ async fn a_planned_wipe_is_announced_and_done_once() {
         .collect();
     assert_eq!(said.len(), 2, "{said:?}");
 
-    // Zamanı gelince bir kez sıfırlanır; geç kalınmış olması önemsizdir.
+    // Zamanı gelince bir kez sıfırlanır.
     for _ in 0..3 {
-        b.service.wipe_due(at + 50 * HOUR).await;
+        b.service.wipe_due(at + 5000).await;
     }
     assert_eq!(b.work_done(&id).await, None);
     b.until(&id, |s| matches!(s, State::Running { .. })).await;
     let view = b.view(&id);
     assert_eq!(view.seed.as_deref(), Some("11"));
-    let next = view.wipe_at_ms.unwrap();
+    assert_eq!(view.wipes[0].done, 1);
+    let next = b.wipe_at(&id);
     assert!(next > at);
     assert_eq!(b.stop(&id).await, State::Stopped);
 
-    // Eski yedeğe dönmek takvimi geri almaz: dönülen dünya hemen sıfırlanmasın.
+    // Eski yedeğe dönmek planı geri almaz: dönülen dünya hemen sıfırlanmasın.
     let restore = Ask::Restore {
         server: id.clone(),
         backup: b.backups(&id).await[0].id.clone(),
@@ -1458,19 +1491,183 @@ async fn a_planned_wipe_is_announced_and_done_once() {
     b.service.answer(restore).await.unwrap();
     assert_eq!(b.work_done(&id).await, None);
     assert_eq!(b.view(&id).seed.as_deref(), Some("12345"));
-    assert_eq!(b.view(&id).wipe_at_ms, Some(next));
+    assert_eq!((b.wipe_at(&id), b.view(&id).wipes[0].done), (next, 1));
 
-    // Kapalıyken de yapılır; ikinci tohum, ve bu kez planlar da.
-    let prints = b.folder(&id).join("server/dunya/player.blueprints.20.db");
-    fs::write(&prints, "").unwrap();
+    // Kapalıyken de yapılır; ikinci harita, ve bu kez öğrenilen planlar da.
+    let prints = b.data(&id, &["player.blueprints.20.db"]);
+    let prints = prints.join("player.blueprints.20.db");
+    assert!(b.view(&id).wipes[0].outlook.blueprints);
     b.service.wipe_due(next).await;
     assert_eq!(b.work_done(&id).await, None);
     assert_eq!(b.view(&id).seed.as_deref(), Some("22"));
     assert_eq!(b.view(&id).state, State::Stopped);
     assert!(!prints.exists());
 
-    b.service.answer(set(None)).await.unwrap();
-    assert_eq!((b.view(&id).wipe, b.view(&id).wipe_at_ms), (None, None));
+    let delete = Ask::DeleteWipe {
+        server: id.clone(),
+        id: b.view(&id).wipes[0].plan.id.clone(),
+    };
+    b.service.answer(delete).await.unwrap();
+    assert!(b.view(&id).wipes.is_empty());
+}
+
+/// Zamanı bilgisayar kapalıyken geçen sıfırlama sonradan yapılmaz.
+#[tokio::test]
+async fn a_missed_or_skipped_wipe_touches_nothing() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let map = "proceduralmap.1500.12345.291.map";
+    let map = b.data(&id, &[map]).join(map);
+    b.save_wipe(&id, plan(WipeEvery::Weekly)).await.unwrap();
+    let dates = b.view(&id).wipes[0].outlook.next_ms.clone();
+    b.service.wipe_due(dates[0] + HOUR).await;
+    b.line(&id, "Sıfırlama atlandı (Perşembe)").await;
+    assert_eq!(b.wipe_at(&id), dates[1]);
+
+    // Kullanıcı sıradakini atlar, vazgeçer, yine atlar.
+    let skip = |skip| Ask::SkipWipe {
+        server: id.clone(),
+        id: b.view(&id).wipes[0].plan.id.clone(),
+        skip,
+    };
+    b.service.answer(skip(true)).await.unwrap();
+    let state = b.view(&id).wipes.remove(0);
+    // Test saati ileride: atlanan, bugünden sonraki ilk tarihtir.
+    assert_eq!(state.skipped_ms, Some(dates[1]));
+    assert_eq!(state.outlook.next_ms[0], dates[2]);
+    b.service.wipe_due(dates[1] + 1000).await;
+    b.service.answer(skip(false)).await.unwrap();
+    assert_eq!(b.view(&id).wipes[0].skipped_ms, None);
+    assert_eq!(b.wipe_at(&id), dates[0]);
+
+    // Kapalı plan çalışmaz.
+    let mut off = b.view(&id).wipes[0].plan.clone();
+    off.on = false;
+    b.save_wipe(&id, off).await.unwrap();
+    b.service.wipe_due(dates[0]).await;
+    assert!(map.exists() && b.backups(&id).await.is_empty());
+    assert_eq!(b.view(&id).seed.as_deref(), Some("12345"));
+}
+
+#[tokio::test]
+async fn a_planned_wipe_without_a_backup_touches_nothing() {
+    static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let free = |_: &Path| {
+        Some(if FULL.load(Ordering::SeqCst) {
+            1
+        } else {
+            100 << 30
+        })
+    };
+    let mut b = bench(|config| config.free_space = free).await;
+    let id = b.installed("Köy", "").await;
+    let map = "proceduralmap.1500.12345.291.map";
+    let map = b.data(&id, &[map]).join(map);
+    b.save_wipe(&id, plan(WipeEvery::Weekly)).await.unwrap();
+    let (at, next) = {
+        let dates = b.view(&id).wipes[0].outlook.next_ms.clone();
+        (dates[0], dates[1])
+    };
+    FULL.store(true, Ordering::SeqCst);
+    b.service.wipe_due(at).await;
+    let error = b.work_done(&id).await.unwrap();
+    assert!(error.contains("Sıfırlanmadı"), "{error}");
+    // Hemen yeniden denenmez; bir saatte olmazsa atlanır.
+    b.service.wipe_due(at + 60_000).await;
+    b.service.wipe_due(at + 2 * HOUR).await;
+    b.line(&id, "bir saat içinde yapılamadı").await;
+    assert_eq!(b.wipe_at(&id), next);
+    assert!(map.exists() && b.backups(&id).await.is_empty());
+    assert_eq!(
+        (b.view(&id).wipes[0].done, b.view(&id).seed),
+        (0, Some("12345".into()))
+    );
+}
+
+/// Dünyaya dokunmayan plan: ek dosyalar ve klanlar, önce sayılarak, sonra elle çalıştırılarak.
+#[tokio::test]
+async fn a_small_plan_removes_only_what_it_says() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let files = ["proceduralmap.1500.12345.291.sav", "clans.291.db"];
+    let data = b.data(&id, &files);
+    let kits = b.folder(&id).join("oxide/data");
+    fs::create_dir_all(&kits).unwrap();
+    for name in ["Kits.json", "Kits_Data.json", "Economics.json"] {
+        fs::write(kits.join(name), "12345").unwrap();
+    }
+    let mut small = plan(WipeEvery::Monthly);
+    small.parts = WipeParts {
+        clans: true,
+        ..WipeParts::default()
+    };
+    small.extra = vec!["oxide/data/Kits*.json".into(), "slice.json".into()];
+    let ask = Ask::PreviewWipe {
+        server: id.clone(),
+        plan: small.clone(),
+    };
+    let Ok(Reply::WipePreview { preview }) = b.service.answer(ask).await else {
+        panic!()
+    };
+    let seen: Vec<_> = (preview.groups.iter())
+        .map(|g| (g.kind, g.count, g.bytes))
+        .collect();
+    assert_eq!(seen, [(WipeKind::Clans, 1, 4), (WipeKind::Extra, 2, 10)]);
+    assert_eq!(preview.outlook.next_ms.len(), 3);
+    assert_eq!(preview.outlook.map, None);
+    // Sormak da kaydetmek de bir şey silmez.
+    b.save_wipe(&id, small).await.unwrap();
+    assert!(data.join("clans.291.db").exists() && kits.join("Kits.json").exists());
+
+    let before = b.wipe_at(&id);
+    let run = Ask::RunWipe {
+        server: id.clone(),
+        id: b.view(&id).wipes[0].plan.id.clone(),
+    };
+    b.service.answer(run).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert!(data.join(files[0]).exists() && !data.join(files[1]).exists());
+    let left = |name| kits.join(name).exists();
+    assert!(!left("Kits.json") && !left("Kits_Data.json") && left("Economics.json"));
+    assert!(b.folder(&id).join("slice.json").exists());
+    let view = b.view(&id);
+    assert_eq!(
+        (view.seed.as_deref(), view.wipes[0].done),
+        (Some("12345"), 1)
+    );
+    // Elle çalıştırmak sıradaki tarihi yemez.
+    assert_eq!(b.wipe_at(&id), before);
+    let backups = b.backups(&id).await;
+    assert_eq!(backups.last().unwrap().reason, BackupReason::BeforeWipe);
+}
+
+/// 0.4'ün kaydındaki takvim servis açılınca plan olur, tarihi ve sayacı kaybolmaz.
+#[tokio::test]
+async fn the_old_calendar_survives_the_update() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let path = b.folder(&id).join("slice.json");
+    let mut record: serde_json::Value = serde_json::from_str(&b.read(&id, "slice.json")).unwrap();
+    let fields = record.as_object_mut().unwrap();
+    fields.remove("wipe_plans");
+    let at = files::now_ms() + HOUR;
+    let old = serde_json::json!({"every": "weekly", "day": 4, "hour": 19, "minute": 0,
+        "seed": {"seed": "list", "seeds": ["11", "22"]}, "blueprints_every": 2});
+    fields.insert("wipe_plan".into(), old);
+    fields.insert("wipe_at".into(), at.into());
+    fields.insert("wipes".into(), 1.into());
+    fs::write(&path, record.to_string()).unwrap();
+    let again = Service::open(Config::new(b.home.0.clone())).unwrap();
+    let state = again.servers()[0].wipes[0].clone();
+    assert_eq!((state.done, state.outlook.next_ms[0]), (1, at));
+    let map = MapChoice::Made {
+        seed: Some(22),
+        size: again.servers()[0].world_size.unwrap(),
+    };
+    assert_eq!(
+        (state.outlook.map, state.outlook.blueprints),
+        (Some(map), true)
+    );
 }
 
 #[tokio::test]
@@ -1478,12 +1675,8 @@ async fn the_forced_wipe_waits_for_the_update() {
     let mut b = bench(|_| {}).await;
     let id = b.installed("Köy", "").await;
     let other = b.installed("Öteki", "").await;
-    let set = Ask::PlanWipe {
-        server: id.clone(),
-        plan: Some(plan(WipeEvery::Forced)),
-    };
-    b.service.answer(set).await.unwrap();
-    let at = b.view(&id).wipe_at_ms.unwrap();
+    b.save_wipe(&id, plan(WipeEvery::Forced)).await.unwrap();
+    let at = b.wipe_at(&id);
     for one in [&id, &other] {
         assert!(matches!(b.start(one).await, State::Running { .. }));
     }
@@ -1497,7 +1690,7 @@ async fn the_forced_wipe_waits_for_the_update() {
     // Çıktı ama öteki sunucu açık: kullanıcının yerine kapatılmaz.
     fs::write(b.home.0.join("guncel.txt"), "27600000").unwrap();
     fs::write(b.home.0.join("yayim.txt"), (at / 1000).to_string()).unwrap();
-    let late = at + 7 * 3_600_000;
+    let late = at + 6 * HOUR + HOUR / 2;
     b.service.wipe_due(late).await;
     b.line(&id, "\"Öteki\"").await;
     b.service.wipe_due(late).await;
@@ -1529,7 +1722,7 @@ async fn the_forced_wipe_waits_for_the_update() {
         "{:?}",
         view.state
     );
-    assert!(view.wipe_at_ms.unwrap() > at);
+    assert!(view.wipes[0].outlook.next_ms[0] > at);
     let reasons: Vec<_> = b
         .backups(&id)
         .await

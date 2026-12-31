@@ -67,6 +67,7 @@ mod told;
 pub mod track;
 mod wine;
 mod wipe;
+mod wipefiles;
 mod wipeplan;
 mod work;
 
