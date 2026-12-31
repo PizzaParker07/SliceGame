@@ -190,7 +190,7 @@ impl Faces {
     }
 }
 
-fn fresh(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn fresh(path: &Path) -> Option<Vec<u8>> {
     let age = SystemTime::now().duration_since(fs::metadata(path).ok()?.modified().ok()?);
     // Saat geri alınmışsa da eldeki kullanılır.
     (age.unwrap_or_default() < FRESH)
@@ -240,7 +240,7 @@ fn look_of(png: &[u8], slim: bool) -> Option<Look> {
     })
 }
 
-fn encoded(image: &RgbaImage) -> Option<Vec<u8>> {
+pub(crate) fn encoded(image: &RgbaImage) -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
@@ -292,8 +292,13 @@ fn part(skin: &RgbaImage, x: u32) -> RgbaImage {
 }
 
 impl Service {
+    /// Rust'ta `name` SteamID'dir, Steam'deki resim gelir.
+    ///
     /// `None`: hesap yok, sunucu çevrimdışı kipte ya da Mojang'a ulaşılamıyor.
     pub async fn face(&self, name: &str) -> Option<Vec<u8>> {
+        if let Some(steam) = self.steam_face(name).await {
+            return Some(steam);
+        }
         let id = self.account_of(name).await?;
         self.faces().face(&id).await
     }
