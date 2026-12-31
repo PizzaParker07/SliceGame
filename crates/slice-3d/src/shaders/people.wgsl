@@ -76,7 +76,7 @@ fn fs_ghost(v: PersonOut) -> @location(0) vec4<f32> {
     let away = length(v.at - g.eye.xyz) * g.base.w;
     let near = 1.0 - smoothstep(260.0, 420.0, away);
     let share = v.shown * near;
-    if share < 0.5 || v.at.y > g.offset.w {
+    if share < 0.5 || v.at.y > g.offset.w || in_ground(v) {
         discard;
     }
     if !COVERAGE && (u32(v.clip.x) + u32(v.clip.y)) % 2u == 0u {

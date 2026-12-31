@@ -230,3 +230,6 @@ fn painted(v: PersonOut) -> vec4<f32> {
     }
     return vec4(cloth, 1.0);
 }
+
+// Basan ayak zemine biraz girer; tabanı "arkada kalan" sayılmasın.
+fn in_ground(v: PersonOut) -> bool { return v.detail.y < 0.13; }
