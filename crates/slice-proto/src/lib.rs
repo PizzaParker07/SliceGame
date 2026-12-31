@@ -15,7 +15,7 @@ pub mod solid;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -332,6 +332,16 @@ pub struct Position {
     pub z: f64,
 }
 
+/// Oyuncunun o anki yeri. Yalnızca yer değişince ve harita izlenirken gelir; saniyede en çok 10.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Move {
+    pub player: String,
+    #[serde(flatten)]
+    pub at: Position,
+    /// [`Player::yaw`] ile aynı.
+    pub yaw: Option<f32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GameMode {
@@ -347,6 +357,13 @@ pub struct Item {
     pub id: String,
     pub count: u32,
     pub slot: i32,
+}
+
+/// Bir yere konacak ya da orada görülen eşya.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stack {
+    pub id: String,
+    pub count: u32,
 }
 
 /// Bilinmeyen değer `None` olur; servis uydurmaz, arayüz o alanı göstermez.
@@ -1068,6 +1085,23 @@ pub enum Ask {
         server: ServerId,
         player: String,
     },
+    /// Minecraft: oyuncunun `slot`'una koy; `None` boşaltır. Orada ne varsa yerine geçer. `was`:
+    /// arayüzün o yerde gördüğü; oyuncu o arada değiştirdiyse dokunulmaz, hata döner.
+    PutItem {
+        server: ServerId,
+        player: String,
+        slot: i32,
+        item: Option<Stack>,
+        was: Option<Stack>,
+    },
+    /// Minecraft: eşyayı bütün özellikleriyle (büyü, ad, içindekiler) taşır; `to` doluysa yer
+    /// değiştirirler. Hiçbir durumda eşya kaybolmaz: yapılamıyorsa hata döner.
+    MoveItem {
+        server: ServerId,
+        player: String,
+        from: i32,
+        to: i32,
+    },
     Backups {
         server: ServerId,
     },
@@ -1382,6 +1416,11 @@ pub enum Event {
     Reach {
         server: ServerId,
         reach: Reach,
+    },
+    /// Yeri değişen oyuncular. Listede olmayan yerinde duruyordur.
+    Moves {
+        server: ServerId,
+        moves: Vec<Move>,
     },
     /// Eşik aşıldı (`on`) ya da geri dönüldü.
     Alarm {
