@@ -15,7 +15,7 @@ pub mod solid;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -176,6 +176,39 @@ pub struct Server {
     pub alarms: Alarms,
     #[serde(flatten)]
     pub state: State,
+}
+
+/// Sunucuya nereden girilir. Dış bir hizmete sorulmaz; hepsi bu bilgisayardan ve modemden öğrenilir.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reach {
+    /// Evdeki ağda bu bilgisayarın adresi: "192.168.1.20". Ağ yoksa `None`.
+    pub home: Option<String>,
+    /// Modemin internetteki adresi. Modem söylemediyse ya da henüz sorulmadıysa `None`.
+    pub internet: Option<String>,
+    pub port: u16,
+    pub gate: Gate,
+}
+
+/// Modemdeki kapının durumu. Kapı yalnız kullanıcı isterse açılır ([`Ask::OpenGate`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gate {
+    /// İstenmedi.
+    Shut,
+    /// İstendi, sunucu açılınca açılacak.
+    Waiting,
+    Opening,
+    /// Modem portu açtı. Dışarıdan girilebildiği denenmiş değildir.
+    Open,
+    /// Modem bulunamadı ya da UPnP kapalı; port elle açılabilir.
+    NoAnswer,
+    /// Modemin kendisi de ortak bir adresin arkasında (CGNAT ya da ikinci modem): port açmak
+    /// yetmez, dışarıdan girilemez.
+    Shared,
+    /// Modem istemedi, port başkasında ya da güvenlik duvarı izin vermiyor.
+    Refused {
+        reason: String,
+    },
 }
 
 /// Rust sunucusunun ayarları. Okurken `None`: henüz bilinmiyor. Değiştirirken `None`: dokunma,
@@ -960,6 +993,17 @@ pub enum Ask {
         server: ServerId,
         alarms: Alarms,
     },
+    /// Adresler. Modeme yalnızca kapı istenmişse ya da `ask_router` ise sorulur.
+    Reach {
+        server: ServerId,
+        ask_router: bool,
+    },
+    /// Modemde sunucunun portunu aç ya da kapat. İstek kalıcıdır: sunucu her açıldığında açılır,
+    /// kapanınca kapatılır. Sonuç `Event::Reach` ile gelir.
+    OpenGate {
+        server: ServerId,
+        on: bool,
+    },
     /// Sunucunun yetkilileri. Minecraft'ta oyunun `ops.json`'ı.
     Staff {
         server: ServerId,
@@ -1208,6 +1252,9 @@ pub enum Reply {
     StatsPast {
         points: Vec<StatPoint>,
     },
+    Reach {
+        reach: Reach,
+    },
     /// İstek kabul edildi. Durum değişikliği `Event::Server` ile gelir.
     Done,
     Servers {
@@ -1331,6 +1378,10 @@ pub enum Event {
     Deed {
         server: ServerId,
         deed: Deed,
+    },
+    Reach {
+        server: ServerId,
+        reach: Reach,
     },
     /// Eşik aşıldı (`on`) ya da geri dönüldü.
     Alarm {
