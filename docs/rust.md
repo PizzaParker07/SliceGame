@@ -26,7 +26,7 @@ Denenen yollar:
 
 - `cfg/ai` botların davranışlarıdır. Bağ yokken sunucu açılıyor ama bir dakika kadar sonra konsola yüzlerce `... failed to load AI design!` düşüyor.
 - Bağ Linux'ta sembolik bağ, Windows'ta klasör kavşağıdır (`mklink /J`, yönetici izni istemez). Her açılışta denetlenir; veri klasörü taşındıysa yenilenir. Sunucu silinince yalnızca bağ kalkar.
-- Windows sürümü Wine 9'da bu düzenle `Server startup complete` satırına kadar açıldı. Kavşağı Wine kuramadığı için o denemede sembolik bağ kullanıldı: **kavşak gerçek Windows'ta denenmedi.** exFAT diskte kavşak kurulamaz, hata söylenir.
+- Windows sürümü Wine 9'da bu düzenle `Server startup complete` satırına kadar açıldı. Kavşağı Wine kuramadığı için o denemede sembolik bağ kullanıldı. Gerçek Windows'ta (31 Aralık 2026, Server 2025) kavşakla açıldı. exFAT diskte kavşak kurulamaz, hata söylenir.
 
 ### SteamCMD'nin söyledikleri
 
@@ -267,7 +267,7 @@ Kod: `carbon.rs` (sunucunun `carbon/` klasörü: kurmak, eklenti dosyası, ayar,
 - **Örnekler:** `crates/slice-service/tests/carbon-ornek/`: çalışan `SliceDeneme.cs`, bilerek bozuk `SliceBozuk.cs`, çarpanları ölçen `SliceOlcu.cs`.
 - **uMod/OxideMod bağlı değil** (koşullar aşağıda).
 
-Denenen: gerçek sunucu 2638 ve gerçek paketle Linux'ta `tests/gercek_carbon.rs` (kurma, ekleme, canlı ayar, derleme hatası ve düzelmesi, kapatma, kaldırma). Denenmeyen: GitHub'ın gerçek yayım bilgisi (bu ortamda kapalı, belgesindeki biçimle yazıldı), gerçek Windows, gerçek oyuncu.
+Denenen: gerçek sunucu 2638 ve gerçek paketle Linux'ta `tests/gercek_carbon.rs` (kurma, ekleme, canlı ayar, derleme hatası ve düzelmesi, kapatma, kaldırma). GitHub'ın gerçek yayım bilgisiyle indirme ve kurma, gerçek Windows'ta denendi (`tools/paket/rust_deneme.py`). Denenmeyen: gerçek Windows'ta eklenti derlemek, gerçek oyuncu.
 
 ### Çarpanlar
 
@@ -310,7 +310,7 @@ Sunucunun kendi klasöründe `carbon/` durur:
 - Eklenti `carbon/plugins/*.cs`, ayarı `carbon/configs/*.json` (Oxide'da `oxide/config`). Dosyanın adı `.cs.kapali` yapılınca birkaç saniyede kapandı, geri alınınca yeni ayarla açıldı: **yeniden başlatmak gerekmiyor.** Derlenmeyen eklenti nedenini konsola yazar.
 - `c.plugins` yüklenenleri tablo olarak verir.
 - `carbon/config.json` içinde kapatılmalı: `SelfUpdating` (açılışta kendini günceller, özetsiz), `Analytics`. `Release` yapımı yönetici paneli için Codefling'den bilgi çeker; `Minimal` yapımı da açıldı, onda panel ve modüller yoktur.
-- Windows'ta araya giren `winhttp.dll` oyunun `.exe`'sinin yanında, yani ortak klasörde durmak zorunda. Wine'da denendi: ortak dosyayla Carbon yalnızca onu isteyen sunucuya yüklendi. Gerçek Windows'ta **denenmedi.**
+- Windows'ta araya giren `winhttp.dll` oyunun `.exe`'sinin yanında, yani ortak klasörde durmak zorunda. Wine'da denendi: ortak dosyayla Carbon yalnızca onu isteyen sunucuya yüklendi. Gerçek Windows'ta Carbon'lu ve sade iki sunucu birlikte çalıştı, dünyaları ayrı klasörlere yazıldı. Carbon açılışta konsola adını yazmaz; yüklendiği `c.version` ile görülür.
 
 ### Sunucu listesindeki yeri
 
