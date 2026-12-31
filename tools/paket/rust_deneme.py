@@ -250,6 +250,17 @@ def main() -> None:
         until("running", 6 * 60 * PATIENCE)
         passed(now)
 
+        now = "canlı bağlantı"
+        # Oyunun içindeki uç (HarmonyMods/slice-canli.dll) servise kendisi bağlanır.
+        end = time.time() + 60 * PATIENCE
+        said = lambda: (logs / "servis.txt").read_text(encoding="utf-8", errors="replace")
+        while f"{server}: canlı bağlantı kuruldu" not in said():
+            assert time.time() < end, f"oyunun içindeki uç bağlanmadı; servis: {said()[-600:]}"
+            talk.get("servers")
+            time.sleep(0.5)
+        assert "canlı bağlantı sustu" not in said(), said()[-600:]
+        passed(now)
+
         now = "harita"
         end = time.time() + 60
         while not (info := talk.get("map", server=server, world="overworld")["map"])["area"]:
