@@ -31,7 +31,9 @@ use crate::{
     install::{Sources, Web},
     items::Items,
     java, leftover, level,
+    manage::{self, Manager},
     map::{self, Maps},
+    mcstaff,
     modrinth::{self, Modrinth},
     oldest::{self, LogConfig},
     plugins::{Loaded, Plugins},
@@ -212,6 +214,10 @@ pub struct Instance {
     pub harms: Harms,
     pub rules: Rules,
     pub deeds: Deeds,
+    /// Yetki ve yasak değişiklikleri sırayla.
+    pub people: tokio::sync::Mutex<()>,
+    /// Minecraft'ın yönetim protokolü.
+    pub manager: Manager,
 }
 
 impl Instance {
@@ -867,6 +873,9 @@ impl Service {
         if let Some(answer) = self.carbon_answer(&ask).await {
             return answer;
         }
+        if let Some(answer) = self.staff_answer(&ask).await {
+            return answer;
+        }
         if let Some(answer) = self.rust_answer(&ask) {
             return answer;
         }
@@ -1095,6 +1104,8 @@ impl Service {
             modules: Default::default(),
             harms: Harms::default(),
             deeds: Deeds::default(),
+            people: Default::default(),
+            manager: Manager::default(),
             rules: Rules::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
@@ -1446,7 +1457,10 @@ impl Service {
 
     async fn run(self, instance: Arc<Instance>, mut input: mpsc::Receiver<Input>) {
         let launched = match instance.game {
-            Game::Minecraft => self.launch(&instance).await,
+            Game::Minecraft => {
+                mcstaff::settle(&instance);
+                self.launch(&instance).await
+            }
             Game::Rust => {
                 let state = self.run_rust(&instance, &mut input).await;
                 return self.settle_run(&instance, state).await;
@@ -1525,6 +1539,12 @@ impl Service {
             )
         })?;
         write_properties(&instance.folder, &record, false)?;
+        // Açılamazsa sunucu yine açılır, işler konsoldan yürür.
+        let access = manage::prepare(&instance.folder, Some(&installed.version));
+        if let Err(e) = &access {
+            eprintln!("{}: yönetim protokolü açılamadı: {e}", instance.id.0);
+        }
+        instance.manager.renew(access.unwrap_or_default());
         let listed = instance.clone();
         let loaded = tokio::task::spawn_blocking(move || {
             settle_changes(&listed);
@@ -1795,6 +1815,8 @@ fn load(
         harms: Harms::default(),
         rules: Rules::default(),
         deeds: Deeds::default(),
+        people: Default::default(),
+        manager: Manager::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,

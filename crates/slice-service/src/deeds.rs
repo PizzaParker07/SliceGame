@@ -64,7 +64,6 @@ fn agree<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
 fn same(old: &Deed, new: &Deed) -> bool {
     new.at_ms.abs_diff(old.at_ms) < SAME_MS
         && old.kind == new.kind
-        && old.player.eq_ignore_ascii_case(&new.player)
         && agree(&old.by, &new.by)
         && agree(&old.role, &new.role)
         && agree(&old.note, &new.note)
@@ -75,7 +74,10 @@ fn same(old: &Deed, new: &Deed) -> bool {
 /// Saklar. `None`: zaten aynen vardı.
 fn keep(folder: &Path, mut new: Deed) -> Result<Option<Deed>> {
     let mut all = list(folder);
-    if let Some(old) = all.iter_mut().rev().find(|old| same(old, &new)) {
+    // Araya başka işlem girdiyse (yasakla, kaldır, yine yasakla) bu yeni bir işlemdir.
+    let theirs = |old: &&mut Deed| old.player.eq_ignore_ascii_case(&new.player);
+    let last = all.iter_mut().rev().find(theirs);
+    if let Some(old) = last.filter(|old| same(old, &new)) {
         let before = old.clone();
         old.name = old.name.take().or(new.name);
         old.by = old.by.take().or(new.by);
@@ -153,6 +155,13 @@ mod tests {
         let all = list(&dir.0);
         assert_eq!(all.len(), 6);
         assert!(all.windows(2).all(|w| w[0].id < w[1].id));
+        for (i, kind) in [DeedKind::Ban, DeedKind::Unban, DeedKind::Ban]
+            .into_iter()
+            .enumerate()
+        {
+            at(30_000 + i as u64, new(kind, "Can"));
+        }
+        assert_eq!(list(&dir.0).len(), 9);
         for i in 0..KEPT as u64 {
             at(100_000 + i, new(DeedKind::Ban, format!("p{i}")));
         }

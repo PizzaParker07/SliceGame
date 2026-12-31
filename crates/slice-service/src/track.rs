@@ -13,7 +13,9 @@ use tokio::sync::oneshot;
 
 use crate::{
     console::valid_name,
+    oldest,
     snbt::{self, Value},
+    software::numbers,
 };
 
 /// Kullanıcı komut yazınca bu kadar süre soru sormayız; çıktısı bizimkiyle karışmasın.
@@ -21,8 +23,16 @@ const QUIET: Duration = Duration::from_secs(1);
 /// Komutlar ne kadar sık gelirse gelsin en geç bu kadar sonra yine sorulur.
 const STARVED: Duration = Duration::from_secs(6);
 const FAST: Duration = Duration::from_secs(2);
-/// Tam döküm birkaç KB'dir ve sunucunun günlük dosyasına da yazılır; seyrek sorulur.
-const FULL: Duration = Duration::from_secs(10);
+/// Açlık, seviye, oyun kipi. Kip değişimini konsol hemen söyler; bu yalnızca kaçanlar için.
+const PART: Duration = Duration::from_secs(10);
+/// Tam döküm bilinen tarifler yüzünden onlarca KB olabilir ve sunucunun günlük dosyasına da
+/// yazılır. Oyuncu girince bir kez, sonra seyrek sorulur.
+const FULL: Duration = Duration::from_secs(60);
+/// Bu kadar yeni çanta yeniden sorulmaz.
+const BAG: Duration = Duration::from_millis(700);
+/// Yavaş sunucuya sorular bu kat seyrekleşir.
+const SLOW: u32 = 3;
+const SLOW_TPS: f32 = 15.0;
 const TPS: Duration = Duration::from_secs(5);
 /// Haritaya bakılırken dünyanın diske yazdırılma aralığı. Gerekçesi README'de.
 const SAVE: Duration = Duration::from_secs(120);
@@ -45,7 +55,15 @@ const MARK: &str = " has the following entity data: ";
 enum What {
     World,
     Pos,
+    Rotation,
     Health,
+    Food,
+    Level,
+    Progress,
+    Mode,
+    /// 1.21.5'ten beri zırh ve ikinci el.
+    Worn,
+    Bag,
     Full,
     Tps,
     Save,
@@ -62,7 +80,11 @@ struct Tracked {
     /// Son turda okunan dünya; konum yalnızca onunla birlikte anlamlıdır.
     world: Option<World>,
     fast: Option<Instant>,
+    part: Option<Instant>,
     full: Option<Instant>,
+    /// Son çanta ve okunduğu an.
+    items: Option<(Instant, Vec<Item>)>,
+    worn: Option<Value>,
 }
 
 type Waiter = (String, oneshot::Sender<Option<Vec<Item>>>);
@@ -72,6 +94,8 @@ pub struct Tracker {
     players: BTreeMap<String, Tracked>,
     uuids: HashMap<String, String>,
     old: bool,
+    /// Zırh çantada değil, `equipment` altında.
+    worn_apart: bool,
     pending: VecDeque<Pending>,
     waiters: Vec<Waiter>,
     quiet_until: Option<Instant>,
@@ -99,10 +123,13 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// `old`: oyuncunun verisini soracak komut yok (1.12 ve öncesi).
-    pub fn new(software: Software, old: bool) -> Self {
+    /// `version` bilinmiyorsa yeni sayılır.
+    pub fn new(software: Software, version: Option<&str>) -> Self {
+        // Oyuncunun verisini soracak komut 1.13'te geldi.
+        let old = oldest::is_old(version);
         Self {
             old,
+            worn_apart: version.and_then(numbers).is_none_or(|v| v >= [1, 21, 5]),
             tps_command: match software {
                 Software::Paper | Software::Facepunch => None,
                 Software::Forge => Some("forge tps"),
@@ -149,7 +176,10 @@ impl Tracker {
             player,
             world: None,
             fast: None,
+            part: None,
             full: None,
+            items: None,
+            worn: None,
         };
         self.players.insert(name.into(), tracked);
         self.changed = true;
@@ -167,6 +197,11 @@ impl Tracker {
             tracked.player.mode = Some(mode);
             self.changed = true;
         }
+    }
+
+    /// Çantasını bekleyen var ve sorulabilir.
+    pub fn bag_wanted(&self) -> bool {
+        self.pending.is_empty() && !self.waiters.is_empty()
     }
 
     pub fn left(&mut self, name: &str) {
@@ -190,9 +225,14 @@ impl Tracker {
     /// Envanteri taze okur. Oyuncu yoksa gönderen hemen düşer.
     pub fn want_inventory(&mut self, name: String, reply: oneshot::Sender<Option<Vec<Item>>>) {
         // Soracak komut yoksa gönderen düşer, soran `None` almış gibi olur.
-        if let Some(tracked) = self.players.get_mut(&name).filter(|_| !self.old) {
-            tracked.full = None;
-            self.waiters.push((name, reply));
+        let Some(tracked) = self.players.get(&name).filter(|_| !self.old) else {
+            return;
+        };
+        match &tracked.items {
+            Some((at, items)) if at.elapsed() < BAG => {
+                let _ = reply.send(Some(items.clone()));
+            }
+            _ => self.waiters.push((name, reply)),
         }
     }
 
@@ -234,7 +274,22 @@ impl Tracker {
         let due = self
             .asked_save
             .is_none_or(|at| now.duration_since(at) >= every);
-        due && !self.old && !self.saving_off && !self.players.is_empty()
+        let healthy = self.tps.is_none_or(|tps| tps >= HEALTHY_TPS);
+        due && healthy && !self.old && !self.saving_off && !self.players.is_empty()
+    }
+
+    /// Kayıt konsoldan değil yönetim protokolüyle isteniyor. Önceki isteğin anını döner.
+    pub fn quiet_save_began(&mut self, now: Instant) -> Option<Instant> {
+        self.asked_save.replace(now)
+    }
+
+    pub fn quiet_save_ended(&mut self, took: Duration, now: Instant) {
+        self.saved = Some(now);
+        self.save_took = took;
+    }
+
+    pub fn quiet_save_failed(&mut self, before: Option<Instant>) {
+        self.asked_save = before;
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -256,6 +311,8 @@ impl Tracker {
         }
         let due =
             |last: Option<Instant>, every| last.is_none_or(|t| now.duration_since(t) >= every);
+        let slow = self.tps.is_some_and(|tps| tps < SLOW_TPS);
+        let calm = |every: Duration| if slow { every * SLOW } else { every };
         let mut commands = Vec::new();
         let mut ask = |what, name: &str, command: String| {
             self.pending.push_back(Pending {
@@ -268,20 +325,37 @@ impl Tracker {
         for (name, tracked) in self.players.iter_mut().filter(|_| !self.old) {
             debug_assert!(valid_name(name));
             let wanted = self.waiters.iter().any(|(waiting, _)| waiting == name);
-            if (watched || wanted) && due(tracked.full, FULL) {
+            let get = |path: &str| format!("data get entity {name}{path}");
+            let since = tracked.items.as_ref().map(|(at, _)| *at);
+            if (watched || wanted) && due(tracked.full, calm(FULL)) {
                 tracked.full = Some(now);
+                tracked.part = Some(now);
                 tracked.fast = Some(now);
-                ask(What::Full, name, format!("data get entity {name}"));
-            } else if watched && due(tracked.fast, FAST) {
+                ask(What::Full, name, get(""));
+                continue;
+            }
+            if wanted && (!slow || due(since, FAST)) {
+                ask(What::Mode, name, get(" playerGameType"));
+                if self.worn_apart {
+                    tracked.worn = None;
+                    ask(What::Worn, name, get(" equipment"));
+                }
+                ask(What::Bag, name, get(" Inventory"));
+            }
+            if watched && due(tracked.fast, calm(FAST)) {
                 tracked.fast = Some(now);
                 tracked.world = None;
-                ask(
-                    What::World,
-                    name,
-                    format!("data get entity {name} Dimension"),
-                );
-                ask(What::Pos, name, format!("data get entity {name} Pos"));
-                ask(What::Health, name, format!("data get entity {name} Health"));
+                ask(What::World, name, get(" Dimension"));
+                ask(What::Pos, name, get(" Pos"));
+                ask(What::Rotation, name, get(" Rotation"));
+                ask(What::Health, name, get(" Health"));
+            }
+            if watched && due(tracked.part, calm(PART)) {
+                tracked.part = Some(now);
+                ask(What::Food, name, get(" foodLevel"));
+                ask(What::Level, name, get(" XpLevel"));
+                ask(What::Progress, name, get(" XpP"));
+                ask(What::Mode, name, get(" playerGameType"));
             }
         }
         if watched && self.has_tps != Some(false) && due(self.asked_tps, TPS) {
@@ -329,8 +403,9 @@ impl Tracker {
                 .position(|p| !matches!(p.what, What::Tps | What::Save))
             {
                 let lost = self.pending.remove(at);
+                // Üstünde bir şey olmayanın `equipment`'ı da yoktur; sıra çantadadır.
                 if let Some(Pending {
-                    what: What::Full,
+                    what: What::Full | What::Bag,
                     name,
                     ..
                 }) = lost
@@ -381,48 +456,55 @@ impl Tracker {
         let Some(value) = snbt::parse(data) else {
             return false;
         };
-        let what = match &value {
-            Value::Map(_) => What::Full,
-            Value::List(_) => What::Pos,
-            Value::Text(_) => What::World,
-            Value::Number(_) => What::Health,
-        };
         // Görünen ada takım eki gelebilir: "[VIP] Ali"
         let is_named = |name: &str| {
             who.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .any(|word| word == name)
         };
-        let Some(at) = (self.pending.iter()).position(|p| p.what == what && is_named(&p.name))
+        let Some(at) = (self.pending.iter()).position(|p| p.what.fits(&value) && is_named(&p.name))
         else {
             return false;
         };
         // Sıra korunduğu için öncekilerin yanıtı artık gelmez.
-        let Some(Pending { name, .. }) = self.pending.drain(..=at).next_back() else {
+        let Some(Pending { what, name, .. }) = self.pending.drain(..=at).next_back() else {
             return false;
         };
         let Some(tracked) = self.players.get_mut(&name) else {
             return true; // Sorudan sonra çıkmış.
         };
         let before = tracked.player.clone();
+        let mut answered = None;
         match what {
             What::World => tracked.world = world(&value),
             What::Pos => tracked.player.position = position(tracked.world, &value),
             What::Health => tracked.player.health = value.number().map(|n| n as f32),
+            What::Rotation => tracked.player.yaw = yaw(&value),
+            What::Food => tracked.player.food = unsigned(&value),
+            What::Level => tracked.player.level = unsigned(&value),
+            What::Progress => tracked.player.progress = value.number().map(|n| n as f32),
+            What::Mode => tracked.player.mode = mode(&value).or(tracked.player.mode),
+            What::Worn => tracked.worn = Some(value),
+            What::Bag => {
+                let items = inventory(Some(&value), tracked.worn.as_ref());
+                answered = Some(items);
+            }
             What::Full => {
                 fill(&mut tracked.player, &value);
-                let items = inventory(&value);
-                let waiters = std::mem::take(&mut self.waiters);
-                for (waiting, reply) in waiters {
-                    if waiting == name {
-                        let _ = reply.send(items.clone());
-                    } else {
-                        self.waiters.push((waiting, reply));
-                    }
-                }
+                answered = Some(inventory(value.get("Inventory"), value.get("equipment")));
             }
             What::Tps | What::Save => {}
         }
         self.changed |= tracked.player != before;
+        if let Some(items) = answered {
+            tracked.items = items.clone().map(|items| (Instant::now(), items));
+            let (theirs, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiters)
+                .into_iter()
+                .partition(|(waiting, _)| *waiting == name);
+            self.waiters = others;
+            for (_, reply) in theirs {
+                let _ = reply.send(items.clone());
+            }
+        }
         true
     }
 }
@@ -431,6 +513,46 @@ fn quick_save_every(took: Duration, tps: Option<f32>) -> Duration {
     let every = QUICK_SAVE.max(took * SAVE_SHARE);
     let tired = tps.is_some_and(|tps| tps < FRESH_TPS);
     (every * if tired { 3 } else { 1 }).min(SAVE)
+}
+
+impl What {
+    /// Yanıt neyin sorulduğunu söylemez; türü tutmayan soruya ait değildir.
+    fn fits(self, value: &Value) -> bool {
+        let numbers = |list: &[Value]| list.iter().filter(|v| v.number().is_some()).count();
+        match (self, value) {
+            (Self::World, Value::Text(_)) => true,
+            (Self::Pos, Value::List(list)) => list.len() == 3 && numbers(list) == 3,
+            (Self::Rotation, Value::List(list)) => list.len() == 2 && numbers(list) == 2,
+            (Self::Bag, Value::List(list)) => numbers(list) == 0,
+            (Self::Full, Value::Map(_)) => value.get("Pos").is_some(),
+            (Self::Worn, Value::Map(_)) => value.get("Pos").is_none(),
+            (
+                Self::Health | Self::Food | Self::Level | Self::Progress | Self::Mode,
+                Value::Number(_),
+            ) => true,
+            _ => false,
+        }
+    }
+}
+
+fn unsigned(value: &Value) -> Option<u32> {
+    value.int()?.try_into().ok()
+}
+
+/// Oyun açıyı sarmadan yazabilir: -540 ile 180 aynı yöndür.
+fn yaw(rotation: &Value) -> Option<f32> {
+    let angle = rotation.list()?.first()?.number()? as f32;
+    angle.is_finite().then(|| angle.rem_euclid(360.0))
+}
+
+fn mode(value: &Value) -> Option<GameMode> {
+    match value.int()? {
+        0 => Some(GameMode::Survival),
+        1 => Some(GameMode::Creative),
+        2 => Some(GameMode::Adventure),
+        3 => Some(GameMode::Spectator),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -512,22 +634,17 @@ fn position(world: Option<World>, pos: &Value) -> Option<Position> {
 }
 
 fn fill(player: &mut Player, data: &Value) {
-    let unsigned = |key| data.get(key)?.int()?.try_into().ok();
+    let whole = |key| data.get(key).and_then(unsigned);
     let float = |key| Some(data.get(key)?.number()? as f32);
     player.position = data
         .get("Pos")
         .and_then(|pos| position(data.get("Dimension").and_then(world), pos));
     player.health = float("Health");
-    player.food = unsigned("foodLevel");
-    player.level = unsigned("XpLevel");
+    player.food = whole("foodLevel");
+    player.level = whole("XpLevel");
     player.progress = float("XpP");
-    player.mode = match data.get("playerGameType").and_then(Value::int) {
-        Some(0) => Some(GameMode::Survival),
-        Some(1) => Some(GameMode::Creative),
-        Some(2) => Some(GameMode::Adventure),
-        Some(3) => Some(GameMode::Spectator),
-        _ => None,
-    };
+    player.mode = data.get("playerGameType").and_then(mode);
+    player.yaw = data.get("Rotation").and_then(yaw);
     if player.uuid.is_none() {
         player.uuid = data.get("UUID").and_then(uuid);
     }
@@ -553,7 +670,7 @@ fn uuid(value: &Value) -> Option<String> {
 
 /// Yuva numaraları Minecraft'ın eski düzenindedir: 0..=35 çanta, 100..=103 zırh
 /// (ayak, bacak, gövde, baş), -106 ikinci el. 1.21.5'ten beri zırh `equipment` altındadır.
-fn inventory(data: &Value) -> Option<Vec<Item>> {
+fn inventory(bag: Option<&Value>, worn: Option<&Value>) -> Option<Vec<Item>> {
     let item = |value: &Value, slot: i32| {
         let count = value.get("count").or_else(|| value.get("Count"));
         Some(Item {
@@ -563,13 +680,12 @@ fn inventory(data: &Value) -> Option<Vec<Item>> {
             slot,
         })
     };
-    let mut items: Vec<Item> = data
-        .get("Inventory")?
+    let mut items: Vec<Item> = bag?
         .list()?
         .iter()
         .filter_map(|value| item(value, value.get("Slot")?.int()?))
         .collect();
-    if let Some(worn) = data.get("equipment") {
+    if let Some(worn) = worn {
         for (place, slot) in [
             ("feet", 100),
             ("legs", 101),
@@ -590,7 +706,7 @@ mod tests {
     const FULL_REPLY: &str = r#"[VIP] Ali has the following entity data: {UUID: [I; 110787060, 1156138790, -1514210135, 238594805], Pos: [1.5d, 64.0d, -3.25d], Dimension: "minecraft:the_nether", Health: 18.5f, foodLevel: 17, XpLevel: 5, XpP: 0.25f, playerGameType: 1, Inventory: [{Slot: 0b, id: "minecraft:diamond_sword", count: 1, components: {"minecraft:damage": 3}}, {Slot: 9b, id: "minecraft:dirt", Count: 64b}], equipment: {head: {id: "minecraft:iron_helmet", count: 1}, offhand: {id: "minecraft:shield"}}}"#;
 
     fn with_ali() -> (Tracker, Instant) {
-        let mut t = Tracker::default();
+        let mut t = Tracker::new(Software::Paper, None);
         t.joined("Ali", 5);
         (t, Instant::now())
     }
@@ -664,13 +780,16 @@ mod tests {
         t.swallow(FULL_REPLY, now);
         t.swallow("TPS from last 1m, 5m, 15m: 20.0, 20.0, 20.0", now);
         let later = now + FAST;
-        assert_eq!(t.questions(later, true, false).len(), 3);
+        assert_eq!(t.questions(later, true, false).len(), 4);
         // Dünya yanıtı kayboldu: konum uydurulmaz.
         assert!(t.swallow(
             "Ali has the following entity data: [9.0d, 9.0d, 9.0d]",
             later
         ));
         assert_eq!(t.players()[0].position, None);
+        // Dönüş iki sayıdır, konumla karışmaz.
+        assert!(t.swallow("Ali has the following entity data: [-90.0f, 12.0f]", later));
+        assert_eq!(t.players()[0].yaw, Some(270.0));
         assert!(t.swallow("Ali has the following entity data: 3.0f", later));
         assert_eq!(t.players()[0].health, Some(3.0));
     }
@@ -806,7 +925,7 @@ mod tests {
                 10.0,
             ),
         ] {
-            let mut t = Tracker::new(software, false);
+            let mut t = Tracker::new(software, None);
             let now = Instant::now();
             assert_eq!(t.questions(now, true, false), [command]);
             for line in lines {
@@ -819,6 +938,79 @@ mod tests {
             tps_part("Average time per tick: 3.2ms (Target: 50.0ms)").1,
             Some(20.0)
         );
+    }
+
+    #[test]
+    fn an_open_bag_is_asked_alone() {
+        let (mut t, start) = with_ali();
+        t.has_tps = Some(false);
+        t.questions(start, true, false);
+        assert!(t.swallow(FULL_REPLY, start));
+        // Az önce okunan yeniden sorulmaz.
+        let (send, mut fresh) = oneshot::channel();
+        t.want_inventory("Ali".into(), send);
+        assert_eq!(fresh.try_recv().unwrap().unwrap().len(), 4);
+
+        let old = |t: &mut Tracker| t.players.get_mut("Ali").unwrap().items = None;
+        old(&mut t);
+        let (send, mut receive) = oneshot::channel();
+        t.want_inventory("Ali".into(), send);
+        let now = start + Duration::from_millis(1000);
+        assert_eq!(
+            t.questions(now, true, false),
+            [
+                "data get entity Ali playerGameType",
+                "data get entity Ali equipment",
+                "data get entity Ali Inventory",
+            ]
+        );
+        let say = |t: &mut Tracker, data: &str| {
+            assert!(t.swallow(&format!("Ali has the following entity data: {data}"), now));
+        };
+        say(&mut t, "3");
+        assert_eq!(t.players()[0].mode, Some(GameMode::Spectator));
+        say(&mut t, r#"{head: {id: "minecraft:iron_helmet", count: 1}}"#);
+        say(&mut t, r#"[{Slot: 2b, id: "minecraft:dirt", count: 7}]"#);
+        let items = receive.try_recv().unwrap().unwrap();
+        let slots: Vec<_> = items.iter().map(|i| (i.slot, i.count)).collect();
+        assert_eq!(slots, [(2, 7), (103, 1)]);
+
+        // Üstünde bir şey olmayanın `equipment`'ı yoktur; çanta yine gelir ve eski zırh kalmaz.
+        old(&mut t);
+        let (send, mut receive) = oneshot::channel();
+        t.want_inventory("Ali".into(), send);
+        t.questions(now, false, false);
+        say(&mut t, "0");
+        assert!(t.swallow("Found no elements matching equipment", now));
+        say(&mut t, "[]");
+        assert_eq!(receive.try_recv().unwrap().unwrap(), []);
+    }
+
+    #[test]
+    fn a_slow_server_is_asked_less() {
+        let count = |tps| {
+            let (mut t, start) = with_ali();
+            (t.tps, t.has_tps) = (tps, Some(false));
+            let mut asked = 0;
+            for second in 0..30 {
+                let now = start + Duration::from_secs(second);
+                asked += t.questions(now, true, false).len();
+                t.pending.clear();
+            }
+            asked
+        };
+        assert!(count(Some(8.0)) * 2 < count(Some(20.0)));
+    }
+
+    #[test]
+    fn the_console_tells_the_mode_first() {
+        let (mut t, _) = with_ali();
+        t.changed = false;
+        t.set_mode("ali", GameMode::Creative);
+        assert!(t.changed);
+        assert_eq!(t.players()[0].mode, Some(GameMode::Creative));
+        t.set_mode("Veli", GameMode::Creative);
+        assert_eq!(t.players().len(), 1);
     }
 
     #[test]

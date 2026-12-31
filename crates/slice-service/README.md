@@ -98,7 +98,7 @@ Arayüz haritaya **yakından** bakarken (3B ya da zoom 0–1) 15 sn'de bir `GET 
 - son okunan TPS 18'in altında değil,
 - kimse `save-off` yazmamış; yazdıysa büyük olasılıkla yedek alıyordur ve kopyalanan dünyaya yazmak yedeği bozar.
 
-Yakından bakılıyorsa ve sürüm 1.13 ya da yenisiyse aralık 4 sn'ye iner. Kayıt uzun sürerse süresinin 20 katı kadar beklenir (en çok 120 sn), TPS 19,5'in altındaysa üç kat seyrekleşir. Bu yalnızca **sohbete düşmeyecekse** yapılır: oyun `save-all`'ın sonucunu çevrimiçi yetkililere de yazar ("[Server: Saved the game]"). Çevrimiçi yetkili varsa ve `broadcast-console-to-ops` açıksa iki dakikalık aralık kalır. Kullanıcının ayarına dokunulmaz.
+Yakından bakılıyorsa ve sürüm 1.13 ya da yenisiyse aralık 4 sn'ye iner. Kayıt uzun sürerse süresinin 20 katı kadar beklenir (en çok 120 sn), TPS 19,5'in altındaysa üç kat seyrekleşir. 1.21.9'dan beri sık kayıt yönetim protokolüyle istenir (`Instance::quiet_save`); 26.3'ün kodunda bu yol yalnızca günlüğe yazar, sohbete yazmaz. Protokol yoksa konsoldan `save-all`, ama yalnızca **sohbete düşmeyecekse**: oyun `save-all`'ın sonucunu çevrimiçi yetkililere de yazar ("[Server: Saved the game]"). Çevrimiçi yetkili varsa ve `broadcast-console-to-ops` açıksa iki dakikalık aralık kalır. Kullanıcının ayarına dokunulmaz.
 
 Eskiyen 3B parçalar bir bakışta en çok yarım saniye örülür, en uzun süredir örülmeyen önce: oyun durmadan yazsa da sıra hepsine gelir.
 
@@ -147,6 +147,22 @@ Takılan sunucu aynı satırı durmadan yazabilir; Paper 1.8.8 `save-all flush` 
 - Kurulumda `white-list` açıkça yazılır. Satır yoksa oyunun varsayılanı bildirilir: Minecraft 26.3 ve sonrasında açık, öncesinde kapalı. Var olan sunucunun ayarı kendiliğinden değiştirilmez.
 - Açık sunucuda `whitelist` komutları kullanılır. Kapalıda dosya değişir; oyuncunun kimliği Mojang'dan sorulur ve yalnızca ad gönderilir. `online-mode=false` ise kimlik oyunun yaptığı gibi addan hesaplanır.
 - Kapıdan dönen oyuncu `Event::Knock` ile duyurulur, aynı ad için 30 saniyede en çok bir kez. Red iletisi `spigot.yml`'de değiştirilmişse tanınmaz.
+
+## Oyuncular, yetkililer, yasaklar
+
+- **Hız:** Çantasına bakılan oyuncudan yalnızca `playerGameType`, `equipment` (1.21.5'ten beri) ve `Inventory` sorulur; yanıt 0,7 sn'den yeniyse yeniden sorulmaz. Oyun kipi değişince konsol satırından hemen öğrenilir. Yer, yön ve can 2 sn'de, açlık ve seviye 10 sn'de, tam döküm 60 sn'de bir sorulur: bilinen tarifler yüzünden tam döküm onlarca KB'dir ve oyunun günlük dosyasına da yazılır. TPS 15'in altındaysa sorular üç kat seyrekleşir.
+- **Yetkililer:** `ops.json`; 4. seviye `Owner`, 3. seviye `Moderator`. 1 ve 2. seviye gösterilmez. Açık sunucuda `op` hep `op-permission-level`'ı verir. Başka seviyeyi 1.21.9'dan beri yönetim protokolü hemen verir; protokol yoksa istek `slice-yetkiler.json`'da bekler, sonraki açılıştan önce yazılır ve istek bunu söyleyen bir hatayla döner. 1.7.5 ve öncesinde seviye yoktur.
+- **Yasaklar:** Açıkken `ban`/`pardon`, kapalıyken `banned-players.json` (eskilerde `.txt`). Paper'da `minecraft:` önekiyle yazılır; eklentiler aynı adlı komutu değiştirebiliyor.
+- **İşlem geçmişi:** `deeds.rs`, iki oyun için ortak; `slice-islemler.json`, son 500. Minecraft'ta oyunun konsol satırından okunur (`told.rs`), bu yüzden oyunda yapılan da görünür. Eklentilerin kendi komutlarının satırları tanınmaz.
+
+## Yönetim protokolü
+
+Minecraft 1.21.9'dan beri oyunun kendi yönetim kapısı var (`manage.rs`). Servis onu her açılışta `127.0.0.1`'de boş bir portta, 40 karakterlik rastgele sırla açar; `server.properties`'e yazar, kendi kopyasını `slice-yonetim.json`'da tutar. Bu bilgisayardaki başka bir program ancak o dosyaları okuyabiliyorsa bağlanabilir.
+
+- Kullanıcı bu ayarları değiştirmişse dokunulmaz: kapatmışsa kapalı kalır, TLS'li ya da başka adresteyse bağlanılmaz.
+- Bağlanılamazsa istek sessizce konsol yoluna geçer, 30 sn yeniden denenmez.
+- `Instance::quiet_save`: `save-all` yazmadan kayıt. Protokol `save-off`'u çiğnediği için önce kaydın açık olduğu sorulur. Oyun her kayıtta günlük dosyasına yine bir satır yazar; konsolda gösterilmez.
+- Oyuncunun envanteri ve yeri bu protokolde yoktur.
 
 ## Oyun ayarları
 

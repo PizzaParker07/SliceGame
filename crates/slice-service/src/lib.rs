@@ -20,6 +20,7 @@ pub mod items;
 pub mod java;
 mod leftover;
 mod level;
+mod manage;
 mod map;
 mod mcstaff;
 pub mod modrinth;

@@ -900,6 +900,8 @@ async fn settings_updates_and_deleting() {
     );
     let restart = Ask::Restart { server: id.clone() };
     assert_eq!(c.ask(restart).await, Ok(Reply::Done));
+    // Yeniden başlamadan önceki haberler sayılmaz.
+    c.states(|s| !matches!(s, State::Running { .. })).await;
     c.states(|s| matches!(s, State::Running { .. })).await;
     assert!(properties().contains("max-players=33\n"));
     let stop = Ask::Stop { server: id.clone() };
@@ -1297,6 +1299,65 @@ async fn a_hidden_change_shows_within_seconds_while_someone_looks() {
     fs::write(&properties, text + "\nbroadcast-console-to-ops=false\n").unwrap();
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(saves() > before);
+}
+
+/// Yönetim protokolü varken sık kayıt oradan istenir; yetkili çevrimiçiyken de konsola yazılmaz.
+#[tokio::test]
+async fn looking_closely_saves_through_the_quiet_door() {
+    use tokio_tungstenite::tungstenite::Message as Frame;
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("ops.json"), r#"[{"name":"Ali","level":4}]"#).unwrap();
+    let c = &mut w.client;
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    let properties = fs::read_to_string(folder.join("server.properties")).unwrap();
+    let mut lines = properties.lines();
+    let port = lines.find_map(|line| line.strip_prefix("management-server-port="));
+    let port: u16 = port.unwrap().parse().unwrap();
+    let door = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let on = Arc::new(AtomicBool::new(true));
+    let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (open, saved) = (on.clone(), count.clone());
+    tokio::spawn(async move {
+        let (stream, _) = door.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            let Ok(text) = message.to_text() else { return };
+            let asked: serde_json::Value = serde_json::from_str(text).unwrap();
+            let result = match asked["method"].as_str().unwrap() {
+                "minecraft:serversettings/autosave" => open.load(Ordering::SeqCst),
+                "minecraft:server/save" => {
+                    assert_eq!(asked["params"]["flush"], false);
+                    saved.fetch_add(1, Ordering::SeqCst);
+                    true
+                }
+                other => panic!("{other}"),
+            };
+            let reply = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
+            socket.send(Frame::text(reply.to_string())).await.unwrap();
+        }
+    });
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let look = http.get(format!("http://{}/v1/servers/{}/look", w.address, id.0));
+    let look = look.header("authorization", format!("Bearer {TOKEN}"));
+    let log = || fs::read_to_string(folder.join("komutlar.txt")).unwrap_or_default();
+    // Bakılmadan sorulmaz.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let typed = log().matches("save-all").count();
+    look.send().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let done = count.load(Ordering::SeqCst);
+    assert!((2..=4).contains(&done), "{done}");
+    // Kayıt kapalı: ne oradan ne konsoldan.
+    on.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(count.load(Ordering::SeqCst) <= done + 1);
+    assert_eq!(log().matches("save-all").count(), typed);
 }
 
 // ---- Yedekler ----
@@ -4213,4 +4274,141 @@ async fn players_see_the_restart_coming() {
     w.client
         .states(|s| matches!(s, State::Running { .. }))
         .await;
+}
+
+/// Yetki, yasak ve atma: açıkken oyunun komutuyla, kapalıyken dosyayla.
+#[tokio::test]
+async fn staff_and_bans_work_open_and_closed() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let c = &mut w.client;
+    let set = |player: &str, role| Ask::SetStaff {
+        server: id.clone(),
+        player: player.into(),
+        name: None,
+        role,
+    };
+    let ban = |player: &str, reason: &str| Ask::Ban {
+        server: id.clone(),
+        player: player.into(),
+        reason: Some(reason.into()),
+    };
+    let unban = |player: &str| Ask::Unban {
+        server: id.clone(),
+        player: player.into(),
+    };
+    let level = || {
+        let text = fs::read_to_string(folder.join("ops.json")).unwrap_or_default();
+        let ops: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        ops[0]["level"].as_u64()
+    };
+    let (owner, moderator) = (Some(Role::Owner), Some(Role::Moderator));
+
+    // Kapalı.
+    assert_eq!(c.ask(set("notch", moderator)).await, Ok(Reply::Done));
+    assert_eq!(level(), Some(3));
+    assert_eq!(c.ask(set("notch", None)).await, Ok(Reply::Done));
+    assert!(c.ask(set("a b", owner)).await.is_err());
+    assert_eq!(c.ask(ban("notch", "hile")).await, Ok(Reply::Done));
+    let bans = Ask::Bans { server: id.clone() };
+    let Ok(Reply::Bans { bans: found }) = c.ask(bans.clone()).await else {
+        panic!()
+    };
+    assert_eq!(found[0].reason.as_deref(), Some("hile"));
+    assert_eq!(c.ask(unban("notch")).await, Ok(Reply::Done));
+    assert!(c.ask(unban("notch")).await.is_err());
+
+    // Açık.
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    assert_eq!(c.ask(set("notch", owner)).await, Ok(Reply::Done));
+    assert_eq!(level(), Some(4));
+    // Bu seviye açıkken verilemez: eskisi hemen alınır, yenisi sıradaki açılışı bekler.
+    let later = c.ask(set("notch", moderator)).await.unwrap_err();
+    assert!(later.contains("yeniden başlayınca"), "{later}");
+    assert_eq!(level(), None);
+    let list = Ask::Staff { server: id.clone() };
+    let Ok(Reply::Staff { staff }) = c.ask(list.clone()).await else {
+        panic!()
+    };
+    assert_eq!((staff.len(), staff[0].role), (1, Role::Moderator));
+
+    assert_eq!(c.ask(ban("notch", "kötü söz")).await, Ok(Reply::Done));
+    assert!(c.ask(ban("notch", "")).await.is_err());
+    assert_eq!(c.ask(unban("notch")).await, Ok(Reply::Done));
+    let kick = |player: &str| Ask::Kick {
+        server: id.clone(),
+        player: player.into(),
+        reason: None,
+    };
+    assert_eq!(c.ask(kick("Ali")).await, Ok(Reply::Done));
+    let gone = c.ask(kick("Veli")).await.unwrap_err();
+    assert_eq!(gone, "Oyuncu oyunda değil.");
+
+    let Ok(Reply::Deeds { deeds }) = c.ask(Ask::Deeds { server: id.clone() }).await else {
+        panic!()
+    };
+    let kinds: Vec<_> = deeds.iter().map(|deed| (deed.kind, deed.role)).collect();
+    use DeedKind::*;
+    assert_eq!(
+        kinds,
+        [
+            (Promote, moderator),
+            (Demote, None),
+            (Ban, None),
+            (Unban, None),
+            (Promote, owner),
+            (Demote, None),
+            (Ban, None),
+            (Unban, None),
+            (Kick, None),
+        ]
+    );
+
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop).await, Ok(Reply::Done));
+    c.states(|s| *s == State::Stopped).await;
+    start(c, &id).await;
+    assert_eq!(level(), Some(3));
+
+    // Yönetim protokolü varsa seviye açıkken de verilir.
+    assert_eq!(c.ask(set("notch", None)).await, Ok(Reply::Done));
+    let properties = fs::read_to_string(folder.join("server.properties")).unwrap();
+    let read = |key: &str| {
+        let line = properties.lines().find_map(|line| line.strip_prefix(key));
+        line.unwrap().trim_start_matches('=').to_owned()
+    };
+    assert_eq!(read("management-server-tls-enabled"), "false");
+    let bearer = format!("Bearer {}", read("management-server-secret"));
+    let port: u16 = read("management-server-port").parse().unwrap();
+    let door = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let ops = folder.join("ops.json");
+    tokio::spawn(async move {
+        use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+        let (stream, _) = door.accept().await.unwrap();
+        #[allow(clippy::result_large_err)]
+        let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+            assert_eq!(request.headers()["Authorization"], bearer.as_str());
+            Ok(response)
+        };
+        let accepted = tokio_tungstenite::accept_hdr_async(stream, check).await;
+        let mut socket = accepted.unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            let Ok(text) = message.to_text() else { return };
+            let asked: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(asked["method"], "minecraft:operators/add");
+            let one = &asked["params"]["add"][0];
+            let (name, level) = (&one["player"]["name"], &one["permissionLevel"]);
+            let list = serde_json::json!([{"uuid": "1", "name": name, "level": level}]);
+            fs::write(&ops, list.to_string()).unwrap();
+            let reply = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "result": []});
+            let sent = tokio_tungstenite::tungstenite::Message::text(reply.to_string());
+            socket.send(sent).await.unwrap();
+        }
+    });
+    assert_eq!(c.ask(set("notch", moderator)).await, Ok(Reply::Done));
+    assert_eq!(level(), Some(3));
 }
