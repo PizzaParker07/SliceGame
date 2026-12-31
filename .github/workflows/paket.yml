@@ -26,16 +26,15 @@ on:
 permissions:
   contents: read
 
-# Yeni istek süreni iptal eder. İsteksiz gönderim kendi grubundadır, süren paketi iptal etmez.
+# Yeni istek aynı türden süreni iptal eder: paket isteği süren testleri, test isteği süren paketi
+# iptal etmez. İsteksiz gönderim kendi grubundadır.
 concurrency:
   group: >-
-    paket-${{ (github.event_name == 'workflow_dispatch'
-      || contains(github.event.head_commit.message, '[paket]')
-      || contains(github.event.head_commit.message, '[paket mac]')
-      || contains(github.event.head_commit.message, '[paket silicon]')
-      || contains(github.event.head_commit.message, '[paket capraz]')
-      || contains(github.event.head_commit.message, '[test]')
-      || contains(github.event.head_commit.message, '[test mac]'))
+    paket-${{ contains(github.event.head_commit.message, '[paket') && 'paket' || '' }}-${{
+      contains(github.event.head_commit.message, '[test') && 'test' || '' }}-${{
+      (github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[paket')
+      || contains(github.event.head_commit.message, '[test'))
       && github.ref || github.run_id }}
   cancel-in-progress: true
 
@@ -84,10 +83,15 @@ jobs:
         run: tools/paket/mac.sh target/release SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}
       - name: İçinde oyunun dosyası var mı
         run: python3 tools/paket/icerik.py target/paket/SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}.zip
-      - name: Duman denemesi
+      # Denetim düşse de sonraki denemeler koşsun: paket ayrı adımda açılır.
+      - name: Paketi aç
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p target/deneme
           ditto -x -k "target/paket/SliceGame-${{ env.SURUM }}-mac-${{ matrix.name }}.zip" target/deneme
+      - name: Duman denemesi
+        if: ${{ !cancelled() }}
+        run: |
           python3 tools/paket/duman.py target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/pencere.png
       # Paper'ı yalnız kurar; açmaz, EULA'yı onaylamaz.
       - name: Tohum haritası
@@ -208,12 +212,17 @@ jobs:
           Compress-Archive $to target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip
       - name: İçinde oyunun dosyası var mı
         run: python tools/paket/icerik.py target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip
+      # Denetim düşse de sonraki denemeler koşsun: paket ayrı adımda açılır.
+      - name: Paketi aç
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: Expand-Archive -Force target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip target/deneme
       - name: Duman denemesi
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           # Makinenin ekranı pencereden dardır.
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          Expand-Archive -Force target/paket/SliceGame-${{ env.SURUM }}-windows-x64.zip target/deneme
           python tools/paket/duman.py target/deneme/SliceGame/slicegame.exe target/goruntu/pencere.png
       - name: Tohum haritası
         if: ${{ !cancelled() }}
