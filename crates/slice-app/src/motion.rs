@@ -31,6 +31,19 @@ where
     })
 }
 
+/// Yandan kayarak gelir: `way` 1 sağdan, -1 soldan. Kimlik değişince baştan oynar.
+pub fn slide<E>(element: E, id: impl Into<ElementId>, way: f32) -> impl IntoElement
+where
+    E: IntoElement + gpui::Styled + 'static,
+{
+    let ease = |t: f32| 1.0 - (1.0 - t).powi(4);
+    let motion = Animation::new(Duration::from_millis(320)).with_easing(ease);
+    element.with_animation(id, motion, move |e, t| {
+        e.opacity(t.clamp(0.0, 1.0))
+            .left(px(46.0 * way * (1.0 - t)))
+    })
+}
+
 /// Yan yana `count` seçenekten `index`'in arkasındaki kayan zemin. İlk çocuk olmalı.
 pub fn thumb(
     id: impl Into<ElementId>,

@@ -30,7 +30,7 @@ use crate::{
     live::{Live, MEMORY, NO_STEAM, RUST_SIZE, RUST_SLOTS, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
     motion::{self, LIVELY},
-    people,
+    options, people,
     power::Power,
     setup::state_word,
     sound::Taps,
@@ -108,6 +108,20 @@ pub enum Field {
     FileSearch,
     FileName,
     Find,
+    /// Sıfırlama planının yazıları.
+    WipeName,
+    WipeAbout,
+    WipeSaid,
+    /// Listeye eklenecek harita ve ek dosya.
+    WipeMap,
+    WipeFile,
+    Logo,
+    /// Rust'ta yeni haritanın adresi ve tohumu.
+    MapUrl,
+    MapSeed,
+    PlusPort,
+    /// Ek başlangıç parametreleri.
+    Extra,
 }
 
 /// Fareyle sürüklenen şey.
@@ -177,6 +191,12 @@ pub struct Shell {
     /// Rust güncellemesi onay bekliyor.
     pub refreshing: bool,
     pub wipe_draft: wipe::Draft,
+    pub section: options::Section,
+    pub map_draft: options::MapDraft,
+    /// Ek parametreler kaydedilemediyse nedeni.
+    pub extra_wrong: Option<SharedString>,
+    /// Logo ve kapak resmi.
+    pub previews: [options::Preview; 2],
     /// Verilecek yetki.
     pub staff_role: Role,
     /// Getirilen her dosyanın ve bakışın numarası.
@@ -233,8 +253,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 17],
-    focus: [FocusHandle; 17],
+    pub texts: [String; 27],
+    focus: [FocusHandle; 27],
     pub files: crate::filepage::Files,
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
@@ -317,6 +337,10 @@ impl Shell {
             erasing: false,
             refreshing: false,
             wipe_draft: Default::default(),
+            section: Default::default(),
+            map_draft: Default::default(),
+            extra_wrong: None,
+            previews: Default::default(),
             staff_role: Role::Owner,
             turn_file: 0,
             notice: None,
@@ -655,7 +679,11 @@ impl Shell {
                             self.create_server();
                         }
                     }
-                    Field::About | Field::Website | Field::Banner => {
+                    Field::About
+                    | Field::Website
+                    | Field::Banner
+                    | Field::Logo
+                    | Field::MapSeed => {
                         self.texts[field as usize] = text;
                     }
                     Field::Item | Field::FileSearch => self.texts[field as usize] = text,
@@ -666,6 +694,26 @@ impl Shell {
                     Field::FileName => {
                         self.texts[field as usize] = text;
                         self.file_named();
+                    }
+                    Field::MapUrl => {
+                        self.texts[field as usize] = text;
+                        self.check_map();
+                    }
+                    Field::PlusPort => {
+                        self.texts[field as usize] = text;
+                        self.save_plus_port();
+                    }
+                    Field::Extra => {
+                        self.texts[field as usize] = text;
+                        self.save_extra();
+                    }
+                    Field::WipeName
+                    | Field::WipeAbout
+                    | Field::WipeSaid
+                    | Field::WipeMap
+                    | Field::WipeFile => {
+                        self.texts[field as usize] = text;
+                        self.wipe_enter(field);
                     }
                     Field::Staff => {
                         self.texts[field as usize] = text;
@@ -1499,6 +1547,7 @@ impl Shell {
                 "Yedekler".into(),
                 "Bir ana dön, dünya o hâline gelsin".into(),
             ),
+            Page::Settings if self.wipes_open() => return self.wipes_titles(),
             Page::Settings => (
                 "Ayarlar".into(),
                 server.map_or("Değişenler hemen uygulanır".into(), |s| {
@@ -1658,8 +1707,9 @@ impl Render for Shell {
             Page::Plugins if self.on_rust() => self.mods_page(window, cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
+            Page::Settings if self.wipes_open() => self.wipes_page(window, cx),
             Page::Settings if let Some(live) = &self.live => match live.tab {
-                Tab::Game if self.on_rust() => self.rust_game_page(window, cx),
+                Tab::Game if self.on_rust() => self.rust_game_page(cx),
                 Tab::Game => self.game_page(cx),
                 Tab::Server => self.server_page(window, cx),
                 Tab::Files => self.files_page(window, cx),
@@ -1688,7 +1738,13 @@ impl Render for Shell {
         self.frame(blurred, scene, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
-            .children((live && self.page == Page::Settings).then(|| self.settings_tabs(cx)))
+            .children((live && self.page == Page::Settings).then(|| {
+                if self.wipes_open() {
+                    self.wipes_back(cx)
+                } else {
+                    self.settings_tabs(cx)
+                }
+            }))
             .children((live && self.page == Page::Players).then(|| self.people_tabs(cx)))
             .children(self.notice())
             .children(self.knock(cx))

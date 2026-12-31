@@ -250,6 +250,17 @@ def main() -> None:
         until("running", 6 * 60 * PATIENCE)
         passed(now)
 
+        now = "canlı bağlantı"
+        # Oyunun içindeki uç (HarmonyMods/slice-canli.dll) servise kendisi bağlanır.
+        end = time.time() + 60 * PATIENCE
+        said = lambda: (logs / "servis.txt").read_text(encoding="utf-8", errors="replace")
+        while f"{server}: canlı bağlantı kuruldu" not in said():
+            assert time.time() < end, f"oyunun içindeki uç bağlanmadı; servis: {said()[-600:]}"
+            talk.get("servers")
+            time.sleep(0.5)
+        assert "canlı bağlantı sustu" not in said(), said()[-600:]
+        passed(now)
+
         now = "harita"
         end = time.time() + 60
         while not (info := talk.get("map", server=server, world="overworld")["map"])["area"]:
@@ -306,21 +317,50 @@ def main() -> None:
         assert not running(), running()
         passed(now)
 
-        if not short:
-            def finish(ask: str, event: str = "backup_work", **more) -> None:
-                """Arkada süren işi başlatır, bitmesini bekler."""
-                talk.events.clear()
-                talk.get(ask, server=server, **more)
-                end = time.time() + 300
-                while True:
-                    works = [e for e in talk.events if e["event"] == event and e["server"] == server]
-                    if done := [e for e in works if e["work"] is None]:
-                        assert not done[0]["error"], done[0]["error"]
-                        return
-                    assert time.time() < end, f"{ask} bitmedi"
-                    talk.get("servers")
-                    time.sleep(0.3)
+        def finish(ask: str, event: str = "backup_work", **more) -> None:
+            """Arkada süren işi başlatır, bitmesini bekler."""
+            talk.events.clear()
+            talk.get(ask, server=server, **more)
+            end = time.time() + 300
+            while True:
+                works = [e for e in talk.events if e["event"] == event and e["server"] == server]
+                if done := [e for e in works if e["work"] is None]:
+                    assert not done[0]["error"], done[0]["error"]
+                    return
+                assert time.time() < end, f"{ask} bitmedi"
+                talk.get("servers")
+                time.sleep(0.3)
 
+        def ready_map() -> None:
+            nonlocal now
+            now = "hazır harita"
+            # Oyunun az önce ürettiği harita, Türkçe adlı bir dosya olarak geri verilir.
+            made = next(saves.glob("proceduralmap.*.map"))
+            chosen = home.parent / "Köyün Haritası.map"
+            shutil.copy(made, chosen)
+            ready = {"map": "file", "path": str(chosen)}
+            print("  denetim:", talk.get("check_map", map=ready)["check"])
+            finish("set_map", map=ready, blueprints=False)
+            view = next(s for s in talk.get("servers")["servers"] if s["id"] == server)
+            assert view["map"] == {"map": "file", "path": chosen.name}, view["map"]
+            talk.get("start", server=server)
+            until("running", 6 * 60 * PATIENCE)
+            found = sorted(path.name for path in saves.glob("*.map"))
+            assert found and not found[0].startswith("proceduralmap"), found
+            lines = [line["text"] for line in talk.get("history", server=server, limit=5000)["lines"]]
+            print("  harita:", found, [line for line in lines if line.startswith("Loading custom map")][-1:])
+            assert talk.get("map", server=server, world="overworld")["map"]["area"], "hazır harita çizilemedi"
+            # Rust+ kapalıyken oyun onun için uyarmamalı.
+            assert not any("connectivity test failed" in line for line in lines), "Rust+ uyarısı sürüyor"
+            talk.get("stop", server=server)
+            until("stopped", 2 * 60)
+            finish("set_map", map={"map": "made", "seed": 12345, "size": 1000}, blueprints=False)
+            assert not running(), running()
+            passed(now)
+
+        if short:
+            ready_map()
+        if not short:
             now = "kapalıyken yedek"
             world = saved[0].read_bytes()
             finish("back_up")
@@ -347,6 +387,7 @@ def main() -> None:
             until("stopped", 2 * 60)
             assert not running(), running()
             passed(now)
+            ready_map()
             if not bare:
                 now = "Carbon kurulumu"
                 framework = talk.get("framework", server=server)["framework"]

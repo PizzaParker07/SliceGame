@@ -1,6 +1,6 @@
 //! Planlı yeniden başlatma: ne zaman, oyunculara nasıl duyurulur, neyi bekler.
 //!
-//! Sıfırlamadan farkı: kaçan yeniden başlatma sonradan yapılmaz, kapalı sunucu açılmaz.
+//! Kaçan yeniden başlatma sonradan yapılmaz, kapalı sunucu açılmaz.
 
 use std::{sync::Arc, time::Duration};
 
@@ -125,13 +125,13 @@ fn checked(mut plan: RestartPlan) -> Result<RestartPlan> {
 }
 
 /// `left` saniye kala söylenecek. Kullanıcı "{dakika} dakika" da yazmış olabilir, yalnız
-/// "{dakika}" da.
-fn words(message: &str, left: u64) -> String {
+/// "{dakika}" da. `usual`: kendi yazısı yoksa.
+pub(crate) fn words(message: &str, usual: &str, left: u64) -> String {
     let time = match left {
         0..55 => format!("{left} saniye"),
         _ => span(left * SECOND),
     };
-    let message = if message.is_empty() { MESSAGE } else { message };
+    let message = if message.is_empty() { usual } else { message };
     message
         .replace(&format!("{TOKEN} dakika"), &time)
         .replace(TOKEN, &time)
@@ -356,7 +356,7 @@ impl Service {
                         self.whisper(&instance, titles(version.as_deref(), left));
                     }
                     if chat {
-                        self.tell_all(&instance, &words(&message, left));
+                        self.tell_all(&instance, &words(&message, MESSAGE, left));
                     }
                 }
                 Turn::Restart => {
@@ -510,12 +510,21 @@ mod tests {
     #[test]
     fn the_message_reads_well_and_cannot_run_commands() {
         assert_eq!(
-            words("", 600),
+            words("", MESSAGE, 600),
             "Sunucu 10 dakika sonra yeniden başlatılacak."
         );
-        assert_eq!(words("", 5), "Sunucu 5 saniye sonra yeniden başlatılacak.");
-        assert_eq!(words("{dakika} dakika kaldı", 300), "5 dakika kaldı");
-        assert_eq!(words("{dakika} dakika kaldı", 10), "10 saniye kaldı");
+        assert_eq!(
+            words("", MESSAGE, 5),
+            "Sunucu 5 saniye sonra yeniden başlatılacak."
+        );
+        assert_eq!(
+            words("{dakika} dakika kaldı", MESSAGE, 300),
+            "5 dakika kaldı"
+        );
+        assert_eq!(
+            words("{dakika} dakika kaldı", MESSAGE, 10),
+            "10 saniye kaldı"
+        );
         let odd = "\"}, @a \\ son";
         let command = chat(Some("26.3"), odd);
         let json = command.strip_prefix("tellraw @a ").unwrap();

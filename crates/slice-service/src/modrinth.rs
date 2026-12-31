@@ -793,10 +793,15 @@ fn busy(wait: Duration) -> String {
 }
 
 /// Yanıtın gövdesi; bildirilen boyuta güvenmeden sınırlanır.
-pub async fn body(mut reply: Response, most: usize) -> Result<Vec<u8>> {
+pub async fn body(reply: Response, most: usize) -> Result<Vec<u8>> {
+    take(reply, most, "Modrinth'in yanıtı beklenmedik kadar büyük.").await
+}
+
+/// `big`: `most`'tan büyükse söylenecek.
+pub async fn take(mut reply: Response, most: usize, big: &str) -> Result<Vec<u8>> {
     let size = reply.headers().get(header::CONTENT_LENGTH);
     let size = size.and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
-    let too_big = || "Modrinth'in yanıtı beklenmedik kadar büyük.".to_owned();
+    let too_big = || big.to_owned();
     if size.is_some_and(|size| size > most) {
         return Err(too_big());
     }
@@ -810,8 +815,25 @@ pub async fn body(mut reply: Response, most: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Tam bu boya getirir; taşan kenarlar kırpılır.
+pub fn small_png(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let kind = image::imageops::FilterType::Triangle;
+    png(read(bytes)?
+        .resize_to_fill(width, height, kind)
+        .into_rgba8())
+}
+
 /// Oranını koruyarak 128×128'in ortasına sığdırır.
 fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+    let small = read(bytes)?.thumbnail(ICON, ICON).into_rgba8();
+    let mut out = image::RgbaImage::new(ICON, ICON);
+    let (x, y) = ((ICON - small.width()) / 2, (ICON - small.height()) / 2);
+    image::imageops::replace(&mut out, &small, x.into(), y.into());
+    png(out)
+}
+
+/// Yabancı resim; boyu sınırlıdır.
+fn read(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -820,12 +842,12 @@ fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let small = reader.decode().ok()?.thumbnail(ICON, ICON).into_rgba8();
-    let mut out = image::RgbaImage::new(ICON, ICON);
-    let (x, y) = ((ICON - small.width()) / 2, (ICON - small.height()) / 2);
-    image::imageops::replace(&mut out, &small, x.into(), y.into());
+    reader.decode().ok()
+}
+
+fn png(image: image::RgbaImage) -> Option<Vec<u8>> {
     let mut png = std::io::Cursor::new(Vec::new());
-    out.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(png.into_inner())
 }
 

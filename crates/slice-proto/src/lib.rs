@@ -153,12 +153,9 @@ pub struct Server {
     /// Rust haritasının kenarı, metre. Minecraft'ta `None`.
     #[serde(default)]
     pub world_size: Option<u32>,
-    /// Rust: sıfırlama takvimi. `None`: elle.
+    /// Rust: sıfırlama planları.
     #[serde(default)]
-    pub wipe: Option<WipePlan>,
-    /// Sıradaki planlı sıfırlama. Geçmişte kalmışsa yapılmayı bekliyordur.
-    #[serde(default)]
-    pub wipe_at_ms: Option<u64>,
+    pub wipes: Vec<WipeState>,
     /// Rust: Steam'de daha yeni sürüm var; oyunu güncellenen oyuncular bu sunucuya giremez.
     /// `None`: henüz bakılamadı.
     #[serde(default)]
@@ -175,6 +172,13 @@ pub struct Server {
     pub restart_at_ms: Option<u64>,
     #[serde(default)]
     pub alarms: Alarms,
+    /// Rust: dünyanın geldiği yer. `None`: Minecraft. `Made`'in tohumu ve boyu, henüz
+    /// bilinmiyorsa yukarıdaki `seed` ve `world_size` ile birlikte dolar.
+    #[serde(default)]
+    pub map: Option<MapChoice>,
+    /// Kullanıcının eklediği başlangıç parametreleri; yoksa boş (bkz. [`Change::extra`]).
+    #[serde(default)]
+    pub extra: String,
     #[serde(flatten)]
     pub state: State,
 }
@@ -217,6 +221,21 @@ pub struct Reach {
     pub internet: Option<String>,
     pub port: u16,
     pub gate: Gate,
+    /// Rust+ telefon uygulaması. `None`: kapalı ya da Minecraft.
+    #[serde(default)]
+    pub companion: Option<Companion>,
+}
+
+/// Rust+ açıkken bağlantısı.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Companion {
+    /// TCP.
+    pub port: u16,
+    /// Modemdeki kapısı; [`Ask::OpenGate`] istenmişse oyununkiyle birlikte açılır.
+    pub gate: Gate,
+    /// Facepunch'ın sunucusu internetten bu porta ulaşabildi mi? Oyunun kendi denetimidir.
+    /// `false` ise oyun Rust+'ı bu açılışta kapatmıştır. `None`: henüz belli değil.
+    pub reached: Option<bool>,
 }
 
 /// Modemdeki kapının durumu. Kapı yalnız kullanıcı isterse açılır ([`Ask::OpenGate`]).
@@ -242,7 +261,8 @@ pub enum Gate {
 }
 
 /// Rust sunucusunun ayarları. Okurken `None`: henüz bilinmiyor. Değiştirirken `None`: dokunma,
-/// boş yazı: sil. `only_here` dışındakiler açık sunucuda hemen geçerli olur.
+/// boş yazı: sil. `only_here`, `rust_plus` ve `rust_plus_port` dışındakiler açık sunucuda hemen geçerli
+/// olur.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RustSettings {
@@ -250,6 +270,8 @@ pub struct RustSettings {
     pub description: Option<String>,
     /// Sunucunun sayfasındaki geniş resmin adresi, http ya da https.
     pub header_image: Option<String>,
+    /// Sunucunun logosunun adresi, http ya da https.
+    pub logo_image: Option<String>,
     pub website: Option<String>,
     /// Oyuncular birbirine zarar veremez.
     pub pve: Option<bool>,
@@ -271,6 +293,12 @@ pub struct RustSettings {
     /// Yalnız bu bilgisayardan girilebilir. Okurken hep doludur, seçileni söyler; açık sunucuda
     /// yeniden başlatınca geçerli olur.
     pub only_here: Option<bool>,
+    /// Dünya kaç saniyede bir kaydedilsin: 60..=3600.
+    pub save_seconds: Option<u32>,
+    /// Rust+ telefon uygulaması bağlanabilsin. Okurken hep doludur; yeniden başlatınca geçerli olur.
+    pub rust_plus: Option<bool>,
+    /// Rust+ portu (TCP), 1024..=65535. Okurken hep doludur; yeniden başlatınca geçerli olur.
+    pub rust_plus_port: Option<u16>,
 }
 
 /// Rust dünyası nereden gelsin.
@@ -281,21 +309,60 @@ pub enum MapChoice {
     Made { seed: Option<u32>, size: u32 },
     /// Hazır `.map` dosyasının adresi. Oyuncular da haritayı buradan indirir, herkese açık olmalıdır.
     Url { url: String },
+    /// Bu bilgisayardaki `.map` dosyası; servis kendine kopyalar. Oyuncular haritayı indiremez:
+    /// yalnız bu bilgisayardan girilebilir. İsterken dosyanın yolu, okurken yalnızca adıdır.
+    File { path: String },
 }
 
-/// Rust sunucusunun sıfırlama takvimi. Gün ve saat, servisin çalıştığı bilgisayarın saatidir.
+/// Hazır harita dosyasının incelemesi.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapCheck {
+    /// Dosyanın adı.
+    pub name: String,
+    pub bytes: u64,
+    /// Haritanın kenarı, metre.
+    pub size: u32,
+}
+
+/// Rust: kendiliğinden sıfırlama (wipe) planı. Bir sunucuda birden çok olabilir; aynı ana düşenler
+/// tek seferde yapılır.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WipePlan {
+    /// Servis verir. Yeni planda boştur.
+    #[serde(default)]
+    pub id: String,
+    /// En çok 40 karakter.
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    pub on: bool,
+    pub when: WipeWhen,
+    pub parts: WipeParts,
+    pub maps: WipeMaps,
+    /// Ek silinecek dosyalar, sunucunun klasörüne göre: "oxide/data/Kits*.json". Yalnız dosyalar;
+    /// `*` ve `?` klasör sınırını aşmaz.
+    #[serde(default)]
+    pub extra: Vec<String>,
+    /// Kaç dakika kala duyurulsun, büyükten küçüğe.
+    pub warn: Vec<u32>,
+    /// Duyuruda "{dakika}" yerine kalan süre yazılır. Boşsa servisin kendi yazısı.
+    #[serde(default)]
+    pub message: String,
+}
+
+/// Gün ve saat, servisin çalıştığı bilgisayarındır; yaz saatinde de yerinde kalır.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeWhen {
     pub every: WipeEvery,
-    /// 1 pazartesi .. 7 pazar. `Forced`'da kullanılmaz, saat de öyle.
+    /// 1 pazartesi .. 7 pazar. `Forced` ve `Once` kullanmaz.
     pub day: u8,
-    /// 0..=23
+    /// 0..=23. `Forced` kullanmaz, dakika da öyle.
     pub hour: u8,
     /// 0..=59
     pub minute: u8,
-    pub seed: WipeSeed,
-    /// Öğrenilen planlar kaç sıfırlamada bir silinsin; 1 her seferinde. `None`: hiç.
-    pub blueprints_every: Option<u32>,
+    /// Yalnız `Once`: yıl, ay, gün.
+    #[serde(default)]
+    pub date: Option<(i16, u8, u8)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,17 +376,86 @@ pub enum WipeEvery {
     /// Oyunun zorunlu güncelleme günü: ayın ilk perşembesi, 19.00 Londra saati. Güncelleme çıkınca
     /// önce o kurulur; bunun için öteki Rust sunucuları kapalı olmalıdır.
     Forced,
+    /// Bir kez; yapılınca plan kapanır.
+    Once,
+}
+
+/// Neler silinsin. En az biri ya da ek dosya seçili olmalıdır.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeParts {
+    /// Harita, yapılar, eşyalar, takımlar, ölümler, tabela resimleri; oyuncu durumları da.
+    pub world: bool,
+    /// Yalnız oyuncu durumları (görevler, harita işaretleri).
+    pub players: bool,
+    pub clans: bool,
+    /// Öğrenilen planlar (blueprint) kaç sıfırlamada bir silinsin; 1 her seferinde. `None`: hiç.
+    pub blueprints_every: Option<u32>,
+}
+
+/// Dünya silinince hangi haritayla açılsın.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "next", rename_all = "snake_case")]
+pub enum WipeMaps {
+    Same,
+    /// `size` yoksa boy aynı kalır.
+    Random {
+        size: Option<u32>,
+    },
+    /// Bitince başa döner. `shuffle`: her turda başka sırayla, hepsi bir kez.
+    List {
+        maps: Vec<MapChoice>,
+        shuffle: bool,
+    },
+}
+
+/// Planın şu anki hâli.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeState {
+    pub plan: WipePlan,
+    pub outlook: WipeOutlook,
+    /// Bu tarih atlanacak ([`Ask::SkipWipe`]).
+    pub skipped_ms: Option<u64>,
+    /// Bu planla yapılmış sıfırlama.
+    pub done: u32,
+}
+
+/// Sıradaki sıfırlama.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipeOutlook {
+    /// Sıradaki en çok üç tarih; atlanacak olan yoktur. Plan kapalıysa boş. İlki geçmişteyse
+    /// yapılmak üzeredir.
+    pub next_ms: Vec<u64>,
+    /// Dünya silinmiyorsa `None`. Rastgeleyse `seed` boştur, o an seçilir.
+    pub map: Option<MapChoice>,
+    /// Sıradakinde öğrenilen planlar da silinecek mi?
+    pub blueprints: bool,
+}
+
+/// Bir plan şimdi yapılsa ne silinirdi. Hiçbir şeye dokunmadan sayılır.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipePreview {
+    pub groups: Vec<WipeGroup>,
+    /// Plan kapalı olsa da açıkmış gibi.
+    pub outlook: WipeOutlook,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "seed", rename_all = "snake_case")]
-pub enum WipeSeed {
-    Same,
-    Random,
-    /// Sırayla; bitince başa döner.
-    List {
-        seeds: Vec<String>,
-    },
+pub struct WipeGroup {
+    pub kind: WipeKind,
+    pub count: u32,
+    pub bytes: u64,
+    /// İlk 50 dosya, sunucunun klasörüne göre.
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WipeKind {
+    World,
+    Players,
+    Clans,
+    Blueprints,
+    Extra,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -353,6 +489,10 @@ pub struct Change {
     pub memory_mb: Option<u32>,
     /// Açık sunucuda hemen geçerli olur.
     pub invite_only: Option<bool>,
+    /// Ek başlangıç parametreleri: Rust'ta `+server.x 5`, Minecraft'ta Java seçenekleri (`-XX:…`).
+    /// Boş yazı siler. SliceGame'in yönettiklerini değiştiremez; o zaman nedeni söylenir.
+    #[serde(default)]
+    pub extra: Option<String>,
 }
 
 /// Minecraft dünyaları. Rust'ta tek dünya vardır ve `Overworld` sayılır.
@@ -1014,6 +1154,18 @@ pub enum Ask {
         #[serde(default)]
         world_size: Option<u32>,
     },
+    /// Rust: dünyayı başka bir haritayla değiştirir. [`Ask::Wipe`] gibi eski dünyayı siler ve aynı
+    /// yolu izler: önce yedek, sonra duyuru, kapanış, yeni dünya.
+    SetMap {
+        server: ServerId,
+        map: MapChoice,
+        /// Öğrenilen planlar da silinsin.
+        blueprints: bool,
+    },
+    /// `.map` dosyasını ya da adresini inceler, bir şey değiştirmez. Adresteki dosya indirilir.
+    CheckMap {
+        map: MapChoice,
+    },
     Bans {
         server: ServerId,
     },
@@ -1164,10 +1316,32 @@ pub enum Ask {
         server: ServerId,
         change: RustSettings,
     },
-    /// `None` takvimi kaldırır.
-    PlanWipe {
+    /// Planı ekler ya da değiştirir; hiçbir şey silmez. Yeni hâli [`Event::Server`] ile gelir.
+    SaveWipe {
         server: ServerId,
-        plan: Option<WipePlan>,
+        plan: WipePlan,
+    },
+    /// `wipe`: [`WipePlan::id`]. Zarfın `id`'siyle karışmasın diye adı başkadır.
+    DeleteWipe {
+        server: ServerId,
+        wipe: String,
+    },
+    /// Sıradakini atlar; `skip: false` vazgeçer.
+    SkipWipe {
+        server: ServerId,
+        wipe: String,
+        skip: bool,
+    },
+    /// Planı şimdi yapar, tarihini ve harita sırasını da ilerletir. Yedek, duyuru ve ilerleme
+    /// [`Ask::Wipe`]'taki gibi.
+    RunWipe {
+        server: ServerId,
+        wipe: String,
+    },
+    /// Kaydedilmemiş plan için de sorulabilir. Planın geçersiz yanı hata olarak döner.
+    PreviewWipe {
+        server: ServerId,
+        plan: WipePlan,
     },
     /// Rust: haritadaki araçlar, helikopterler ve dolaplar. Açık değilse boş liste.
     Things {
@@ -1408,6 +1582,9 @@ pub enum Reply {
     StatsPast {
         points: Vec<StatPoint>,
     },
+    MapCheck {
+        check: MapCheck,
+    },
     Reach {
         reach: Reach,
     },
@@ -1460,12 +1637,15 @@ pub enum Reply {
     Places {
         places: Vec<Place>,
     },
+    WipePreview {
+        preview: WipePreview,
+    },
     Bans {
         bans: Vec<Ban>,
     },
     RustSettings {
         settings: RustSettings,
-        /// `only_here` değişti, açık sunucuda yeniden başlatınca geçerli olacak.
+        /// Yalnız açılışta verilen bir ayar değişti, yeniden başlatınca geçerli olacak.
         #[serde(default)]
         restart: bool,
     },
@@ -1543,6 +1723,8 @@ pub enum Reply {
 /// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+// En büyüğü `Server`; seyrek gider, kutulamak bütün kullananları zorlaştırırdı.
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     Server {
         server: Server,
@@ -1681,6 +1863,75 @@ pub enum Event {
 mod tests {
     use super::*;
 
+    /// Zarf ile istek tek düzeyde yazılır; alan adları çakışırsa istek çözülemez.
+    #[test]
+    fn wipe_asks_survive_the_envelope() {
+        let server = ServerId("ada".into());
+        let wipe = "a1".to_owned();
+        let plan = WipePlan {
+            id: wipe.clone(),
+            name: "Haftalık".into(),
+            about: String::new(),
+            on: true,
+            when: WipeWhen {
+                every: WipeEvery::Once,
+                day: 1,
+                hour: 20,
+                minute: 0,
+                date: Some((2027, 1, 1)),
+            },
+            parts: WipeParts::default(),
+            maps: WipeMaps::List {
+                maps: vec![
+                    MapChoice::Made {
+                        seed: None,
+                        size: 4000,
+                    },
+                    MapChoice::Url {
+                        url: "https://a.b/c.map".into(),
+                    },
+                ],
+                shuffle: true,
+            },
+            extra: vec!["oxide/data/Kits.json".into()],
+            warn: vec![10],
+            message: String::new(),
+        };
+        let asks = [
+            Ask::SaveWipe {
+                server: server.clone(),
+                plan: plan.clone(),
+            },
+            Ask::PreviewWipe {
+                server: server.clone(),
+                plan,
+            },
+            Ask::DeleteWipe {
+                server: server.clone(),
+                wipe: wipe.clone(),
+            },
+            Ask::SkipWipe {
+                server: server.clone(),
+                wipe: wipe.clone(),
+                skip: true,
+            },
+            Ask::RunWipe { server, wipe },
+        ];
+        for ask in asks {
+            let sent = ToService { id: 7, ask };
+            let text = serde_json::to_string(&sent).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ToService>(&text).unwrap(),
+                sent,
+                "{text}"
+            );
+        }
+        for maps in [WipeMaps::Same, WipeMaps::Random { size: None }] {
+            let text = serde_json::to_string(&maps).unwrap();
+            assert_eq!(serde_json::from_str::<WipeMaps>(&text).unwrap(), maps);
+        }
+    }
+
     #[test]
     fn server_ids_cannot_leave_their_folder() {
         assert!(ServerId::parse("koy-smp").is_some());
@@ -1714,13 +1965,14 @@ mod tests {
             seed: Some("-4172144997902289642".into()),
             state: State::Running { since_ms: 5 },
             world_size: None,
-            wipe: None,
-            wipe_at_ms: None,
+            wipes: Vec::new(),
             outdated: None,
             steam: None,
             restarts: None,
             restart_at_ms: None,
             alarms: Alarms::default(),
+            map: None,
+            extra: String::new(),
         };
         let event = ToClient::Event {
             event: Event::Server { server },

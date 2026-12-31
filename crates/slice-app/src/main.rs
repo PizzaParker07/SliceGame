@@ -24,6 +24,7 @@ mod live;
 mod map;
 mod map_page;
 mod motion;
+mod options;
 mod pages;
 mod people;
 mod places;
@@ -42,6 +43,7 @@ mod tiles;
 mod typing;
 mod ui;
 mod wipe;
+mod wipes;
 
 use std::borrow::Cow;
 

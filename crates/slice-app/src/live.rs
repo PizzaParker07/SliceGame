@@ -8,9 +8,9 @@ use std::{
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Ban, Cause, Change, Death, Deed, Event, Game, GameMode, GameSettings, GameVersion, Harm,
-    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, Move, NewServer, Place, Player,
-    Reach, Recorder, Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint,
-    State, Stats, Textures, Thing, Tile, ToClient, World,
+    Item, ItemKind, Line, LineKind as Kind, MapChoice, MapInfo, Modules, Move, NewServer, Place,
+    Player, Reach, Recorder, Reply, Report, RustSettings, Server, ServerId, Software, Staff,
+    StatPoint, State, Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -78,6 +78,9 @@ pub enum Wait {
     StaffSet,
     BagSet,
     Reach,
+    MapCheck(MapChoice),
+    MapSet,
+    ExtraSet,
     StatsPast,
     Deeds,
     Bans,
@@ -86,6 +89,10 @@ pub enum Wait {
     Given(SharedString),
     Boosts,
     BoostSet,
+    WipePreview,
+    WipeSaved,
+    /// Planın listesine eklenecek hazır harita.
+    WipeMap(MapChoice),
     /// Eklentinin ayarı yazıldı; dosya yeniden okunur.
     SettingsSaved(String),
     PluginFile,
@@ -189,6 +196,8 @@ pub struct Live {
     pub versions: HashMap<Software, Vec<GameVersion>>,
     /// Ayarlar'da açık sekme.
     pub tab: Tab,
+    /// Açık sıfırlama planları sayfası.
+    pub wipes: Option<crate::wipes::Desk>,
     pub game: Option<GameSettings>,
     pub game_restart: bool,
     /// Sürüklenen sürgü ve yeri.
@@ -310,6 +319,7 @@ impl Live {
             draft_version: None,
             versions: HashMap::new(),
             tab: Tab::Game,
+            wipes: None,
             game: None,
             game_restart: false,
             game_drag: None,
@@ -483,6 +493,9 @@ impl Shell {
         let picked = picked
             .and_then(|i| self.player_id(i))
             .map(SharedString::from);
+        if self.wipes_open() && self.wipes_tick() {
+            cx.notify();
+        }
         let looking = matches!(self.page, Page::Map | Page::Players);
         let shelf = self.page == Page::Backups;
         let plugins = self.page == Page::Plugins;
@@ -749,6 +762,11 @@ impl Shell {
                     *place = picture;
                 }
             }
+            News::LookPicture(server, logo, picture) => {
+                if Some(&server) == live.current.as_ref() {
+                    self.previews[usize::from(!logo)].picture = Some(picture);
+                }
+            }
             News::Message(message) => match *message {
                 ToClient::Reply { id, reply } => {
                     let wait = live.waits.remove(&id);
@@ -773,6 +791,29 @@ impl Shell {
                             sound::play(Sound::Fail);
                             self.tell(message);
                         }
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::WipePreview)) {
+                        self.wipe_seen(Err(message));
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::WipeMap(_))) {
+                        sound::play(Sound::Fail);
+                        self.tell(message);
+                        return;
+                    }
+                    if let Some(Wait::MapCheck(map)) = wait {
+                        self.map_checked(map, Err(message.into()));
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::ExtraSet)) {
+                        sound::play(Sound::Fail);
+                        self.extra_wrong = Some(message.into());
+                        return;
+                    }
+                    if matches!(wait, Some(Wait::MapSet)) {
+                        self.map_set(false);
+                        self.tell(message);
                         return;
                     }
                     if matches!(wait, Some(Wait::PluginFile)) {
@@ -881,9 +922,24 @@ impl Shell {
             }
             (Reply::Bans { bans }, Some(Wait::Bans)) => live.bans = bans,
             (Reply::Reach { reach }, Some(Wait::Reach)) => live.reach = Some(reach),
+            (Reply::MapCheck { check }, Some(Wait::WipeMap(map))) => {
+                self.wipe_map_ready(map, &check);
+            }
+            (Reply::MapCheck { check }, Some(Wait::MapCheck(map))) => {
+                self.map_checked(map, Ok(check));
+            }
+            (Reply::Done, Some(Wait::MapSet)) => self.map_set(true),
+            (Reply::Done, Some(Wait::ExtraSet)) => {
+                self.extra_wrong = None;
+                self.tell("Kaydedildi, sonraki açılışta geçerli olur");
+            }
             (Reply::StatsPast { points }, Some(Wait::StatsPast)) => live.stats_past = Some(points),
             (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),
             (Reply::Done, Some(Wait::Given(told))) => self.tell(told),
+            (Reply::WipePreview { preview }, Some(Wait::WipePreview)) => {
+                self.wipe_seen(Ok(preview));
+            }
+            (Reply::Done, Some(Wait::WipeSaved)) => self.wipe_saved(),
             (Reply::Modules { modules }, Some(Wait::Boosts)) => live.boosts = Some(modules),
             (Reply::Done, Some(Wait::BoostSet)) => {
                 if !live.waits.values().any(|w| matches!(w, Wait::BoostSet)) {
@@ -1200,6 +1256,15 @@ impl Shell {
                 // Sıfırlama ölüm listesini siler; sunucu o sırada kapanıp açılır.
                 let again =
                     turned && server.game == Game::Rust && live.current.as_ref() == Some(&id);
+                // Yeni dünyanın yerleri başkadır; harita çizilene dek eskileri durmasın.
+                let land = |s: &Server| (s.seed.clone(), s.world_size, s.map.clone());
+                if live.current.as_ref() == Some(&id) && land(old) != land(&server) {
+                    live.places = Default::default();
+                    live.asked_places = [[0; 4]; 3];
+                }
+                if live.current.as_ref() == Some(&id) && old.extra != server.extra {
+                    self.texts[Field::Extra as usize].clone_from(&server.extra);
+                }
                 *old = server;
                 // Kapalıyken bilinmeyen oyun ayarları artık okunabilir.
                 if opened {
@@ -1255,6 +1320,7 @@ impl Shell {
             live.deeds.clear();
             live.bans.clear();
             live.stats_past = None;
+            live.wipes = None;
             live.reach = None;
             live.alarmed = [false; 2];
             live.items = None;
@@ -1301,11 +1367,17 @@ impl Shell {
         self.erasing = false;
         self.refreshing = false;
         self.wipe_draft = Default::default();
+        self.map_draft = Default::default();
+        self.previews = Default::default();
+        self.extra_wrong = None;
         let Some(live) = &mut self.live else { return };
         live.current = Some(id.clone());
         live.setup = false;
         if let Some(server) = live.server() {
-            live.draft = (server.slots, server.memory_mb);
+            let draft = (server.slots, server.memory_mb);
+            self.map_draft = crate::options::MapDraft::of(server);
+            self.texts[Field::Extra as usize].clone_from(&server.extra);
+            live.draft = draft;
         }
         live.ask(
             Ask::History {
