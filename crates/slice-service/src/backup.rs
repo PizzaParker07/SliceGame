@@ -66,6 +66,7 @@ pub fn skipped(parts: &[&str]) -> bool {
     root || *last == "session.lock"
         // Rust: ortak dosyalara giden öteki bağ.
         || matches!(parts, ["cfg", "ai", ..])
+        || matches!(parts, ["server", name, ..] if name.starts_with(crate::rustmapsource::LINK))
         || parts.contains(&".paper-remapped")
         || last.ends_with(".yeni")
         || last.ends_with(".indiriliyor")

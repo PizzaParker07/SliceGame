@@ -51,9 +51,41 @@ Denenen yollar:
 
 - Aşamalar `State::Starting { step }` ile Türkçe ve yüzdesiz gider (`rustrun.rs`, `step_after`).
 
+## Sunucu seçenekleri
+
+31 Aralık 2026'da gerçek Linux sunucusuyla (2638) denendi.
+
+### Hazır harita (`rustmapsource.rs`)
+
+- Yalnızca `+server.levelurl` verilir, tohum ve boy verilmez. `https://` ve `file:///` kabul ediliyor.
+- Oyun haritayı **kendi klasöründeki** `server/<kimlik>/` altına indirir, **çalışma dizinindeki** `server/<kimlik>/` altında arar. Linux'ta ikisi bizde ayrı yerdir; olduğu gibi bırakılınca `Could not find file …map` yazıp asılı kalıyor. Bu yüzden kimlik `ozel-<sunucu>` olur, iki yerdeki bu ad da `server/dunya/` klasörüne giden bağdır. Windows düzeninde iki klasör aynıdır, bağ gerekmez (**hazır harita Windows'ta ve Wine'da denenmedi**).
+- Dosyanın adı adresten gelir: `<ad>_<sayı>.map`. Dosya duruyorsa yeniden indirilmez.
+- `Couldn't Download Level: ad (HTTP/1.1 404 Not Found)`: indirilemedi, kapanıyor. `World File Outdated: ad`: haritanın biçimi oyunun sürümüne uymuyor; oyun boş dünyayla açılmaya çalışıp takılıyor, biz kapatırız. Güncellemeden sonra eski haritada da beklenir.
+- Kurulmadan önce harita indirilip okunur: harita değilse, sayfa açıyorsa ya da adres yalnız ev ağındaysa dünyaya dokunulmaz.
+- **Bilgisayardaki dosya:** kopyası `servers/<id>/harita/` altında durur, oyuna `file:///` verilir. Facepunch'ın belgesi ([Hosting a custom map](https://wiki.facepunch.com/rust/Hosting_a_custom_map)) başkasının giremeyeceğini söylüyor. Oyunda ise `server.leveltransfer` (varsayılan açık, "the server sends the map file to clients") var; yerel haritaya yetip yetmediği **oyun istemcisi olmadan denenemedi.** Bu yüzden arayüz "arkadaşların indiremeyebilir" der, girişi kapatmaz.
+- Harita değiştirmek sıfırlamadır (`SetMap`): önce yedek. Kaynağı kayıtta durur, yedekten dönünce o da döner. Takvimli sıfırlama hazır haritayı değiştirmez.
+
+### Ek parametreler (`extra.rs`)
+
+- Aynı ayar iki kez verilirse oyun **ilkini** dinliyor; kullanıcınınkiler sona eklendiği için bizimkileri ezemez. Yine de yönettiklerimiz ve Ayarlar'da yeri olanlar nedeniyle birlikte geri çevrilir.
+- Oyun tanımadığı ayara ses çıkarmaz. Açılınca her biri konsoldan sorulur, yanıtlanmayan uyarı olarak yazılır.
+- Minecraft'ta karşılığı Java seçenekleridir. Kaydetmeden önce sunucunun Java'sı onlarla açılıp denenir (`java … -version`). Bellek, jar, aracı ve komut çalıştıran seçenekler kabul edilmez.
+
+### Kayıt, logo, kapak
+
+`server.saveinterval` saniyedir, varsayılanı 600. `server.logoimage` ve `server.headerimage` adres ister. Önizlemeyi servis indirip küçültür, arayüz internete çıkmaz. Logo için önerilen boy 256×256, oyunda yuvarlak görünür.
+
+### Rust+ (`rustplus.rs`)
+
+- "connectivity test failed" uyarısının nedeni bizdik: `app.listenip 127.0.0.1` veriyorduk, Facepunch'ın sunucusu dışarıdan ulaşamıyordu. Oyuna etkisi yoktu.
+- Artık istenmedikçe `+app.port 1-` verilir: port açılmaz, denetim ve uyarı olmaz. İstenirse `0.0.0.0` ve seçilen port (varsayılan oyun portu + 67, en az 10000).
+- Facepunch porta **internetten** ulaşabilmelidir; ulaşamazsa oyun Rust+'ı o açılışta kapatır. Modemdeki kapısı "İnternetten girilsin" ile, oyununkinden ayrı açılır; biri açılamazsa öteki kalır. Kapı sonradan açılırsa `app.retry_initialize` ile bir kez daha denenir.
+- Uyarının ardından gelen satırda evin internet adresi yazar; konsola konmaz.
+- **Başarılı bağlantı denenemedi:** bu ortam Facepunch'ın kayıt adresine ulaşamıyor. Çalıştığı `app.info` yanıtının "Companion server is not enabled" olmamasından anlaşılır; başarılı yanıtın kendisi görülmedi.
+
 ## Harita dosyası ve servis
 
-`src/rustmaps.rs`. `servers/<id>/server/dunya/` altında en son yazılan `proceduralmap.*.map` açılır, karolar `servers/<id>/slice-harita/` altında saklanır.
+`src/rustmaps.rs`. `servers/<id>/server/dunya/` altında en son yazılan `.map` açılır, karolar `servers/<id>/slice-harita/` altında saklanır.
 
 - Karo, yakın (`solid`) ve uzak (`far`) 3B parça adresleri Minecraft'ınkiyle aynıdır. Yalnız Rust'ta: `nobuild/{zoom}/{x}/{z}.png` (inşaat yasağı, saydam; yasak yoksa 404) ve `ground/{x}/{z}.png` (ağaçsız zemin). Adreslerde dünya hep `overworld`. `nether` ve `end` boştur.
 - Dosya yokken `Map` boş alan döner; dosya oluşunca ya da değişince (temizlik) bütün karolar `Event::Tiles` ile duyurulur, arayüz `Map`'i yeniden sormalıdır. Yarım yazılmış dosya beklenir.
@@ -67,7 +99,7 @@ Portlar:
 | Oyun, UDP | dışarı | `server.port` |
 | Sorgu, UDP | dışarı | `server.queryport`, oyun portundan sonraki ilk boş port. Oyun portuyla aynı ya da 0 verilirse sunucu kendisi RCON portunun bir fazlasını seçiyor |
 | RCON, TCP | bu bilgisayar | her açılışta boş bir port |
-| Rust+, TCP | bu bilgisayar | `+app.listenip 127.0.0.1`. `app.port -1` kapatmıyor, 1 numaralı portu herkese açıyor |
+| Rust+, TCP | hiç açılmaz; istenirse herkes | `+app.port 1-` tamamen kapatır. `-1` ise 1 numaralı portu herkese açıyor. Bkz. "Rust+" |
 
 - Sunucu adındaki `"` işareti başka ayarları değiştirebiliyor: oyun komut satırını kendisi bölüyor. Adda `'` yapılır.
 - Oyun portu doluysa `Couldn't create server on port ...`, dosyalar eksikse `Couldn't load root AssetBundle` yazıp **asılı kalır**; satır görülünce biz kapatırız.
@@ -121,7 +153,7 @@ Portlar:
 - **Zaman:** haftalık, ayın 1., 3. ve 5. haftası, ayın ilk haftası, oyunun günü (`Forced`) ya da bir kez. Gün ve saat servisin çalıştığı bilgisayarındır; yaz saatine geçişte saat yerinde kalır (`jiff`).
 - `Forced`: ayın ilk perşembesi 19.00 Londra saati (<https://wiki.facepunch.com/rust/Server-Wipe-Timer>), Türkiye'de kışın 22.00, yazın 21.00. Güncelleme çıkınca önce o kurulur. Son bir gün içinde yayımlanmış yapı kuruluysa hemen, güncelleme çıkmadıysa en çok altı saat beklenip sıfırlanır. Öteki Rust sunucuları açıksa kapatılmaz, konsola yazılıp beklenir.
 - **Kaçan sıfırlama yapılmaz.** On dakikadan geç fark edilen (bilgisayar kapalıydı) atlanır ve konsola yazılır. Zamanında fark edilip yapılamayan (yedek alınamadı, başka iş sürüyor) on dakikada bir denenir, bir saatte olmazsa atlanır.
-- **Harita:** aynı, her seferinde rastgele, ya da sırayla veya karışık bir liste (tohum + boy, `.map` adresi). Karışıkta hepsi bir kez gelmeden hiçbiri yinelenmez. `.map` adresi oyuna `server.levelurl` ile verilir; gerçek sunucuda denenmedi.
+- **Harita:** aynı, her seferinde rastgele, ya da sırayla veya karışık bir liste (tohum + boy, `.map` adresi, bu bilgisayardaki `.map`). Karışıkta hepsi bir kez gelmeden hiçbiri yinelenmez. Hazır harita sıfırlamadan hemen önce `map_intent` ile indirilip denetlenir; olmazsa dünyaya dokunulmaz. "Aynı" hazır haritayı da korur.
 - **Ek dosyalar** (`src/wipefiles.rs`): sunucunun klasörüne göre desen. `..`, mutlak yol, sürücü adı ve `**` yazılamaz, bağlar izlenmez, en çok 5000 dosya. Yedeğe girmeyen dosya, `slice*` kayıtları ve `cfg/` silinmez.
 - Aynı ana düşen planlar tek seferde yapılır; harita dünyayı silen ilk planındır.
 - 0.4'ün tek takvimi servis açılırken "Wipe takvimi" adlı plana çevrilir; tarihi, sayacı ve tohum sırası korunur.
@@ -365,7 +397,7 @@ Oyun, botların davranışını da **çalışma dizininden** okuyor: `cfg/ai/` (
 2. **Harita** (`claude/rust-map`, yeni crate `slice-rustmap`): `.map` okuyucu, 2B karo, sonra 3B arazi.
 3. **Arayüz**: ana sohbet.
 
-Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, izin listesi, Rust+ portunu isteyene açmak. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.
+Sonraki adımlar: temizlik (wipe) ve takvimi, ihbarlar, izin listesi. Gerçek oyuncuyla ve gerçek Windows'ta deneme bekliyor.
 
 ## Mac
 

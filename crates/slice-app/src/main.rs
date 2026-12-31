@@ -21,6 +21,7 @@ mod live;
 mod map;
 mod map_page;
 mod motion;
+mod options;
 mod pages;
 mod people;
 mod places;

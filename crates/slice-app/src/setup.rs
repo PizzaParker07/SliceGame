@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window, div, prelude::*, px,
 };
-use slice_proto::{Ask, Game, Software, State};
+use slice_proto::{Ask, Game, MapChoice, Software, State};
 
 use crate::{
     game::SOFTWARE,
@@ -12,6 +12,7 @@ use crate::{
     icons::icon,
     live::{Live, MEMORY, NO_STEAM, RUST_DRAFT, RUST_SIZE, RUST_SLOTS, Status, TRIAL},
     motion::{TIGHT, filled, rise},
+    options::Section,
     shell::{Field, Grab, Page, Shell},
     sound::Taps,
     ui::{AMBER, LIME, RED, bar, bold, c, ink, pill, soft, switch, tip, white},
@@ -810,7 +811,12 @@ impl Shell {
         // Rust'ta izin listesi eklenti ister.
         let guests = (server.game == Game::Minecraft)
             .then(|| self.guests_card(server.invite_only, window, cx));
-        let seed = server.seed.clone();
+        // Hazır haritanın tohumu yoktur.
+        let made = !matches!(
+            server.map,
+            Some(MapChoice::Url { .. } | MapChoice::File { .. })
+        );
+        let seed = server.seed.clone().filter(|_| made);
         let seed = seed.map(|seed| copy_row("Tohum", seed, "Tohum kopyalandı", cx));
         let invite = self.invite_card(server, cx);
         let power = self
@@ -1002,12 +1008,50 @@ impl Shell {
                         })),
                 )
             });
+        let rust = server.game == Game::Rust;
         let column = || div().flex_1().min_w_0().flex().flex_col().gap(px(16.));
-        div()
-            .id("server-settings")
+        let columns = match self.section() {
+            Section::General => [
+                column().child(power).child(left),
+                column()
+                    .child(restarts)
+                    .child(staff)
+                    .children(move_up)
+                    .children(refresh),
+            ],
+            Section::World => [
+                column()
+                    .child(self.map_card(server, window, cx))
+                    .child(self.saving_card(cx)),
+                column().children(plan),
+            ],
+            Section::Look => [
+                column().child(self.words_card(window, cx)),
+                column().child(self.preview_card(server)),
+            ],
+            Section::Access => [
+                column().child(invite),
+                column().children(guests).when(rust, |d| {
+                    d.child(self.here_card(cx))
+                        .child(self.plus_card(server, window, cx))
+                }),
+            ],
+            Section::Advanced => [
+                column().child(self.extra_card(server, window, cx)),
+                column()
+                    .when(rust, |d| d.child(self.framework_card(cx)))
+                    .child(erase),
+            ],
+        };
+        let waiting = self.restart_bar(cx).map(|bar| {
+            let place = div().absolute().left_0().right_0().bottom(px(146.));
+            place.flex().justify_center().child(bar.w(px(760.)))
+        });
+        let page = div()
+            .id(("server-settings", self.section() as usize))
             .absolute()
             .top(px(112.))
-            .bottom(px(140.))
+            .bottom(px(if waiting.is_some() { 222. } else { 140. }))
             .left_0()
             .right_0()
             .px(px(32.))
@@ -1023,16 +1067,14 @@ impl Shell {
                     .flex()
                     .items_start()
                     .gap(px(16.))
-                    .child(
-                        column()
-                            .child(power)
-                            .child(staff)
-                            .children(move_up)
-                            .children(refresh),
-                    )
-                    .child(column().children(plan).child(left).child(restarts))
-                    .child(column().child(invite).children(guests).child(erase)),
-            )
+                    .child(self.section_list(cx))
+                    .children(columns),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .child(page)
+            .children(waiting)
             .into_any_element()
     }
 }

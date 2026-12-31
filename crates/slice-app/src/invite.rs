@@ -111,6 +111,7 @@ impl Shell {
             internet: None,
             port: server.port,
             gate: Gate::Shut,
+            companion: None,
         };
         let reach = self.live.as_ref().and_then(|l| l.reach.as_ref());
         let reach = reach.unwrap_or(&empty);

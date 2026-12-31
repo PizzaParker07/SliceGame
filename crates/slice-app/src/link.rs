@@ -58,6 +58,8 @@ pub enum Layer {
 enum Want {
     Tile(TileAsk),
     Shot(ServerId, String),
+    /// Rust sunucusunun logosu (`true`) ya da kapak resmi.
+    LookPicture(ServerId, bool),
     Icon(String),
     Item(SharedString),
     /// Sunucunun bütün eşya simgeleri.
@@ -88,6 +90,7 @@ pub enum News {
     Tile(TileAsk, Result<Option<Drawn>, ()>),
     /// Yedeğin resmi.
     Shot(ServerId, String, Option<Picture>),
+    LookPicture(ServerId, bool, Option<Picture>),
     /// Eklentinin simgesi.
     Icon(String, Option<Picture>),
     /// Eşyanın simgesi.
@@ -221,6 +224,12 @@ impl Link {
                             let got = door.and_then(|door| fetch(&door, &path));
                             News::Icon(project, got.ok().flatten().map(picture))
                         }
+                        Want::LookPicture(server, logo) => {
+                            let file = if logo { "logo" } else { "banner" };
+                            let path = format!("/v1/servers/{}/{file}.png", server.0);
+                            let got = door.and_then(|door| fetch(&door, &path));
+                            News::LookPicture(server, logo, got.ok().flatten().map(picture))
+                        }
                         Want::Shot(server, backup) => {
                             let path = format!("/v1/servers/{}/backups/{backup}.png", server.0);
                             let got = door.and_then(|door| fetch(&door, &path));
@@ -284,6 +293,10 @@ impl Link {
 
     pub fn skin(&self, name: SharedString) {
         let _ = self.wants.send(Want::Skin(name));
+    }
+
+    pub fn look_picture(&self, server: ServerId, logo: bool) {
+        let _ = self.wants.send(Want::LookPicture(server, logo));
     }
 
     pub fn icon(&self, project: String) {

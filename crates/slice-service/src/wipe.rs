@@ -14,6 +14,7 @@ use crate::{
     process::Running,
     rustdeath,
     rustmaps::data_folder,
+    rustmapsource::{self, Source},
     service::{Instance, Service},
     wipefiles::{self, Goes},
     work::{Job, Kind, end_job, not_busy},
@@ -29,9 +30,9 @@ pub struct Intent {
     pub goes: Goes,
     pub seed: String,
     pub world_size: u32,
-    /// Hazır haritanın adresi.
+    /// Yeni dünyanın hazır haritası; yoksa oyun üretir.
     #[serde(default)]
-    pub url: Option<String>,
+    pub map: Option<Source>,
     /// Tarihi ilerleyecek planlar; elle yapılanda boş.
     #[serde(default)]
     pub plans: Vec<String>,
@@ -53,12 +54,15 @@ pub fn finish(instance: &Instance) -> Result<()> {
         let _ = fs::remove_file(instance.folder().join(rustdeath::FILE));
     }
     wipefiles::erase(instance.folder(), &intent.goes)?;
+    if intent.goes.world {
+        rustmapsource::tidy(instance.folder(), intent.map.as_ref());
+    }
     {
         let mut data = instance.lock();
         if intent.goes.world {
             data.record.seed = Some(intent.seed);
             data.record.world_size = Some(intent.world_size);
-            data.record.level_url = intent.url;
+            data.record.map = intent.map;
         }
         let now = files::now_ms();
         for planned in &mut data.record.wipe_plans {
@@ -87,24 +91,37 @@ impl Service {
             return Err("Sıfırlama yalnızca Rust sunucularında var.".into());
         }
         let record = instance.lock().record.clone();
-        let seed_given = seed;
+        // Hazır harita, yeni bir tohum ya da boy istenmedikçe kalır.
+        let map = record
+            .map
+            .clone()
+            .filter(|_| seed.is_none() && world_size.is_none());
         let seed = match seed.map(str::trim) {
             None => record.seed.clone(),
             Some("") => None,
             Some(seed) => Some(seed.to_owned()),
         };
-        let (seed, world_size) =
-            facepunch::land(seed.as_deref(), world_size.or(record.world_size))?;
-        let same = seed_given.is_none();
+        let (seed, world_size) = match &map {
+            // Hazır haritanın boyu üretilenlerin sınırlarına uymayabilir.
+            Some(_) => (
+                seed.unwrap_or_default(),
+                record.world_size.unwrap_or(facepunch::USUAL_SIZE),
+            ),
+            None => {
+                let size = world_size.or(record.world_size);
+                let (seed, size) = facepunch::land(seed.as_deref(), size)?;
+                (seed.to_string(), size)
+            }
+        };
         let intent = Intent {
             goes: Goes {
                 world: true,
                 blueprints,
                 ..Goes::default()
             },
-            seed: seed.to_string(),
+            seed,
             world_size,
-            url: record.level_url.filter(|_| same),
+            map,
             plans: Vec::new(),
             due: None,
         };

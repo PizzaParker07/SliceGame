@@ -28,7 +28,7 @@ use crate::{
     live::{Live, MEMORY, NO_STEAM, RUST_SIZE, RUST_SLOTS, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
     motion::{self, LIVELY},
-    people,
+    options, people,
     power::Power,
     setup::state_word,
     sound::Taps,
@@ -109,6 +109,13 @@ pub enum Field {
     /// Listeye eklenecek harita ve ek dosya.
     WipeMap,
     WipeFile,
+    Logo,
+    /// Rust'ta yeni haritanın adresi ve tohumu.
+    MapUrl,
+    MapSeed,
+    PlusPort,
+    /// Ek başlangıç parametreleri.
+    Extra,
 }
 
 /// Fareyle sürüklenen şey.
@@ -178,6 +185,12 @@ pub struct Shell {
     /// Rust güncellemesi onay bekliyor.
     pub refreshing: bool,
     pub wipe_draft: wipe::Draft,
+    pub section: options::Section,
+    pub map_draft: options::MapDraft,
+    /// Ek parametreler kaydedilemediyse nedeni.
+    pub extra_wrong: Option<SharedString>,
+    /// Logo ve kapak resmi.
+    pub previews: [options::Preview; 2],
     /// Verilecek yetki.
     pub staff_role: Role,
     /// Getirilen her dosyanın ve bakışın numarası.
@@ -234,8 +247,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 19],
-    focus: [FocusHandle; 19],
+    pub texts: [String; 24],
+    focus: [FocusHandle; 24],
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
     pub clock: u32,
@@ -317,6 +330,10 @@ impl Shell {
             erasing: false,
             refreshing: false,
             wipe_draft: Default::default(),
+            section: Default::default(),
+            map_draft: Default::default(),
+            extra_wrong: None,
+            previews: Default::default(),
             staff_role: Role::Owner,
             turn_file: 0,
             notice: None,
@@ -650,8 +667,24 @@ impl Shell {
                             self.create_server();
                         }
                     }
-                    Field::About | Field::Website | Field::Banner => {
+                    Field::About
+                    | Field::Website
+                    | Field::Banner
+                    | Field::Logo
+                    | Field::MapSeed => {
                         self.texts[field as usize] = text;
+                    }
+                    Field::MapUrl => {
+                        self.texts[field as usize] = text;
+                        self.check_map();
+                    }
+                    Field::PlusPort => {
+                        self.texts[field as usize] = text;
+                        self.save_plus_port();
+                    }
+                    Field::Extra => {
+                        self.texts[field as usize] = text;
+                        self.save_extra();
                     }
                     Field::Item => self.texts[field as usize] = text,
                     Field::WipeName
@@ -1650,7 +1683,7 @@ impl Render for Shell {
             Page::Backups if live => self.real_backups_page(cx),
             Page::Settings if self.wipes_open() => self.wipes_page(window, cx),
             Page::Settings if self.on_rust() && self.live.as_ref().is_some_and(|l| l.game_tab) => {
-                self.rust_game_page(window, cx)
+                self.rust_game_page(cx)
             }
             Page::Settings if self.live.as_ref().is_some_and(|l| l.game_tab) => self.game_page(cx),
             Page::Settings if live => self.server_page(window, cx),

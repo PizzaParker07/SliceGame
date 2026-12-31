@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slice_proto::{WipeGroup, WipeKind};
 
-use crate::{Result, backup, rustmaps::data_folder};
+use crate::{Result, backup, rustmaps::data_folder, rustmapsource};
 
 /// Haritayla birlikte anlamını yitirenler. Günlük dosyaları (`-wal`) da bu adlarla başlar.
 const WORLD: [&str; 4] = [
@@ -66,9 +66,9 @@ impl Goes {
 
     fn kind(&self, name: &str) -> Option<WipeKind> {
         let world = WORLD.iter().any(|start| name.starts_with(start))
-            // Elle konmuş haritanın kaydı `proceduralmap` ile başlamaz.
-            || name.ends_with(".sav")
-            || name.contains(".sav.");
+            // Hazır haritanınkiler `proceduralmap` ile başlamaz.
+            || [".sav", ".map", ".navmesh"].iter().any(|end| name.ends_with(end))
+            || [".sav.", "_occlusion_", "_oceanpatrol_"].iter().any(|part| name.contains(part));
         if world {
             return self.world.then_some(WipeKind::World);
         }
@@ -212,7 +212,10 @@ fn parts(pattern: &str) -> Result<Vec<&str>> {
 /// Yedeğe girmeyen ya da sunucunun kendi kaydı olan dosya silinmez.
 fn protected(parts: &[&str]) -> bool {
     let own = parts[0].to_lowercase().starts_with("slice");
-    own || backup::skipped(parts) || matches!(parts, ["server", _, "cfg", ..])
+    // Hazır haritanın kopyası `harita/` içinde durur.
+    own || parts[0].eq_ignore_ascii_case(rustmapsource::FOLDER)
+        || backup::skipped(parts)
+        || matches!(parts, ["server", _, "cfg", ..])
 }
 
 fn search(folder: &Path, pattern: &str, found: &mut Vec<Doomed>, looked: &mut usize) -> Result<()> {

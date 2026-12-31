@@ -520,7 +520,9 @@ async fn it_opens_obeys_and_saves_before_closing() {
     assert_eq!(value("+server.maxplayers"), "20");
     assert!(value("+server.identity").ends_with("dunya"));
     assert_eq!(value("+rcon.ip"), "127.0.0.1");
-    assert_eq!(value("+app.listenip"), "127.0.0.1");
+    // Rust+ istenmedikçe portu hiç açılmaz.
+    assert_eq!(value("+app.port"), "1-");
+    assert!(!args.contains(&"+app.listenip"));
     assert_eq!(value("+server.autouploadmap"), "false");
     assert_eq!(value("+server.autouploadmapimages"), "false");
     assert_eq!(value("+server.port"), b.view(&id).port.to_string());
@@ -2058,10 +2060,13 @@ impl Bench {
 async fn settings_are_applied_at_once_and_survive_a_restart() {
     let mut b = bench(|_| {}).await;
     let id = b.installed("Köy", "").await;
+    let port = b.view(&id).port + 67;
     assert_eq!(
         b.settings(&id).await,
         RustSettings {
             only_here: Some(false),
+            rust_plus: Some(false),
+            rust_plus_port: Some(port),
             ..RustSettings::default()
         },
         "hiç açılmadı"
@@ -2848,4 +2853,266 @@ async fn a_players_things_are_seen_and_changed() {
     assert_eq!(b.stop(&id).await, State::Stopped);
     // Uçsuz sunucuda açık söylenir.
     assert!(b.service.answer(inventory(ALI)).await.is_err());
+}
+
+/// Yalnız istenince açılır; modemde kendi kapısı vardır, oyununkini bozmaz.
+#[tokio::test]
+async fn rust_plus_opens_only_when_asked() {
+    let router = modem::Modem::new("88.230.1.2").await;
+    let net = modem::network(vec![router.page.clone()]).await;
+    let mut b = bench(|config| {
+        config.net = net;
+        config.local_only = false;
+    })
+    .await;
+    tokio::spawn(b.service.clone().keep_gates());
+    let id = b.installed("Köy", "").await;
+    let reach = async |b: &Bench| {
+        let server = id.clone();
+        let ask_router = false;
+        match b.service.answer(Ask::Reach { server, ask_router }).await {
+            Ok(Reply::Reach { reach }) => reach,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(reach(&b).await.companion, None);
+    let set = |change| Ask::SetRust {
+        server: id.clone(),
+        change,
+    };
+    let port = {
+        let free = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let on = RustSettings {
+        rust_plus: Some(true),
+        rust_plus_port: Some(port),
+        ..RustSettings::default()
+    };
+    b.service.answer(set(on)).await.unwrap();
+    let server = id.clone();
+    let gate = Ask::OpenGate { server, on: true };
+    b.service.answer(gate).await.unwrap();
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let args = b.read(&id, "args.txt");
+    assert!(args.contains(&format!("+app.listenip\n0.0.0.0\n+app.port\n{port}\n")));
+    let mut last = None;
+    for _ in 0..200 {
+        last = reach(&b).await.companion;
+        if last.as_ref().is_some_and(|c| c.gate == Gate::Open) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let last = last.unwrap();
+    assert_eq!((last.port, last.gate), (port, Gate::Open));
+    let rules = router.rules();
+    assert_eq!(rules.len(), 3);
+    assert!(rules.iter().any(|r| r.port == port && r.kind == "TCP"));
+
+    // Kapatmak yeniden başlatmayı bekler.
+    let off = RustSettings {
+        rust_plus: Some(false),
+        ..RustSettings::default()
+    };
+    b.service.answer(set(off)).await.unwrap();
+    let server = id.clone();
+    let Ok(Reply::RustSettings { restart, .. }) =
+        b.service.answer(Ask::RustSettings { server }).await
+    else {
+        panic!()
+    };
+    assert!(restart);
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+#[tokio::test]
+async fn extra_parameters_reach_the_game_but_not_ours() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let ask = |extra: &str| Ask::Configure {
+        server: id.clone(),
+        change: Change {
+            extra: Some(extra.into()),
+            ..Change::default()
+        },
+    };
+    let refused = b.service.answer(ask("+rcon.ip 0.0.0.0")).await.unwrap_err();
+    assert!(refused.contains("+rcon.ip"), "{refused}");
+    assert_eq!(b.view(&id).extra, "");
+    let good = "+server.tickrate 20 +server.motd \"hoş geldin\"";
+    b.service.answer(ask(good)).await.unwrap();
+    assert_eq!(b.view(&id).extra, good);
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let args = b.read(&id, "args.txt");
+    assert!(
+        args.ends_with("+server.tickrate\n20\n+server.motd\nhoş geldin"),
+        "{args}"
+    );
+    b.service.answer(ask("")).await.unwrap();
+    let server = id.clone();
+    let settings = b.service.answer(Ask::RustSettings { server }).await;
+    assert!(matches!(
+        settings,
+        Ok(Reply::RustSettings { restart: true, .. })
+    ));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+}
+
+#[tokio::test]
+async fn a_ready_map_replaces_the_world() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    let data = b.folder(&id).join("server/dunya");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("proceduralmap.1500.12345.291.map"), "eski").unwrap();
+
+    let place = |name: &str| b.home.0.join(name).to_str().unwrap().to_owned();
+    let (good, bad) = (place("Köyün Haritası.map"), place("bozuk.map"));
+    fs::write(&good, synth::Synth::default().file()).unwrap();
+    fs::write(&bad, "<html>").unwrap();
+    let set = |map| Ask::SetMap {
+        server: id.clone(),
+        map,
+        blueprints: false,
+    };
+    // Bozuk harita dünyaya dokunmadan geri çevrilir; evdeki adresi oyuncular açamaz.
+    let file = |path: &str| MapChoice::File { path: path.into() };
+    assert!(b.service.answer(set(file(&bad))).await.is_err());
+    let url = "http://192.168.1.4/koy.map".into();
+    let refused = b
+        .service
+        .answer(set(MapChoice::Url { url }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("herkese açık"), "{refused}");
+    assert!(data.join("proceduralmap.1500.12345.291.map").exists());
+
+    let map = file(&good);
+    let Ok(Reply::MapCheck { check }) = b.service.answer(Ask::CheckMap { map }).await else {
+        panic!()
+    };
+    assert_eq!(check.name, "Köyün Haritası.map");
+    b.service.answer(set(file(&good))).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(b.backups(&id).await[0].reason, BackupReason::BeforeWipe);
+    assert!(!data.join("proceduralmap.1500.12345.291.map").exists());
+    let view = b.view(&id);
+    assert_eq!(view.map, Some(file("Köyün Haritası.map")));
+    assert_eq!(view.world_size, Some(check.size));
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    let args = b.read(&id, "args.txt");
+    let after = args.split("+server.levelurl\n").nth(1).unwrap();
+    let url = after.lines().next().unwrap();
+    assert!(
+        url.starts_with("file:///") && url.ends_with(".map"),
+        "{url}"
+    );
+    assert!(!args.contains("+server.seed") && !args.contains("+server.worldsize"));
+    assert_eq!(b.stop(&id).await, State::Stopped);
+
+    // Aynı haritayla sıfırlamak onu korur, yeni tohum istemek bırakır.
+    let wipe = |seed: Option<&str>| Ask::Wipe {
+        server: id.clone(),
+        blueprints: false,
+        seed: seed.map(Into::into),
+        world_size: None,
+    };
+    b.service.answer(wipe(None)).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(b.view(&id).map, Some(file("Köyün Haritası.map")));
+    let made = MapChoice::Made {
+        seed: Some(7),
+        size: 2000,
+    };
+    b.service.answer(set(made.clone())).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(b.view(&id).map, Some(made));
+    assert_eq!(
+        fs::read_dir(b.folder(&id).join("harita")).unwrap().count(),
+        0
+    );
+
+    // Yedekten dönünce hazır harita da geri gelir.
+    let old = b.backups(&id).await;
+    let old = old.iter().max_by_key(|backup| backup.made_ms).unwrap();
+    let ask = Ask::Restore {
+        server: id.clone(),
+        backup: old.id.clone(),
+    };
+    b.service.answer(ask).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(b.view(&id).map, Some(file("Köyün Haritası.map")));
+    assert_eq!(
+        fs::read_dir(b.folder(&id).join("harita")).unwrap().count(),
+        1
+    );
+}
+
+/// Sırada hazır harita: önce o gelir, sonra üretilen. Harita bulunamazsa dünyaya dokunulmaz.
+#[tokio::test]
+async fn a_ready_map_takes_its_turn() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let old = b
+        .data(&id, &["proceduralmap.1500.12345.291.map"])
+        .join("proceduralmap.1500.12345.291.map");
+    let ready = b.home.0.join("Ada.map");
+    let made = MapChoice::Made {
+        seed: Some(7),
+        size: 2000,
+    };
+    let list = |first| WipePlan {
+        maps: WipeMaps::List {
+            maps: vec![first, made.clone()],
+            shuffle: false,
+        },
+        ..plan(WipeEvery::Weekly)
+    };
+    let home = "http://192.168.1.4/koy.map".into();
+    assert!(
+        b.save_wipe(&id, list(MapChoice::Url { url: home }))
+            .await
+            .is_err()
+    );
+    let near = "Ada.map".into();
+    assert!(
+        b.save_wipe(&id, list(MapChoice::File { path: near }))
+            .await
+            .is_err()
+    );
+    let path = ready.to_str().unwrap().to_owned();
+    b.save_wipe(&id, list(MapChoice::File { path }))
+        .await
+        .unwrap();
+
+    let at = b.wipe_at(&id);
+    b.service.wipe_due(at).await;
+    b.line(&id, "yeniden denenecek").await;
+    assert!(old.exists());
+    assert!(b.backups(&id).await.is_empty());
+    assert_eq!(b.wipe_at(&id), at);
+
+    fs::write(&ready, synth::Synth::default().file()).unwrap();
+    let run = Ask::RunWipe {
+        server: id.clone(),
+        wipe: b.view(&id).wipes[0].plan.id.clone(),
+    };
+    b.service.answer(run.clone()).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert!(!old.exists());
+    let name = "Ada.map".into();
+    assert_eq!(b.view(&id).map, Some(MapChoice::File { path: name }));
+    assert_eq!(b.view(&id).wipes[0].outlook.map, Some(made.clone()));
+
+    let data = b.data(
+        &id,
+        &["Ada_12.map", "Ada_12.navmesh", "Ada_12_occlusion_3.dat"],
+    );
+    b.service.answer(run).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert_eq!(fs::read_dir(data).unwrap().count(), 0);
+    assert_eq!(b.view(&id).map, Some(made));
 }

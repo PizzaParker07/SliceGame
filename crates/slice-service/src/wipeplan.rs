@@ -6,6 +6,7 @@
 //! Zamanı bilgisayar kapalıyken geçen sıfırlama sonradan yapılmaz: oyuncular o saati bilmez.
 
 use std::{
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -26,12 +27,14 @@ use crate::{
     files::{now_ms, random_hex},
     process::Running,
     restart::words,
+    rustmapsource,
     service::{Instance, Record, Service},
     steam,
     wipe::Intent,
     wipefiles::{self, Goes},
 };
 
+const LATER: &str = "Zamanı gelen sıfırlama yapılamadı, yeniden denenecek: ";
 const TICK: Duration = Duration::from_secs(10);
 const MINUTE: u64 = 60 * 1000;
 const HOUR: u64 = 60 * MINUTE;
@@ -104,6 +107,8 @@ pub struct Wiping {
     /// Öteki sunucuların beklendiği söylendi.
     held: bool,
     updating: bool,
+    /// Hazır harita iniyor.
+    fetching: bool,
 }
 
 impl OldPlan {
@@ -222,17 +227,11 @@ impl Planned {
             next_ms.push(at);
         }
         let map = self.plan.parts.world.then(|| {
-            let size = record.world_size.unwrap_or(facepunch::USUAL_SIZE);
+            let size = made_size(record);
             match self.map() {
                 Some(MapChoice::Made { seed, size: 0 }) => MapChoice::Made { seed, size },
                 Some(map) => map,
-                None => match &record.level_url {
-                    Some(url) => MapChoice::Url { url: url.clone() },
-                    None => MapChoice::Made {
-                        seed: record.seed.as_deref().and_then(|seed| seed.parse().ok()),
-                        size,
-                    },
-                },
+                None => rustmapsource::shown(record),
             }
         });
         WipeOutlook {
@@ -396,7 +395,7 @@ fn checked(mut plan: WipePlan) -> Result<WipePlan> {
             if parts.world && maps.is_empty() || maps.len() > MAPS {
                 return Err(format!("Listede 1 ile {MAPS} arasında harita olmalı."));
             }
-            maps.iter().try_for_each(check_map)?;
+            maps.iter().try_for_each(check_choice)?;
         }
     }
     if plan.warn.len() > 10 || plan.warn.iter().any(|n| !(1..=EARLIEST).contains(n)) {
@@ -407,59 +406,55 @@ fn checked(mut plan: WipePlan) -> Result<WipePlan> {
     Ok(plan)
 }
 
-fn check_map(map: &MapChoice) -> Result<()> {
+/// Yazılışına bakar; hazır haritanın içi sıfırlamadan hemen önce denetlenir.
+fn check_choice(map: &MapChoice) -> Result<()> {
     match map {
         MapChoice::Made { seed, size } => {
             let seed = seed.map(|seed| seed.to_string());
             facepunch::land(seed.as_deref(), Some(*size)).map(drop)
         }
-        MapChoice::Url { url } => {
-            let web = url.starts_with("https://") || url.starts_with("http://");
-            let odd = |c: char| c.is_whitespace() || c.is_control() || c == '"';
-            let file = url.split(['?', '#']).next().unwrap_or_default();
-            if !web || url.contains(odd) || url.len() > 500 || !file.ends_with(".map") {
-                return Err(
-                    "Harita adresi http:// ya da https:// ile başlamalı ve .map ile bitmeli."
-                        .into(),
-                );
+        MapChoice::Url { url } => rustmapsource::check_address(url),
+        MapChoice::File { path } => {
+            let path = Path::new(path);
+            let map = (path.extension()).is_some_and(|end| end.eq_ignore_ascii_case("map"));
+            if !path.is_absolute() || !map {
+                return Err("Harita, bu bilgisayardaki bir .map dosyası olmalı.".into());
             }
             Ok(())
         }
     }
 }
 
-/// Aynı anda yapılacak planların toplam işi. Harita, dünyayı silen ilk planındır.
-fn intent(record: &Record, group: &[&Planned]) -> Result<Intent> {
+/// Aynı anda yapılacak planların toplam işi ve gelecek harita; `None`: harita kalır. Harita,
+/// dünyayı silen ilk planındır.
+fn intent(record: &Record, group: &[&Planned]) -> (Intent, Option<MapChoice>) {
     let mut goes = Goes::default();
     for planned in group {
         goes.join(planned.goes());
     }
     let world = group.iter().find(|p| p.plan.parts.world);
-    let map = world.and_then(|p| p.map());
-    let mut url = None;
-    let (seed, size) = match map {
-        Some(MapChoice::Made { seed, size }) => {
-            let seed = seed.map(|seed| seed.to_string());
-            let size = Some(size).filter(|size| *size > 0).or(record.world_size);
-            facepunch::land(seed.as_deref(), size)?
-        }
-        Some(MapChoice::Url { url: from }) => {
-            url = Some(from);
-            facepunch::land(record.seed.as_deref(), record.world_size)?
-        }
-        None => {
-            url.clone_from(&record.level_url);
-            facepunch::land(record.seed.as_deref(), record.world_size)?
-        }
-    };
-    Ok(Intent {
+    let map = world.and_then(|p| p.map()).map(|map| match map {
+        MapChoice::Made { seed, size: 0 } => MapChoice::Made {
+            seed,
+            size: made_size(record),
+        },
+        map => map,
+    });
+    let intent = Intent {
         goes,
-        seed: seed.to_string(),
-        world_size: size,
-        url,
+        seed: record.seed.clone().unwrap_or_default(),
+        world_size: record.world_size.unwrap_or(facepunch::USUAL_SIZE),
+        map: record.map.clone(),
         plans: group.iter().map(|p| p.plan.id.clone()).collect(),
         due: None,
-    })
+    };
+    (intent, map)
+}
+
+/// Şimdiki boy; hazır haritanınki üretilemeyecek kadar küçük ya da büyükse sınıra çekilir.
+fn made_size(record: &Record) -> u32 {
+    let size = record.world_size.unwrap_or(facepunch::USUAL_SIZE);
+    size.clamp(*facepunch::SIZES.start(), *facepunch::SIZES.end())
 }
 
 /// "24 saat", "10 dakika"
@@ -500,6 +495,17 @@ fn keep(instance: &Instance, data: &mut crate::service::Data) -> Result<()> {
     let state = data.state.clone();
     instance.set(data, state);
     Ok(())
+}
+
+/// Zamanı gelenler, önce gelen önde: sunucu ikinci kez kapanmasın diye birlikte yapılır.
+fn due_plans(record: &Record, now: u64) -> Vec<Planned> {
+    let due = record.wipe_plans.iter();
+    let mut due: Vec<Planned> = due
+        .filter(|p| p.at.is_some_and(|at| at <= now))
+        .cloned()
+        .collect();
+    due.sort_by_key(|p| p.at);
+    due
 }
 
 /// Zamanı kaçanları sıradaki tarihe geçirir.
@@ -626,21 +632,39 @@ impl Service {
     }
 
     /// Planı şimdi yapar.
-    pub(crate) fn run_wipe(&self, server: &ServerId, id: &str) -> Result<Reply> {
+    pub(crate) async fn run_wipe(&self, server: &ServerId, id: &str) -> Result<Reply> {
         self.not_closing()?;
         let instance = self.wipe_home(server)?;
-        let intent = {
+        let (intent, map) = {
             let data = instance.lock();
             let planned = data.record.wipe_plans.iter().find(|p| p.plan.id == id);
-            intent(&data.record, &[planned.ok_or("Bu plan silinmiş.")?])?
+            intent(&data.record, &[planned.ok_or("Bu plan silinmiş.")?])
         };
         if intent.goes.nothing() {
             return Err(
                 "Bu plan bu sefer bir şey silmiyor: öğrenilen planların sırası gelmedi.".into(),
             );
         }
+        let intent = self.with_map(&instance, intent, map).await?;
         self.begin_wipe(&instance, intent)?;
         Ok(Reply::Done)
+    }
+
+    /// Yeni haritayı hazırlar; hazır harita indirilip denetlenir. Olmazsa sıfırlama da olmaz.
+    async fn with_map(
+        &self,
+        instance: &Instance,
+        intent: Intent,
+        map: Option<MapChoice>,
+    ) -> Result<Intent> {
+        let Some(map) = map else { return Ok(intent) };
+        let new = self.map_intent(instance, map, false).await?;
+        Ok(Intent {
+            seed: new.seed,
+            world_size: new.world_size,
+            map: new.map,
+            ..intent
+        })
     }
 
     /// Yalnızca bakar ve sayar.
@@ -709,8 +733,7 @@ impl Service {
             }
             if let Err(e) = self.planned_wipe(&instance, at, now).await {
                 instance.lock().wiping.tried = Some(Instant::now());
-                let text = format!("Zamanı gelen sıfırlama yapılamadı, yeniden denenecek: {e}");
-                instance.say(LineKind::Warn, text);
+                instance.say(LineKind::Warn, format!("{LATER}{e}"));
             }
         }
     }
@@ -756,7 +779,7 @@ impl Service {
                 }
                 _ => false,
             };
-            let working = data.busy.is_some() || data.wiping.updating;
+            let working = data.busy.is_some() || data.wiping.updating || data.wiping.fetching;
             let seen = data.wiping.began == Some(at);
             let most = PATIENCE + if forced { LATE_UPDATE } else { 0 };
             if !seen && late > GRACE || seen && late > most && !working {
@@ -765,7 +788,7 @@ impl Service {
             }
             data.wiping.began = Some(at);
             let tried = data.wiping.tried.is_some_and(|at| at.elapsed() < RETRY);
-            if !resting || data.busy.is_some() || tried {
+            if !resting || data.busy.is_some() || data.wiping.fetching || tried {
                 return Ok(());
             }
             forced
@@ -773,17 +796,12 @@ impl Service {
         if forced && !self.forced_update_done(instance, late).await? {
             return Ok(());
         }
-        let intent = {
+        let (group, intent, map) = {
             let data = instance.lock();
-            // Zamanı gelmiş öteki planlar için sunucu ikinci kez kapanmasın.
-            let due = data.record.wipe_plans.iter();
-            let due = due.filter(|p| p.at.is_some_and(|other| other <= now));
-            let mut group: Vec<&Planned> = due.collect();
-            group.sort_by_key(|p| p.at);
-            Intent {
-                due: Some(at),
-                ..intent(&data.record, &group)?
-            }
+            let group = due_plans(&data.record, now);
+            let (intent, map) = intent(&data.record, &group.iter().collect::<Vec<_>>());
+            let due = Some(at);
+            (group, Intent { due, ..intent }, map)
         };
         if intent.goes.nothing() {
             // Yalnız öğrenilen planları silen planın sırası gelmedi: sayılır, sunucuya dokunulmaz.
@@ -797,7 +815,34 @@ impl Service {
         }
         // Olmazsa (yedek alınamadı gibi) her turda yeniden başlamasın.
         instance.lock().wiping.tried = Some(Instant::now());
-        self.begin_wipe(instance, intent)
+        if map
+            .as_ref()
+            .is_none_or(|map| matches!(map, MapChoice::Made { .. }))
+        {
+            let intent = self.with_map(instance, intent, map).await?;
+            return self.begin_wipe(instance, intent);
+        }
+        // İnme uzun sürebilir; öteki sunucuların saati beklemesin.
+        instance.lock().wiping.fetching = true;
+        let (service, instance) = (self.clone(), instance.clone());
+        tokio::spawn(async move {
+            let ready = service.with_map(&instance, intent, map).await;
+            let result = {
+                let mut data = instance.lock();
+                data.wiping.fetching = false;
+                data.wiping.tried = Some(Instant::now());
+                // Bu arada plan değişti, silindi ya da atlandıysa eskisi yapılmaz.
+                if due_plans(&data.record, now) != group {
+                    data.wiping.tried = None;
+                    return;
+                }
+                ready
+            };
+            if let Err(e) = result.and_then(|intent| service.begin_wipe(&instance, intent)) {
+                instance.say(LineKind::Warn, format!("{LATER}{e}"));
+            }
+        });
+        Ok(())
     }
 
     /// Zorunlu güncelleme kuruldu mu? Çıktıysa kurar; bunun için sunucuyu kapatır.
@@ -1034,43 +1079,43 @@ mod tests {
         });
         let mut seen = Vec::new();
         for _ in 0..4 {
-            let intent = intent(&record, &[&one]).unwrap();
+            let (intent, map) = intent(&record, &[&one]);
             let outlook = one.outlook(&record);
             assert_eq!(
                 outlook.blueprints, intent.goes.blueprints,
                 "söylenen yapılır"
             );
-            seen.push((
-                intent.seed,
-                intent.world_size,
-                intent.url.is_some(),
-                intent.goes.blueprints,
-            ));
+            assert_eq!(outlook.map, map);
+            seen.push((map.unwrap(), intent.goes.blueprints));
             one.carried_out(0, None);
         }
+        let url = "https://a.b/ada.map".into();
         let wanted = [
-            ("1", 3000, false, false),
-            ("2", 4000, false, false),
-            ("9", 2000, true, true),
-            ("1", 3000, false, false),
+            (made(1, 3000), false),
+            (made(2, 4000), false),
+            (MapChoice::Url { url }, true),
+            (made(1, 3000), false),
         ];
-        let wanted = wanted.map(|(seed, size, url, prints)| (seed.to_owned(), size, url, prints));
         assert_eq!(seen, wanted);
 
         // Boy verilmemişse aynı kalır, tohum o an seçilir.
         one.plan.maps = WipeMaps::Random { size: None };
-        assert_eq!(
-            one.outlook(&record).map,
-            Some(MapChoice::Made {
-                seed: None,
-                size: 2000
-            })
-        );
-        let random = intent(&record, &[&one]).unwrap();
-        assert_eq!((random.world_size, random.url), (2000, None));
+        let mut record = record;
+        for (now, size) in [(2000, 2000), (8000, 6000)] {
+            record.world_size = Some(now);
+            let random = Some(MapChoice::Made { seed: None, size });
+            assert_eq!(one.outlook(&record).map, random);
+            assert_eq!(intent(&record, &[&one]).1, random);
+        }
+        // Aynı kalan hazır harita üretilene dönmez.
+        record.map = Some(rustmapsource::Source::Url("https://a.b/ada.map".into()));
         one.plan.maps = WipeMaps::Same;
-        assert_eq!(intent(&record, &[&one]).unwrap().seed, "9");
-        assert_eq!(one.outlook(&record).map, Some(made(9, 2000)));
+        let (same, map) = intent(&record, &[&one]);
+        assert_eq!((map, same.map), (None, record.map.clone()));
+        assert!(matches!(
+            one.outlook(&record).map,
+            Some(MapChoice::Url { .. })
+        ));
     }
 
     #[test]
@@ -1116,14 +1161,13 @@ mod tests {
             maps: WipeMaps::Random { size: Some(6000) },
             ..plan(WipeEvery::Monthly)
         });
-        let both = intent(&record, &[&small, &world]).unwrap();
+        let (both, map) = intent(&record, &[&small, &world]);
         assert!(both.goes.world && both.goes.blueprints && both.goes.extra.len() == 1);
-        assert_eq!((&*both.seed, both.world_size), ("5", 1000));
+        assert_eq!(map, Some(made(5, 1000)));
         assert_eq!(both.plans, ["b", "a"]);
         assert_eq!(small.outlook(&record).map, None);
         // Dünyayı silmeyen plan haritayı değiştirmez.
-        let small = intent(&record, &[&small]).unwrap();
-        assert_eq!((&*small.seed, small.world_size), ("9", 2000));
+        assert_eq!(intent(&record, &[&small]).1, None);
     }
 
     #[test]
@@ -1141,8 +1185,8 @@ mod tests {
         assert_eq!(one.plan.when.minute, 30);
         assert_eq!(one.plan.when.every, WipeEvery::Biweekly);
         // Sıradaki tohum ve silme sırası eskisiyle aynı: dördüncüde planlar da.
-        let next = intent(&record, &[one]).unwrap();
-        assert_eq!((&*next.seed, next.world_size), ("22", 2000));
+        let (next, map) = intent(&record, &[one]);
+        assert_eq!(map, Some(made(22, 2000)));
         assert!(next.goes.blueprints);
         assert_eq!(checked(one.plan.clone()).unwrap(), one.plan);
         // Yazılıp yeniden okununca ikiye katlanmaz.
@@ -1221,17 +1265,17 @@ mod tests {
         }
         for url in [
             "ftp://a/b.map",
-            "https://a/b.zip",
-            "https://a/b c.map",
-            "https://a/b.map\"",
+            "http://192.168.1.4/b.map",
+            "https://a.b/b c.map",
+            "https://a.b/b.map\"",
         ] {
             assert!(
-                check_map(&MapChoice::Url { url: url.into() }).is_err(),
+                check_choice(&MapChoice::Url { url: url.into() }).is_err(),
                 "{url}"
             );
         }
-        let url = "https://a/b.map?dl=1".into();
-        assert!(check_map(&MapChoice::Url { url }).is_ok());
+        let url = "https://a.b/b.map?dl=1".into();
+        assert!(check_choice(&MapChoice::Url { url }).is_ok());
     }
 
     #[test]

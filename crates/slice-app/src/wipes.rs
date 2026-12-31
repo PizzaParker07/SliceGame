@@ -4,13 +4,13 @@
 //! sayılar, tarihler ve hatalar oradan gelir.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, PathPromptOptions, SharedString, Stateful,
+    Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, ToSpan, Zoned, civil::Date, tz::TimeZone};
 use slice_proto::{
-    Ask, MapChoice, Server, WipeEvery, WipeGroup, WipeKind, WipeMaps, WipeOutlook, WipeParts,
-    WipePlan, WipePreview, WipeState, WipeWhen,
+    Ask, MapCheck, MapChoice, Server, WipeEvery, WipeGroup, WipeKind, WipeMaps, WipeOutlook,
+    WipeParts, WipePlan, WipePreview, WipeState, WipeWhen,
 };
 
 use crate::{
@@ -196,6 +196,10 @@ fn map_name(map: &MapChoice) -> String {
         MapChoice::Url { url } => {
             let file = url.split(['?', '#']).next().unwrap_or(url);
             file.rsplit('/').next().unwrap_or(file).to_owned()
+        }
+        MapChoice::File { path } => {
+            let file = path.rsplit(['/', '\\']).next();
+            file.unwrap_or(path).to_owned()
         }
     }
 }
@@ -567,18 +571,62 @@ impl Shell {
         match typed_map(self.text(Field::WipeMap), size) {
             Ok(map) => {
                 self.take_text(Field::WipeMap);
-                self.change_draft(|draft| {
-                    if let WipeMaps::List { maps, .. } = &mut draft.plan.maps {
-                        maps.push(map);
-                    }
-                });
-                sound::play(Sound::On);
+                self.put_map(map);
             }
             Err(why) => {
                 self.tell(why);
                 sound::play(Sound::Fail);
             }
         }
+    }
+
+    /// Hazır harita listeye girmeden indirilip denetlenir: hata wipe gecesi çıkmasın.
+    fn put_map(&mut self, map: MapChoice) {
+        if matches!(map, MapChoice::Made { .. }) {
+            self.list_map(map);
+            return;
+        }
+        if let Some(live) = &mut self.live {
+            let ask = Ask::CheckMap { map: map.clone() };
+            live.ask(ask, Wait::WipeMap(map));
+            self.tell("Harita denetleniyor");
+        }
+    }
+
+    pub fn wipe_map_ready(&mut self, map: MapChoice, check: &MapCheck) {
+        self.tell(format!("{} eklendi, {} metre", check.name, check.size));
+        self.list_map(map);
+    }
+
+    fn list_map(&mut self, map: MapChoice) {
+        self.change_draft(|draft| {
+            if let WipeMaps::List { maps, .. } = &mut draft.plan.maps {
+                maps.push(map);
+            }
+        });
+        sound::play(Sound::On);
+    }
+
+    fn pick_wipe_map(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Haritayı seç".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match paths.first().and_then(|path| path.to_str()) {
+                    Some(path) => this.put_map(MapChoice::File { path: path.into() }),
+                    None => this.tell("Dosyanın adı okunamıyor"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn add_file(&mut self) {
@@ -1526,7 +1574,11 @@ impl Shell {
                                 this.add_map();
                                 cx.notify();
                             },
-                        ))),
+                        )))
+                        .child(
+                            calm("wipe-pick-map", "Dosya")
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_wipe_map(cx))),
+                        ),
                 )
                 .child(soft(
                     14.5,
