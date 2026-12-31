@@ -5,6 +5,8 @@ use gpui::{
     PinchEvent, ScrollEvent, SharedString, canvas, div, point, prelude::*, px,
 };
 
+use slice_proto::AlarmKind;
+
 use crate::{
     data::DIMS,
     icons::icon,
@@ -35,6 +37,8 @@ impl Shell {
                     // Boş yere tıklayınca kart kapanır.
                     if matches!(this.grab.take(), Some(Grab::Map { moved, .. }) if moved < 5.0) {
                         this.selected = None;
+                        this.power = None;
+                        this.pulse = None;
                         this.follow = false;
                         cx.notify();
                     }
@@ -63,7 +67,9 @@ impl Shell {
                     || (0..3).any(|d| self.live.as_ref().is_some_and(|l| l.area(d).is_some())),
                 |d| d.children((!self.on_rust()).then(|| self.dims(cx))),
             )
-            .children(self.numbers())
+            .children(self.numbers(cx))
+            .children(self.power_card(cx))
+            .children(self.pulse_card(cx))
             .when(self.charted(), |d| d.child(self.zoom(cx)))
             .children(self.card(cx))
             .children(self.state_card(cx))
@@ -314,18 +320,29 @@ impl Shell {
 
     /// Dar pencerede sol alt köşe dock'un üstüne çıkar.
     pub fn low(&self) -> f32 {
-        if self.area.0 < 1250.0 { 134. } else { 28. }
+        // Alttaki menünün altına girmeyecek kadar geniş değilse üstünde durur.
+        let need = if self.server_open() { 1600.0 } else { 1250.0 };
+        if self.area.0 < need { 134. } else { 28. }
     }
 
-    pub fn numbers(&self) -> Option<impl IntoElement> {
+    pub fn numbers(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let item = |value: String, label: &'static str| {
+            let mark = match label {
+                "TPS" | "Kare/sn" => self.alarm_mark(AlarmKind::Speed),
+                "Bellek" => self.alarm_mark(AlarmKind::Memory),
+                _ => None,
+            };
             div()
                 .relative()
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
                         .text_size(px(25.))
                         .line_height(px(28.))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .children(mark)
                         .child(value),
                 )
                 .child(soft(13., label))
@@ -370,12 +387,30 @@ impl Shell {
                 .gap(px(26.))
                 .h(px(84.))
                 .px(px(24.))
-                .children(
-                    values
-                        .into_iter()
-                        .flatten()
-                        .map(|(v, label)| item(v, label)),
-                ),
+                .child(
+                    div()
+                        .id("pulse")
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(26.))
+                        .when(self.live.is_some(), |d| {
+                            d.cursor_pointer()
+                                .taps()
+                                .tooltip(tip("Geçmişi ve uyarılar"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_pulse();
+                                    cx.notify();
+                                }))
+                        })
+                        .children(
+                            values
+                                .into_iter()
+                                .flatten()
+                                .map(|(v, label)| item(v, label)),
+                        ),
+                )
+                .children(self.power_buttons(cx)),
         )
     }
 

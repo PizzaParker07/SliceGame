@@ -43,7 +43,11 @@ impl Stack {
         };
         Self {
             thing,
-            key: name.to_owned().into(),
+            // Modların eşyaları aynı adı taşıyabilir; onların kimliği tam kalır.
+            key: match id.split_once(':') {
+                Some((from, _)) if from != "minecraft" => id.to_owned().into(),
+                _ => name.to_owned().into(),
+            },
             name: name.replace('_', " ").into(),
             count,
         }
