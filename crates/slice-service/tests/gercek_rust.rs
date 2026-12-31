@@ -517,7 +517,7 @@ fn the_real_server_wipes_itself_on_time() {
         assert!(first().outlook.next_ms[0] > planned);
         let end = Ask::DeleteWipe {
             server: id.clone(),
-            id: first().plan.id,
+            wipe: first().plan.id,
         };
         service.answer(end).await.unwrap();
         stop(&service, &mut events, &id).await;

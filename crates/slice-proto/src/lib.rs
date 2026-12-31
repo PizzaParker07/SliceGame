@@ -1164,21 +1164,22 @@ pub enum Ask {
         server: ServerId,
         plan: WipePlan,
     },
+    /// `wipe`: [`WipePlan::id`]. Zarfın `id`'siyle karışmasın diye adı başkadır.
     DeleteWipe {
         server: ServerId,
-        id: String,
+        wipe: String,
     },
     /// Sıradakini atlar; `skip: false` vazgeçer.
     SkipWipe {
         server: ServerId,
-        id: String,
+        wipe: String,
         skip: bool,
     },
     /// Planı şimdi yapar, tarihini ve harita sırasını da ilerletir. Yedek, duyuru ve ilerleme
     /// [`Ask::Wipe`]'taki gibi.
     RunWipe {
         server: ServerId,
-        id: String,
+        wipe: String,
     },
     /// Kaydedilmemiş plan için de sorulabilir. Planın geçersiz yanı hata olarak döner.
     PreviewWipe {
@@ -1670,6 +1671,75 @@ pub enum Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Zarf ile istek tek düzeyde yazılır; alan adları çakışırsa istek çözülemez.
+    #[test]
+    fn wipe_asks_survive_the_envelope() {
+        let server = ServerId("ada".into());
+        let wipe = "a1".to_owned();
+        let plan = WipePlan {
+            id: wipe.clone(),
+            name: "Haftalık".into(),
+            about: String::new(),
+            on: true,
+            when: WipeWhen {
+                every: WipeEvery::Once,
+                day: 1,
+                hour: 20,
+                minute: 0,
+                date: Some((2027, 1, 1)),
+            },
+            parts: WipeParts::default(),
+            maps: WipeMaps::List {
+                maps: vec![
+                    MapChoice::Made {
+                        seed: None,
+                        size: 4000,
+                    },
+                    MapChoice::Url {
+                        url: "https://a.b/c.map".into(),
+                    },
+                ],
+                shuffle: true,
+            },
+            extra: vec!["oxide/data/Kits.json".into()],
+            warn: vec![10],
+            message: String::new(),
+        };
+        let asks = [
+            Ask::SaveWipe {
+                server: server.clone(),
+                plan: plan.clone(),
+            },
+            Ask::PreviewWipe {
+                server: server.clone(),
+                plan,
+            },
+            Ask::DeleteWipe {
+                server: server.clone(),
+                wipe: wipe.clone(),
+            },
+            Ask::SkipWipe {
+                server: server.clone(),
+                wipe: wipe.clone(),
+                skip: true,
+            },
+            Ask::RunWipe { server, wipe },
+        ];
+        for ask in asks {
+            let sent = ToService { id: 7, ask };
+            let text = serde_json::to_string(&sent).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ToService>(&text).unwrap(),
+                sent,
+                "{text}"
+            );
+        }
+        for maps in [WipeMaps::Same, WipeMaps::Random { size: None }] {
+            let text = serde_json::to_string(&maps).unwrap();
+            assert_eq!(serde_json::from_str::<WipeMaps>(&text).unwrap(), maps);
+        }
+    }
 
     #[test]
     fn server_ids_cannot_leave_their_folder() {

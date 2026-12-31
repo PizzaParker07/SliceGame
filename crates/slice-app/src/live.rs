@@ -85,6 +85,8 @@ pub enum Wait {
     Given(SharedString),
     Boosts,
     BoostSet,
+    WipePreview,
+    WipeSaved,
     /// Eklentinin ayarı yazıldı; dosya yeniden okunur.
     SettingsSaved(String),
     PluginFile,
@@ -166,6 +168,8 @@ pub struct Live {
     pub versions: HashMap<Software, Vec<GameVersion>>,
     /// Ayarlar'da "Oyun" sekmesi açık.
     pub game_tab: bool,
+    /// Açık sıfırlama planları sayfası.
+    pub wipes: Option<crate::wipes::Desk>,
     pub game: Option<GameSettings>,
     pub game_restart: bool,
     /// Sürüklenen sürgü ve yeri.
@@ -287,6 +291,7 @@ impl Live {
             draft_version: None,
             versions: HashMap::new(),
             game_tab: true,
+            wipes: None,
             game: None,
             game_restart: false,
             game_drag: None,
@@ -457,6 +462,9 @@ impl Shell {
         }
         let picked = self.selected.filter(|i| !self.gone.contains(i));
         let picked = picked.map(|i| self.people[i].name.clone());
+        if self.wipes_open() && self.wipes_tick() {
+            cx.notify();
+        }
         let looking = matches!(self.page, Page::Map | Page::Players);
         let shelf = self.page == Page::Backups;
         let plugins = self.page == Page::Plugins;
@@ -738,6 +746,10 @@ impl Shell {
                         self.take_harms(Recorder::Broken { reason }, Vec::new());
                         return;
                     }
+                    if matches!(wait, Some(Wait::WipePreview)) {
+                        self.wipe_seen(Err(message));
+                        return;
+                    }
                     if matches!(wait, Some(Wait::PluginFile)) {
                         live.mods.path = None;
                     }
@@ -846,6 +858,10 @@ impl Shell {
             (Reply::StatsPast { points }, Some(Wait::StatsPast)) => live.stats_past = Some(points),
             (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),
             (Reply::Done, Some(Wait::Given(told))) => self.tell(told),
+            (Reply::WipePreview { preview }, Some(Wait::WipePreview)) => {
+                self.wipe_seen(Ok(preview));
+            }
+            (Reply::Done, Some(Wait::WipeSaved)) => self.wipe_saved(),
             (Reply::Modules { modules }, Some(Wait::Boosts)) => live.boosts = Some(modules),
             (Reply::Done, Some(Wait::BoostSet)) => {
                 if !live.waits.values().any(|w| matches!(w, Wait::BoostSet)) {
@@ -1211,6 +1227,7 @@ impl Shell {
             live.deeds.clear();
             live.bans.clear();
             live.stats_past = None;
+            live.wipes = None;
             live.reach = None;
             live.alarmed = [false; 2];
             live.items = None;

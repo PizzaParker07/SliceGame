@@ -1505,7 +1505,7 @@ async fn a_planned_wipe_is_announced_and_done_once() {
 
     let delete = Ask::DeleteWipe {
         server: id.clone(),
-        id: b.view(&id).wipes[0].plan.id.clone(),
+        wipe: b.view(&id).wipes[0].plan.id.clone(),
     };
     b.service.answer(delete).await.unwrap();
     assert!(b.view(&id).wipes.is_empty());
@@ -1527,7 +1527,7 @@ async fn a_missed_or_skipped_wipe_touches_nothing() {
     // Kullanıcı sıradakini atlar, vazgeçer, yine atlar.
     let skip = |skip| Ask::SkipWipe {
         server: id.clone(),
-        id: b.view(&id).wipes[0].plan.id.clone(),
+        wipe: b.view(&id).wipes[0].plan.id.clone(),
         skip,
     };
     b.service.answer(skip(true)).await.unwrap();
@@ -1622,7 +1622,7 @@ async fn a_small_plan_removes_only_what_it_says() {
     let before = b.wipe_at(&id);
     let run = Ask::RunWipe {
         server: id.clone(),
-        id: b.view(&id).wipes[0].plan.id.clone(),
+        wipe: b.view(&id).wipes[0].plan.id.clone(),
     };
     b.service.answer(run).await.unwrap();
     assert_eq!(b.work_done(&id).await, None);

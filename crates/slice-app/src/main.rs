@@ -37,6 +37,7 @@ mod tiles;
 mod typing;
 mod ui;
 mod wipe;
+mod wipes;
 
 use std::borrow::Cow;
 

@@ -104,22 +104,28 @@ Portlar:
 | `proceduralmap.*`, `*.sav*` | harita, yapılar, eşyalar, takımlar | silinir |
 | `player.states`, `player.deaths`, `relationship`, `sv.files` | oyuncu durumu, ölümler (bizim ölüm listemiz de), takım sayacı, tabela resimleri | silinir |
 | `player.blueprints` | öğrenilen planlar | yalnızca istenirse |
-| `clans`, `player.identities`, `player.tokens`, `sv.ugc_moderation`, `cfg/` | klanlar, adlar, Rust+ eşleşmeleri, yasaklar | durur |
+| `clans` | klanlar | yalnızca istenirse |
+| `player.identities`, `player.tokens`, `sv.ugc_moderation`, `cfg/` | adlar, Rust+ eşleşmeleri, yasaklar | durur |
 
 - Oyun, haritası silinince ötekileri kendisi temizlemiyor: satır koyup yalnız haritayı sildik, hepsi duruyordu.
 - Ne silineceği önce `slice-sifirlama.json` dosyasına yazılır; yarıda kesilirse servis ya da sunucu açılırken tamamlanır.
 - 1000 metrede, sunucu açıkken istenip yeniden açılması 100 saniye sürdü.
 - Rust `quit` sonrasında kendini SIGKILL ile kapatır. Kapanışın olağan olduğu `Server Shutting Down (quit)` satırından anlaşılır.
 
-### Takvim
+### Planlar
 
-`src/wipeplan.rs`, `Ask::PlanWipe`. Sıradaki an `Server.wipe_at_ms`'tedir, servis on saniyede bir bakar.
+![Wipe planları](gorseller/wipe-planlari.jpg)
 
-- Haftalık, iki haftalık ve aylık planlarda gün ve saat servisin çalıştığı bilgisayarındır; yaz saatine geçişte saat yerinde kalır (`jiff`). İki haftalık, oyunun kendi sayacındaki gibi ayın birinci, üçüncü ve varsa beşinci haftasıdır.
+`src/wipeplan.rs`; `Ask::SaveWipe`, `DeleteWipe`, `SkipWipe`, `RunWipe`, `PreviewWipe`. Bir sunucuda en çok 20 plan. Hâlleri `Server.wipes`'tadır, servis on saniyede bir bakar. Plan yazmak hiçbir şeyi silmez; `PreviewWipe` şimdi olsa gidecek dosyaları sayar.
+
+- **Zaman:** haftalık, ayın 1., 3. ve 5. haftası, ayın ilk haftası, oyunun günü (`Forced`) ya da bir kez. Gün ve saat servisin çalıştığı bilgisayarındır; yaz saatine geçişte saat yerinde kalır (`jiff`).
 - `Forced`: ayın ilk perşembesi 19.00 Londra saati (<https://wiki.facepunch.com/rust/Server-Wipe-Timer>), Türkiye'de kışın 22.00, yazın 21.00. Güncelleme çıkınca önce o kurulur. Son bir gün içinde yayımlanmış yapı kuruluysa hemen, güncelleme çıkmadıysa en çok altı saat beklenip sıfırlanır. Öteki Rust sunucuları açıksa kapatılmaz, konsola yazılıp beklenir.
-- Sohbete 24 saat, 1 saat, 10 dakika ve 1 dakika kala yazılır; sunucu arada açıldıysa kalan gerçek süre söylenir.
-- Servis kapalıyken geçen sıfırlama, servis açılınca bir kez yapılır (sunucu kapalı da olsa). Yapılamazsa yarım saat sonra yeniden denenir.
-- Yedeğe dönmek takvimi değiştirmez: yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
+- **Kaçan sıfırlama yapılmaz.** On dakikadan geç fark edilen (bilgisayar kapalıydı) atlanır ve konsola yazılır. Zamanında fark edilip yapılamayan (yedek alınamadı, başka iş sürüyor) on dakikada bir denenir, bir saatte olmazsa atlanır.
+- **Harita:** aynı, her seferinde rastgele, ya da sırayla veya karışık bir liste (tohum + boy, `.map` adresi). Karışıkta hepsi bir kez gelmeden hiçbiri yinelenmez. `.map` adresi oyuna `server.levelurl` ile verilir; gerçek sunucuda denenmedi.
+- **Ek dosyalar** (`src/wipefiles.rs`): sunucunun klasörüne göre desen. `..`, mutlak yol, sürücü adı ve `**` yazılamaz, bağlar izlenmez, en çok 5000 dosya. Yedeğe girmeyen dosya, `slice*` kayıtları ve `cfg/` silinmez.
+- Aynı ana düşen planlar tek seferde yapılır; harita dünyayı silen ilk planındır.
+- 0.4'ün tek takvimi servis açılırken "Wipe takvimi" adlı plana çevrilir; tarihi, sayacı ve tohum sırası korunur.
+- Yedeğe dönmek planları değiştirmez: yedekteki eski tarih, dönülen dünyayı hemen sıfırlatırdı.
 - Oyunun kendi sayacına da söylenir (`wipetimer.wipeunixtimestampoverride`, `server.tags`). Değeri alıyor ama `printwipe` "WipeTimer not found!" dedi; oyunda göründüğü doğrulanmadı.
 
 ## Ayarlar

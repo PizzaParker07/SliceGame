@@ -102,6 +102,13 @@ pub enum Field {
     Staff,
     /// Verilecek eşyanın araması.
     Item,
+    /// Sıfırlama planının yazıları.
+    WipeName,
+    WipeAbout,
+    WipeSaid,
+    /// Listeye eklenecek harita ve ek dosya.
+    WipeMap,
+    WipeFile,
 }
 
 /// Fareyle sürüklenen şey.
@@ -221,8 +228,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 14],
-    focus: [FocusHandle; 14],
+    pub texts: [String; 19],
+    focus: [FocusHandle; 19],
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
     pub clock: u32,
@@ -651,6 +658,14 @@ impl Shell {
                         self.texts[field as usize] = text;
                     }
                     Field::Item => self.texts[field as usize] = text,
+                    Field::WipeName
+                    | Field::WipeAbout
+                    | Field::WipeSaid
+                    | Field::WipeMap
+                    | Field::WipeFile => {
+                        self.texts[field as usize] = text;
+                        self.wipe_enter(field);
+                    }
                     Field::Staff => {
                         self.texts[field as usize] = text;
                         self.add_staff();
@@ -1472,6 +1487,7 @@ impl Shell {
                 "Yedekler".into(),
                 "Bir ana dön, dünya o hâline gelsin".into(),
             ),
+            Page::Settings if self.wipes_open() => return self.wipes_titles(),
             Page::Settings => (
                 "Ayarlar".into(),
                 server.map_or("Değişenler hemen uygulanır".into(), |s| {
@@ -1629,6 +1645,7 @@ impl Render for Shell {
             Page::Plugins if self.on_rust() => self.mods_page(window, cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
+            Page::Settings if self.wipes_open() => self.wipes_page(window, cx),
             Page::Settings if self.on_rust() && self.live.as_ref().is_some_and(|l| l.game_tab) => {
                 self.rust_game_page(window, cx)
             }
@@ -1658,7 +1675,13 @@ impl Render for Shell {
         self.frame(blurred, scene, body, cx)
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
-            .children((live && self.page == Page::Settings).then(|| self.settings_tabs(cx)))
+            .children((live && self.page == Page::Settings).then(|| {
+                if self.wipes_open() {
+                    self.wipes_back(cx)
+                } else {
+                    self.settings_tabs(cx)
+                }
+            }))
             .children((live && self.page == Page::Players).then(|| self.people_tabs(cx)))
             .children(self.notice())
             .children(self.knock(cx))

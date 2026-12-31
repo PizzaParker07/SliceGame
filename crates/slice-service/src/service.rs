@@ -1036,9 +1036,9 @@ impl Service {
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
             Ask::SaveWipe { server, plan } => self.save_wipe(&server, plan).await,
-            Ask::DeleteWipe { server, id } => self.delete_wipe(&server, &id).await,
-            Ask::SkipWipe { server, id, skip } => self.skip_wipe(&server, &id, skip).await,
-            Ask::RunWipe { server, id } => self.run_wipe(&server, &id),
+            Ask::DeleteWipe { server, wipe } => self.delete_wipe(&server, &wipe).await,
+            Ask::SkipWipe { server, wipe, skip } => self.skip_wipe(&server, &wipe, skip).await,
+            Ask::RunWipe { server, wipe } => self.run_wipe(&server, &wipe),
             Ask::PreviewWipe { server, plan } => self.preview_wipe(&server, plan).await,
             Ask::Staff { server } => self.staff(&server).await,
             Ask::SetStaff {
