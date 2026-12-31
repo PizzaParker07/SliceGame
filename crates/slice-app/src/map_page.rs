@@ -13,7 +13,7 @@ use crate::{
     live::opening,
     shell::{Grab, LineKind, Page, Shell, sample_views},
     sound::Taps,
-    ui::{LIME, RED, bar, bold, c, crops, head, ink, meter, pill, round, slot, soft, tip, white},
+    ui::{LIME, RED, bar, bold, c, crops, ink, meter, pill, round, slot, soft, tip, white},
 };
 
 impl Shell {
@@ -147,7 +147,7 @@ impl Shell {
                             .when(on, |d| {
                                 d.m(px(-7.))
                                     .p(px(7.))
-                                    .rounded(px(24.))
+                                    .rounded(px(if self.on_rust() { 60. } else { 24. }))
                                     .bg(accent.opacity(0.34))
                             })
                             .cursor_pointer()
@@ -159,10 +159,14 @@ impl Shell {
                             .child(
                                 div()
                                     .p(px(if on { 4. } else { 3. }))
-                                    .rounded(px(side * 0.2 + 3.5))
+                                    .rounded(px(if self.on_rust() {
+                                        side
+                                    } else {
+                                        side * 0.2 + 3.5
+                                    }))
                                     .bg(if on { accent } else { gpui::white() })
                                     .shadow_lg()
-                                    .child(head(&self.art.faces[i], side)),
+                                    .child(self.portrait(i, side)),
                             ),
                     )
                     .when(!on, |d| d.child(tag(self.people[i].name.clone())))
@@ -217,7 +221,7 @@ impl Shell {
                     this.show(i);
                     cx.notify();
                 }))
-                .child(head(&self.art.faces[i], 42.))
+                .child(self.portrait(i, 42.))
                 .when_some(self.people[i].hearts, |d, hearts| {
                     d.child(bar(
                         ("map-bar", 1_usize),
@@ -525,7 +529,14 @@ impl Shell {
         let person = &self.people[i];
         let at = self.walkers[i].at;
         let (x, y) = self.view().place(at, self.area);
-        let (width, height) = (386.0, 246.0);
+        let rust = self.on_rust();
+        // Kısa pencerede çanta yerine yalnız kemer.
+        let short = !person.searched || self.area.1 < 860.0;
+        let (width, height) = match (rust, short) {
+            (true, false) => (372.0, 540.0),
+            (true, true) => (372.0, 316.0),
+            _ => (386.0, 246.0),
+        };
         // Kart oyuncunun sağında açılır, sığmazsa soluna geçer.
         let right = x + 62.0;
         let left = if right + width > self.area.0 - 28.0 {
@@ -535,6 +546,16 @@ impl Shell {
         };
         let left = left.clamp(160.0, (self.area.0 - width - 28.0).max(160.0));
         let top = (y - height * 0.5).clamp(112.0, (self.area.1 - height - 150.0).max(112.0));
+        if rust {
+            let card = self.rust_card(i, short, cx);
+            return Some(
+                card.absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(width))
+                    .into_any_element(),
+            );
+        }
         let accent = self.accent();
         let place = if self.live.is_none()
             && self.dim == 0
@@ -676,6 +697,84 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+impl Shell {
+    /// Rust oyuncusunun haritadaki kartı: profil resmi, durumu, çantası ve kemeri.
+    fn rust_card(&self, i: usize, short: bool, cx: &mut Context<Self>) -> Div {
+        let person = &self.people[i];
+        let place = self.whereabouts(i);
+        let about = match person.ping {
+            Some(ping) => format!("{place}, {ping} ms"),
+            None => place,
+        };
+        let buttons = div()
+            .relative()
+            .flex()
+            .gap(px(8.))
+            .child(
+                pill(
+                    "follow",
+                    if self.follow { "Bırak" } else { "Takip et" },
+                    self.accent(),
+                    c(0x10200A),
+                )
+                .flex_1()
+                .h(px(44.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.follow ^= true;
+                    cx.notify();
+                })),
+            )
+            .child(
+                pill("bag", "Yönet", white(0.14), gpui::white())
+                    .h(px(44.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = Page::Players;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                round("kick", "sign-out", "Sunucudan at", c(RED))
+                    .size(px(44.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.kick(i);
+                        cx.notify();
+                    })),
+            );
+        self.glass(26.)
+            .p(px(18.))
+            .flex()
+            .flex_col()
+            .gap(px(13.))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(13.))
+                    .child(self.portrait(i, 54.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(23.))
+                                    .line_height(px(27.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .truncate()
+                                    .child(person.name.clone()),
+                            )
+                            .child(soft(14., about)),
+                    ),
+            )
+            .child(self.vital_bars(i, 25., cx))
+            .when(person.searched, |d| {
+                d.child(self.pockets(i, 336.0, short, cx))
+            })
+            .child(buttons)
     }
 }
 

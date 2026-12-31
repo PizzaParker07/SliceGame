@@ -117,6 +117,8 @@ pub enum Grab {
     Draft(usize),
     /// Oyun ayarlarındaki dikey sürgüler.
     Game(usize),
+    /// Oyuncunun canı, suyu, açlığı.
+    Vital(usize),
     Split,
     Time,
 }
@@ -198,6 +200,10 @@ pub struct Shell {
     pub desk: Option<people::Desk>,
     /// Envanterde eldeki eşya.
     pub carry: Option<crate::bag::Carry>,
+    /// Listeden seçilecek eşyanın gideceği boş yuva.
+    pub aim: Option<i32>,
+    /// Sürüklenen durum çubuğu ve yeri.
+    pub vital: Option<(usize, f32)>,
     /// Listeden bir seferde alınan.
     pub handful: u32,
     /// Oyuncuların önden görünüşü.
@@ -206,7 +212,7 @@ pub struct Shell {
     pub gone: Vec<usize>,
 
     pub grab: Option<Grab>,
-    pub tracks: [Rc<Cell<Bounds<Pixels>>>; 6],
+    pub tracks: [Rc<Cell<Bounds<Pixels>>>; 9],
     pub rules: [f32; 4],
     pub toggles: [bool; 6],
     pub difficulty: usize,
@@ -327,6 +333,8 @@ impl Shell {
             tab: Default::default(),
             desk: None,
             carry: None,
+            aim: None,
+            vital: None,
             handful: 1,
             bodies: Default::default(),
             grab: None,
@@ -520,7 +528,6 @@ impl Shell {
             self.unread = (self.unread + 1).min(99);
         }
     }
-
     pub fn show(&mut self, player: usize) {
         self.page = Page::Map;
         self.selected = Some(player);
@@ -544,17 +551,6 @@ impl Shell {
         } else {
             self.remove(player, "sunucudan atıldı");
         }
-    }
-    /// Yalnızca Rust.
-    pub fn ban(&mut self, player: usize) {
-        let Some(player) = self.people[player].steam.clone() else {
-            return;
-        };
-        self.order(|server| Ask::Ban {
-            server,
-            player,
-            reason: None,
-        });
     }
 
     pub fn remove(&mut self, player: usize, how: &str) {
@@ -1047,6 +1043,12 @@ impl Shell {
                 }
                 self.notch(i, (part * 30.0) as i32);
             }
+            Some(Grab::Vital(i)) => {
+                let i = *i;
+                let part = along(&self.tracks[crate::players::VITALS + i], false);
+                self.vital = Some((i, part));
+                self.notch(i, (part * 30.0) as i32);
+            }
             Some(Grab::Split) => self.split = (f32::from(at.x) / self.area.0).clamp(0.08, 0.92),
             Some(Grab::Time) => {
                 self.time = along(&self.tracks[4], false);
@@ -1507,6 +1509,7 @@ impl Shell {
                             if !matches!(this.grab, Some(Grab::Map { .. })) {
                                 this.grab = None;
                                 this.drop_slider();
+                                this.send_vital();
                             }
                         });
                     }
