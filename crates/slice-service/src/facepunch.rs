@@ -95,15 +95,15 @@ fn link_one(folder: &Path, game: &Path, name: &str) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn connect(folder: &Path, name: &str, to: &Path) -> Result<()> {
+pub fn connect(folder: &Path, name: &str, to: &Path) -> Result<()> {
     std::os::unix::fs::symlink(to, folder.join(name))
-        .map_err(|e| format!("Oyun dosyalarına bağ kurulamadı: {e}"))
+        .map_err(|e| format!("Klasöre bağ kurulamadı: {e}"))
 }
 
 /// Klasör kavşağı: sembolik bağın tersine yönetici izni istemez. Yol, `%` ve `&` gibi işaretler
 /// komut sanılmasın diye ortam değişkeniyle verilir.
 #[cfg(windows)]
-fn connect(folder: &Path, name: &str, to: &Path) -> Result<()> {
+pub fn connect(folder: &Path, name: &str, to: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
     std::process::Command::new("cmd")
         .raw_arg(format!(
@@ -115,7 +115,7 @@ fn connect(folder: &Path, name: &str, to: &Path) -> Result<()> {
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output()
         .map(|_| ())
-        .map_err(|e| format!("Oyun dosyalarına bağ kurulamadı: {e}"))
+        .map_err(|e| format!("Klasöre bağ kurulamadı: {e}"))
 }
 
 /// Sunucunun söylediği önemli yerler ve ait oldukları harita; kapalıyken de bilinsin.

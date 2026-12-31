@@ -636,8 +636,15 @@ async fn a_server_left_behind_is_saved_and_closed() {
     let mut b = bench(|_| {}).await;
     let id = b.installed("Köy", "").await;
     // Çöken servisin yaptığını taklit: süreç servisten bağımsız açılır.
-    let args = ["+rcon.port", "28999", "+rcon.password", "0123"];
+    let identity = format!("../../servers/{}/server/dunya", id.0);
+    let mut args = vec!["+rcon.port", "28999", "+rcon.password", "0123"];
     let folder = b.folder(&id);
+    // Windows sunucusu oyunun klasöründe açılır, verisinin yerini kimlikten öğrenir.
+    let mut place = folder.clone();
+    if cfg!(windows) {
+        args.extend(["+server.identity", &identity]);
+        place = b.home.0.join("rust");
+    }
     let game = b.home.0.join("rust").join(if cfg!(windows) {
         "RustDedicated.exe"
     } else {
@@ -645,7 +652,7 @@ async fn a_server_left_behind_is_saved_and_closed() {
     });
     let mut child = std::process::Command::new(game)
         .args(args)
-        .current_dir(&folder)
+        .current_dir(place)
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
