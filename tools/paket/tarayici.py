@@ -2,7 +2,7 @@
 """Uygulamanın içindeki eklenti sitesi gerçek pencerede çalışıyor mu?
 
 Önce bu bilgisayardaki deneme sayfasıyla: açılma, arama, `.exe`'nin geri çevrilmesi, yeni pencere
-isteyen bağlantı, bizim listemiz açılınca gizlenme, pencere boyu, `.cs` indirip onay kartı. Sonra
+isteyen bağlantı, bizim sorumuz çıkınca gizlenme, pencere boyu, `.cs` indirip onay kartı. Sonra
 gerçek siteler, yalnız birer arama: "admin". Hesap açılmaz, siteden dosya indirilmez.
 
 Eklentiler ekranı açılsın diye elle yazılmış bir Rust sunucusu kaydı kullanılır; oyun kurulmaz.
@@ -113,7 +113,8 @@ class Hand:
         """Eksi sayı sağdan ya da alttan ölçülür."""
         x, y = x if x >= 0 else self.wide + x, y if y >= 0 else self.high + y
         if WINDOWS:
-            self.user.SetCursorPos(int(self.x + x * self.scale), int(self.y + y * self.scale))
+            place = int(self.x + x * self.scale), int(self.y + y * self.scale)
+            assert self.user.SetCursorPos(*place) and place[0] >= 0, f"ekran dışı: {place}"
             time.sleep(0.3)
             self.user.mouse_event(2, 0, 0, 0, 0)
             time.sleep(0.1)
@@ -135,7 +136,9 @@ class Hand:
     def resize(self, wide: int, high: int) -> None:
         if WINDOWS:
             s = self.scale
-            self.user.MoveWindow(self.handle, 10, 10, int(wide * s), int(high * s), True)
+            # Ekran küçükse sağ kenar görünsün, sol taşsın.
+            left = min(10, self.user.GetSystemMetrics(0) - int(wide * s))
+            self.user.MoveWindow(self.handle, left, 0, int(wide * s), int(high * s), True)
         else:
             duman.events(
                 f"set app_ to first process whose unix id is {self.pid}",
@@ -232,6 +235,8 @@ def local(app: Path, home: Path, shots: Path) -> None:
         time.sleep(3)
         shoot(shots / "1-acildi.png")
         print("bellek, site açıkken:", memory())
+        hand.resize(1180, 720)
+        shoot(shots / "1-en-kucuk.png")
 
         # Odak önce sayfada; sonra yazı bizim alanımıza gitmeli.
         hand.click(SITE_LEFT + 700, SITE_TOP + 300)
@@ -246,28 +251,28 @@ def local(app: Path, home: Path, shots: Path) -> None:
         assert not list(home.rglob("kurulum.exe*")), ".exe indi"
         shoot(shots / "3-exe-alinmadi.png")
 
+        # Bizim sorumuz sitenin yerinde çıkar: site gizlenmeli, vazgeçince geri gelmeli.
+        hand.click(-60, 193)
+        time.sleep(1)
+        shoot(shots / "4-soru-ustte.png")
+        hand.click(hand.wide / 2 + 75, (SITE_TOP + hand.high - 24) / 2 + 41)
+        time.sleep(1)
+        shoot(shots / "5-geri-geldi.png")
+
+        # Site gerçekten geri geldiyse bağlantısına basılabilir.
         hand.click(SITE_LEFT + 200, SITE_TOP + 230)
         wait_for("yeni pencere bağlantısı", lambda: came("/yeni"))
         time.sleep(2)
-        shoot(shots / "4-yeni-ayni-gorunumde.png")
+        shoot(shots / "6-yeni-ayni-gorunumde.png")
 
-        # Bizim arama listemiz sitenin üstüne gelir: site gizlenmeli.
-        hand.click(-(duman.EDGE + (4 if WINDOWS else 1) * duman.STEP), duman.TOP)
-        hand.write("harita")
-        shoot(shots / "5-liste-ustte.png")
-        for _ in range(6):
-            hand.user.keybd_event(8, 0, 0, 0) if WINDOWS else duman.events("key code 51")
-        time.sleep(1)
-        shoot(shots / "6-geri-geldi.png")
-
-        hand.resize(1240, 780)
-        shoot(shots / "7-kucuk-pencere.png")
+        hand.resize(1200, 740)
+        shoot(shots / "7-boyu-degisti.png")
 
         hand.click(SITE_LEFT + 200, SITE_TOP + 310)
         found = lambda: list(home.glob("gelen/site-*/DenemeEklentisi.cs"))
         wait_for(".cs dosyasının inmesi", found)
         time.sleep(3)
-        shoot(shots / "8-onay-karti.png")
+        shoot(shots / "8-onay-karti.png")  # Altında "iniyor" kalmamalı.
         assert not (home / "servers/deneme/carbon/plugins/DenemeEklentisi.cs").exists(), "sormadan eklendi"
         assert window.poll() is None, f"pencere kapandı: {window.returncode}"
         print("istekler:", asked)
