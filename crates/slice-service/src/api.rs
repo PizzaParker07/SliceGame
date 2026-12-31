@@ -202,7 +202,8 @@ async fn retire(State(api): State<Arc<Api>>, headers: HeaderMap, uri: Uri) -> Re
 
 async fn connect(State(api): State<Arc<Api>>, upgrade: WebSocketUpgrade) -> Response {
     upgrade
-        .max_message_size(64 * 1024)
+        // Düzenleyicideki en büyük dosya 1 MB; JSON'da kaçışlarla birkaç katına çıkabilir.
+        .max_message_size(8 * 1024 * 1024)
         .on_upgrade(move |socket| talk(api, socket))
 }
 
@@ -263,6 +264,18 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::RustSettings { .. }
                             | Ask::Staff { .. }
                             | Ask::Reach { .. }
+                            | Ask::Files { .. }
+                            | Ask::FindFiles { .. }
+                            | Ask::ReadFile { .. }
+                            | Ask::SaveFile { .. }
+                            | Ask::MakeFolder { .. }
+                            | Ask::RenameFile { .. }
+                            | Ask::DeleteFile { .. }
+                            | Ask::BringFile { .. }
+                            | Ask::Unzip { .. }
+                            | Ask::Trash { .. }
+                            | Ask::Untrash { .. }
+                            | Ask::EmptyTrash { .. }
                             | Ask::SetStaff { .. }
                             | Ask::SetRust { .. }
                             | Ask::Delete { .. }

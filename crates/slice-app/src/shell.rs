@@ -21,6 +21,8 @@ use slice_proto::{Ask, Role, Software, State};
 use crate::{
     art::{Art, Picture, frosted, hash, picture},
     data::{self, Person, Plugin},
+    filepage::Next,
+    game::Tab,
     icons::icon,
     island::{Islands, Scene},
     keys::Paste,
@@ -102,6 +104,10 @@ pub enum Field {
     Staff,
     /// Verilecek eşyanın araması.
     Item,
+    /// Dosyalar'daki arama, yeni ad ve dosyada bul.
+    FileSearch,
+    FileName,
+    Find,
 }
 
 /// Fareyle sürüklenen şey.
@@ -227,8 +233,9 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 14],
-    focus: [FocusHandle; 14],
+    pub texts: [String; 17],
+    focus: [FocusHandle; 17],
+    pub files: crate::filepage::Files,
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
     pub clock: u32,
@@ -353,6 +360,7 @@ impl Shell {
             unread: 0,
             log: VecDeque::new(),
             texts: Default::default(),
+            files: Default::default(),
             focus: std::array::from_fn(|_| cx.focus_handle()),
             marked: None,
             clock: 18 * 3600 + 38 * 60,
@@ -417,6 +425,7 @@ impl Shell {
         self.turn = frame;
         if self.live.is_some() {
             self.live_tick(frame, cx);
+            self.files_tick(frame, cx);
         } else {
             self.sample_tick(frame);
         }
@@ -607,6 +616,9 @@ impl Shell {
     pub fn text(&self, field: Field) -> &str {
         &self.texts[field as usize]
     }
+    pub fn focus_field(&self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus[field as usize], cx);
+    }
     /// Yazılan alanın sırası.
     pub fn focused(&self, window: &Window) -> Option<usize> {
         self.focus.iter().position(|f| f.is_focused(window))
@@ -646,7 +658,15 @@ impl Shell {
                     Field::About | Field::Website | Field::Banner => {
                         self.texts[field as usize] = text;
                     }
-                    Field::Item => self.texts[field as usize] = text,
+                    Field::Item | Field::FileSearch => self.texts[field as usize] = text,
+                    Field::Find => {
+                        self.texts[field as usize] = text;
+                        self.next_hit(key.modifiers.shift, cx);
+                    }
+                    Field::FileName => {
+                        self.texts[field as usize] = text;
+                        self.file_named();
+                    }
                     Field::Staff => {
                         self.texts[field as usize] = text;
                         self.add_staff();
@@ -1124,6 +1144,8 @@ impl Shell {
                 {
                     // Alttaki şeridi örtmesin.
                     226.
+                } else if self.files_open() {
+                    208.
                 } else {
                     168.
                 }))
@@ -1376,8 +1398,11 @@ impl Shell {
                                 .on_click(|_, w, _| w.zoom_window()),
                         )
                         .child(
-                            control("close", "x", 20., WindowControlArea::Close)
-                                .on_click(|_, w, _| w.remove_window()),
+                            control("close", "x", 20., WindowControlArea::Close).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.leave_file(Next::Quit, cx);
+                                }),
+                            ),
                         )
                     }),
             )
@@ -1599,6 +1624,7 @@ impl Render for Shell {
         if self.live.is_some() {
             self.pace();
         }
+        self.files_focus(window, cx);
         self.views[self.dim].fit(area);
         // Kare başına bir adım: yürüyen simge saatin 33 milisaniyelik adımını beklemez.
         if self.glide() | (self.live.is_some() && self.astir()) {
@@ -1632,11 +1658,12 @@ impl Render for Shell {
             Page::Plugins if self.on_rust() => self.mods_page(window, cx),
             Page::Plugins if live => self.real_plugins_page(window, cx),
             Page::Backups if live => self.real_backups_page(cx),
-            Page::Settings if self.on_rust() && self.live.as_ref().is_some_and(|l| l.game_tab) => {
-                self.rust_game_page(window, cx)
-            }
-            Page::Settings if self.live.as_ref().is_some_and(|l| l.game_tab) => self.game_page(cx),
-            Page::Settings if live => self.server_page(window, cx),
+            Page::Settings if let Some(live) = &self.live => match live.tab {
+                Tab::Game if self.on_rust() => self.rust_game_page(window, cx),
+                Tab::Game => self.game_page(cx),
+                Tab::Server => self.server_page(window, cx),
+                Tab::Files => self.files_page(window, cx),
+            },
             Page::Map if self.deep().is_some_and(|d| d.picture.is_some()) => self.deep_page(cx),
             Page::Map => self.map_page(cx),
             Page::Players if live && self.tab == people::Tab::Past => self.past_page(),

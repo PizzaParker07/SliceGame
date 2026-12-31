@@ -170,6 +170,16 @@ Minecraft 1.21.9'dan beri oyunun kendi yönetim kapısı var (`manage.rs`). Serv
 
 `card.rs` ev adresini, `igd.rs` modemle konuşmayı, `gate.rs` kapının ne zaman açık olacağını bilir. Davranış ve güvenlik: `docs/davet.md`. Açılan kapılar `<veri klasörü>/kapilar.json`'da yazılıdır.
 
+## Dosyalar
+
+`filework.rs` işleri yapar, `filepath.rs` neye ulaşılabileceğini, `filetext.rs` metnin nasıl gösterileceğini, `filetrash.rs` çöpü bilir.
+
+- **Yol:** Her klasörün içindekilerle harfi harfine karşılaştırılarak bulunur; kısa Windows adları ve harf farkı kuralı atlatamaz. Bağdan geçilmez. `slice` ile başlayan kayıtlarımız (içlerinde şifreler var) ve Rust'ın ortak oyun dosyalarına giden bağlar görünmez.
+- **Metin:** En çok 1 MB, UTF-8. Satır sonları ve dosya izinleri korunur. RCON ve yönetim protokolü şifresi `(gizli)` görünür, dokunulmazsa kaydederken gerçeği kalır. Son okunan hâl tutmuyorsa yazılmaz. JSON, TOML ve YAML bozuksa yazılır ama uyarılır.
+- **Açık sunucuda** dünya, veritabanı ve `.jar` dosyalarına dokunulmaz; `datapacks` ve `serverconfig` serbesttir. `eula.txt` hiçbir zaman buradan değişmez.
+- **Çöp:** `slice-cop/`. Silinen ve kaydedilen dosyanın eski hâli (dosya başına 10) durur. Toplam 5 GB'ı aşınca en eskiler kalıcı silinir. Yedeğe girmez, yedeğe dönünce korunur.
+- **Zip:** Yanında yeni bir klasöre açılır. Dışarı çıkan yol, bağ, şifre ya da geçersiz ad varsa hiçbir şey açılmaz.
+
 ## Oyun ayarları
 
 `src/rules.rs`.

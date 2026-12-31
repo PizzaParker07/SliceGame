@@ -22,7 +22,8 @@ const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Sunucu klasörünün kökünde yedeklenmeyenler: yeniden indirilen ya da üretilenler.
 /// Geri dönüşte eski klasörden yenisine geçerler.
-pub const REMADE: [&str; 16] = [
+pub const REMADE: [&str; 17] = [
+    crate::filetrash::FOLDER,
     ".fabric",
     "libraries",
     "versions",
@@ -67,6 +68,7 @@ fn skipped(parts: &[&str]) -> bool {
         // Rust: ortak dosyalara giden öteki bağ.
         || matches!(parts, ["cfg", "ai", ..])
         || parts.contains(&".paper-remapped")
+        || last.starts_with("slice-gelen-")
         || last.ends_with(".yeni")
         || last.ends_with(".indiriliyor")
 }

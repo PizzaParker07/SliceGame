@@ -179,6 +179,35 @@ pub struct Server {
     pub state: State,
 }
 
+/// Sunucu klasöründeki bir dosya ya da klasör. SliceGame'in kendi kayıtları (`slice` ile
+/// başlayanlar) hiç gönderilmez.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileItem {
+    /// Sunucu klasörüne göre yolu, `/` ile: "plugins/Essentials/config.yml".
+    pub path: String,
+    pub folder: bool,
+    /// Klasörde 0.
+    pub bytes: u64,
+    pub changed_ms: Option<u64>,
+    /// Düzenleyicide açılabilir: metin dosyası ve yeterince küçük.
+    pub text: bool,
+    /// Şu an değiştirilemez, silinemez ve adı değişmez; nedeni.
+    pub locked: Option<String>,
+}
+
+/// Çöpteki bir şey ya da kaydederken saklanan eski hâl.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashItem {
+    pub id: String,
+    /// Eski yolu.
+    pub path: String,
+    pub folder: bool,
+    pub bytes: u64,
+    pub at_ms: u64,
+    /// Silinmedi; dosya kaydedilirken önceki hâli saklandı.
+    pub old: bool,
+}
+
 /// Sunucuya nereden girilir. Dış bir hizmete sorulmaz; hepsi bu bilgisayardan ve modemden öğrenilir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reach {
@@ -1037,6 +1066,74 @@ pub enum Ask {
         server: ServerId,
         on: bool,
     },
+    /// Klasörün içi, önce klasörler, ada göre. Boş yol sunucunun klasörüdür.
+    ///
+    /// Dosya isteklerinde bütün yollar sunucu klasörüne göredir ve `/` ile ayrılır; dışarı çıkan,
+    /// bağdan geçen ya da gizli yol hatadır.
+    Files {
+        server: ServerId,
+        folder: String,
+    },
+    /// Adında bu yazı geçenler, bütün alt klasörlerde; en çok 200.
+    FindFiles {
+        server: ServerId,
+        text: String,
+    },
+    ReadFile {
+        server: ServerId,
+        path: String,
+    },
+    /// `stamp` son okunan hâlindir; dosya o arada değiştiyse yazılmaz. `None`: yeni dosya, aynı
+    /// adda bir şey varsa hata. Eski hâli çöpe konur.
+    SaveFile {
+        server: ServerId,
+        path: String,
+        text: String,
+        stamp: Option<String>,
+    },
+    MakeFolder {
+        server: ServerId,
+        path: String,
+    },
+    /// Yalnız adı değişir, yeri değişmez.
+    RenameFile {
+        server: ServerId,
+        path: String,
+        name: String,
+    },
+    /// Çöpe taşır.
+    DeleteFile {
+        server: ServerId,
+        path: String,
+    },
+    /// Bu bilgisayardaki bir dosyayı `folder` içine kopyalar. `replace` yoksa aynı adlısı hatadır,
+    /// varsa eskisi çöpe konur.
+    BringFile {
+        server: ServerId,
+        folder: String,
+        from: std::path::PathBuf,
+        replace: bool,
+    },
+    /// Zip'i yanında, kendi adında yeni bir klasöre açar. Yanıt o klasörü gösterir.
+    Unzip {
+        server: ServerId,
+        path: String,
+    },
+    /// Yeniden eskiye. Toplam 5 GB'ı aşınca en eskiler kalıcı olarak silinir.
+    Trash {
+        server: ServerId,
+    },
+    /// Eski yerine koyar. Orada bir şey varsa: eski hâl ise yer değiştirirler, silinen ise hata.
+    Untrash {
+        server: ServerId,
+        /// [`TrashItem::id`]. Adı `id` olamaz: iletinin kendi numarasıyla çakışır.
+        item: String,
+    },
+    /// Kalıcı olarak siler. `None`: hepsini.
+    EmptyTrash {
+        server: ServerId,
+        item: Option<String>,
+    },
     /// Sunucunun yetkilileri. Minecraft'ta oyunun `ops.json`'ı.
     Staff {
         server: ServerId,
@@ -1313,6 +1410,35 @@ pub enum Reply {
     },
     Reach {
         reach: Reach,
+    },
+    Files {
+        folder: String,
+        files: Vec<FileItem>,
+        /// Hepsi gönderilmedi.
+        #[serde(default)]
+        more: bool,
+    },
+    File {
+        path: String,
+        /// Satır sonları `\n`'dir. Şifre taşıyan satırların değeri `(gizli)` yazar; öyle bırakılırsa
+        /// kaydederken gerçek değer korunur.
+        text: String,
+        /// Kaydederken geri gönderilir.
+        stamp: String,
+        locked: Option<String>,
+    },
+    FileSaved {
+        path: String,
+        stamp: String,
+        /// Kaydedildi ama biçimi bozuk görünüyor, örneğin "12. satırda virgül eksik".
+        warning: Option<String>,
+    },
+    /// Dosyanın ya da klasörün yeni yolu.
+    FilePlace {
+        path: String,
+    },
+    Trash {
+        items: Vec<TrashItem>,
     },
     /// İstek kabul edildi. Durum değişikliği `Event::Server` ile gelir.
     Done,

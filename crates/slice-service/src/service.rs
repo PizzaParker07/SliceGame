@@ -230,6 +230,8 @@ pub struct Instance {
     pub deeds: Deeds,
     /// Yetki ve yasak değişiklikleri sırayla.
     pub people: tokio::sync::Mutex<()>,
+    /// Dosya sayfasının değişiklikleri sırayla.
+    pub filing: tokio::sync::Mutex<()>,
     /// Minecraft'ın yönetim protokolü.
     pub manager: Manager,
     /// Oyunun içinden canlı haber.
@@ -1124,6 +1126,18 @@ impl Service {
                 self.set_vitals(&server, &player, health, food, water)
                     .await
             }
+            ask @ (Ask::Files { .. }
+            | Ask::FindFiles { .. }
+            | Ask::ReadFile { .. }
+            | Ask::SaveFile { .. }
+            | Ask::MakeFolder { .. }
+            | Ask::RenameFile { .. }
+            | Ask::DeleteFile { .. }
+            | Ask::BringFile { .. }
+            | Ask::Unzip { .. }
+            | Ask::Trash { .. }
+            | Ask::Untrash { .. }
+            | Ask::EmptyTrash { .. }) => self.file_answer(ask).await,
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
             Ask::CancelRestart { server } => self.cancel_restart(&server),
@@ -1219,6 +1233,7 @@ impl Service {
             harms: Harms::default(),
             deeds: Deeds::default(),
             people: Default::default(),
+            filing: Default::default(),
             manager: Manager::default(),
             agent: Agent::default(),
             rules: Rules::default(),
@@ -1959,6 +1974,7 @@ fn load(
         rules: Rules::default(),
         deeds: Deeds::default(),
         people: Default::default(),
+        filing: Default::default(),
         manager: Manager::default(),
         agent: Agent::default(),
         folder,
