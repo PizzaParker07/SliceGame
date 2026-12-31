@@ -263,6 +263,18 @@ async fn talk(api: Arc<Api>, mut socket: WebSocket) {
                             | Ask::RustSettings { .. }
                             | Ask::Staff { .. }
                             | Ask::Reach { .. }
+                            | Ask::Files { .. }
+                            | Ask::FindFiles { .. }
+                            | Ask::ReadFile { .. }
+                            | Ask::SaveFile { .. }
+                            | Ask::MakeFolder { .. }
+                            | Ask::RenameFile { .. }
+                            | Ask::DeleteFile { .. }
+                            | Ask::BringFile { .. }
+                            | Ask::Unzip { .. }
+                            | Ask::Trash { .. }
+                            | Ask::Untrash { .. }
+                            | Ask::EmptyTrash { .. }
                             | Ask::SetStaff { .. }
                             | Ask::SetRust { .. }
                             | Ask::Delete { .. }
