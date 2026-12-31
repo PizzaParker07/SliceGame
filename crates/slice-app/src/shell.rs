@@ -1344,6 +1344,12 @@ impl Shell {
             )
     }
 
+    /// Üst aramanın sonuç listesi açık mı?
+    pub fn listing(&self) -> bool {
+        let text = self.text(Field::Search);
+        self.searching && !text.is_empty() && !self.found(text).is_empty()
+    }
+
     fn corner(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let control =
             |id: &'static str, glyph: &'static str, side: f32, area: WindowControlArea| {
@@ -1361,7 +1367,7 @@ impl Shell {
                     .child(icon(glyph, side, gpui::white()))
             };
         let found = self.found(self.text(Field::Search));
-        let list = self.searching && !self.text(Field::Search).is_empty() && !found.is_empty();
+        let list = self.listing();
         div()
             .absolute()
             .right(px(28.))

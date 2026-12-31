@@ -24,7 +24,7 @@ use crate::{
     shell::{Field, Page, Shell},
     sound::Taps,
     store::{Order, Price, Site},
-    ui::{AMBER, LIME, bold, c, pill, soft, white},
+    ui::{AMBER, LIME, RED, bold, c, pill, soft, white},
     webview::{Heard, Slot, Way, Wish, host, is_here, may_open, native},
 };
 
@@ -173,9 +173,8 @@ impl Shell {
     /// Üstüne bizim bir şeyimiz binmiyorsa görünür.
     fn web_clear(&self) -> bool {
         let live = self.live.as_ref();
-        let list = self.searching && !self.text(Field::Search).is_empty();
         self.browsing()
-            && !list
+            && !self.listing()
             && live.is_some_and(|l| {
                 l.knocks.is_empty()
                     && l.web
@@ -323,6 +322,8 @@ impl Shell {
             if let Some(web) = self.web() {
                 web.came.pop_front();
             }
+            // "iniyor" yazısı onay kartının altında kalmasın.
+            self.notice = None;
             self.ask_file(path);
         }
         if idle {
@@ -423,7 +424,7 @@ impl Shell {
             };
             div()
                 .flex()
-                .min_w(px(120.))
+                .flex_none()
                 .items_center()
                 .gap(px(8.))
                 .h(px(40.))
@@ -434,21 +435,11 @@ impl Shell {
                 .child(bold(15., name).max_w(px(300.)).truncate())
         });
         let busy = matches!(web.state, State::Opening | State::Waiting | State::Loading);
-        let forget = if web.doubt {
-            pill(
-                "web-forget",
-                "Eminim, oturumu sil",
-                c(crate::ui::RED),
-                gpui::white(),
-            )
-        } else {
-            pill("web-forget", "Oturumu sil", white(0.12), gpui::white())
-        };
-        let forget = forget
-            .h(px(40.))
-            .px(px(15.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.forget_web(cx);
+        let forget =
+            small("web-forget", "sign-out", true).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(web) = this.web() {
+                    web.doubt ^= true;
+                }
                 cx.notify();
             }));
         let second = bar()
@@ -585,15 +576,30 @@ impl Shell {
                     "Uygulamanın içinde açtığın sitelerdeki girişlerin silinir. Tarayıcındakiler durur.",
                 ))
                 .child(
-                    pill("web-keep", "Vazgeç", white(0.16), gpui::white()).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if let Some(web) = this.web() {
-                                web.doubt = false;
-                            }
-                            cx.notify();
-                        },
-                    )),
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(
+                            pill("web-gone", "Oturumu sil", c(RED), gpui::white()).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.forget_web(cx);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            pill("web-keep", "Vazgeç", white(0.16), gpui::white()).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(web) = this.web() {
+                                        web.doubt = false;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
                 ),
+            // Yalnızca üstüne bir kartımız geldi; açılmıyor.
+            State::Loading | State::Ready => div(),
             _ => bold(20., format!("{name} açılıyor")),
         };
         div()
@@ -633,7 +639,7 @@ impl Shell {
             };
             pill(name, name, ground, ink)
                 .h(px(36.))
-                .px(px(13.))
+                .px(px(if self.area.0 < 1200. { 11. } else { 13. }))
                 .when(deaf, |d| d.opacity(0.4))
         };
         let prices = [
@@ -693,9 +699,6 @@ impl Shell {
 
     fn forget_web(&mut self, cx: &mut Context<Self>) {
         let Some(web) = self.web() else { return };
-        if !std::mem::replace(&mut web.doubt, true) {
-            return;
-        }
         web.doubt = false;
         let slot = web.slot.clone();
         outside(cx, move || slot.forget());
