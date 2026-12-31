@@ -2312,3 +2312,185 @@ fn guesses_fill_the_edge_of_the_real_world() {
     let after = stamps(&map);
     assert!(before[0] != after[0] && before[1] != after[1] && before[2] == after[2]);
 }
+
+// ---- Diske yazılmamış bloklar ----
+
+const LIVE_WORLDS: [(World, &str); 3] = [
+    (World::Overworld, "overworld"),
+    (World::Nether, "the_nether"),
+    (World::End, "the_end"),
+];
+
+/// Ağaçlı, mağaralı, ışığı oyundaki gibi yazılmış küçük dünya ve parça (0, 0) çevresinde bir krater,
+/// bir çatı deliği, konmuş bloklar. Hepsi parça ve karo sınırına da taşar.
+fn before_and_after() -> (Synth, Vec<BlockChange>) {
+    let mut w = Synth::new();
+    for (x, z) in (-48..80).flat_map(|x| (-48..80).map(move |z| (x, z))) {
+        w.column(x, z, 40, 63, "stone");
+        w.set(x, 63, z, "grass_block[snowy=false]");
+        // Yerin altında salon.
+        if (4..28).contains(&x) && (4..28).contains(&z) {
+            w.column(x, z, 50, 58, "air");
+        }
+    }
+    let mut changes = Vec::new();
+    for (x, y, z) in
+        (-7..8).flat_map(|x| (-7..8).flat_map(move |z| (52..64).map(move |y| (x, y, z))))
+    {
+        if x * x + z * z + (y - 63) * (y - 63) < 50 {
+            changes.push(change(x, y, z, None));
+        }
+    }
+    for y in 58..64 {
+        changes.push(change(16, y, 16, None));
+    }
+    changes.push(change(20, 64, 20, Some("oak_planks")));
+    // Deneme dünyasının ışığı tam küpleri bilir; basamağın yerine gövde.
+    changes.push(change(31, 64, 31, Some("oak_log[axis=x]")));
+    changes.push(change(5, 62, 20, Some("gold_block")));
+    // Sonra gelen geçerlidir.
+    changes.push(change(24, 64, 4, Some("stone")));
+    changes.push(change(24, 64, 4, None));
+    (w, changes)
+}
+
+fn save(w: &mut Synth, changes: &[BlockChange]) {
+    for c in changes {
+        let block = c.block.as_deref().unwrap_or("air");
+        w.set(c.x, c.y, c.z, block.trim_start_matches("minecraft:"));
+        w.save(c.x >> 4, c.z >> 4);
+    }
+}
+
+#[test]
+fn blocks_not_saved_yet_look_like_saved_ones() {
+    for (world, name) in LIVE_WORLDS {
+        let (old, new) = (Folder::new(), Folder::new());
+        let (mut w, changes) = before_and_after();
+        w.shine();
+        w.write(&old.region(name), Format::New);
+        let live = old.open();
+        let views = |map: &Map| {
+            let near = (-1..2).flat_map(|x| (-1..2).map(move |z| (x, z)));
+            let near: Vec<_> = near.map(|(x, z)| map.solid(world, x, z)).collect();
+            let far = [(-1, -1), (0, 0)].map(|(x, z)| map.far(world, x, z));
+            let tiles = [(0, 0, 0), (0, -1, 0), (1, 0, 0), (3, 0, 0)];
+            let tiles = tiles.map(|(zoom, x, z)| map.tile(world, zoom, x, z));
+            (near, far, tiles)
+        };
+        let stamps = |map: &Map| {
+            [
+                map.stamp(world, 0, 0),
+                map.stamp(world, -1, 0),
+                map.far_stamp(world, 0, 0),
+                map.stamp_with(world, 0, 0),
+            ]
+        };
+        let (first, before) = (views(&live), stamps(&live));
+        let told = live.overlay(world, &changes, SystemTime::now());
+        let told: HashSet<_> = told.iter().map(|t| (t.zoom, t.x, t.z)).collect();
+        for tile in [
+            (0, 0, 0),
+            (0, -1, 0),
+            (0, 0, -1),
+            (0, -1, -1),
+            (1, 0, 0),
+            (8, 0, 0),
+        ] {
+            assert!(told.contains(&tile), "{tile:?}");
+        }
+        for (a, b) in before.iter().zip(stamps(&live)) {
+            assert!(b.is_some() && *a != b);
+        }
+
+        save(&mut w, &changes);
+        w.shine();
+        w.write(&new.region(name), Format::New);
+        let (live, saved) = (views(&live), views(&new.open()));
+        assert!(live.0 != first.0 && live.1 != first.1 && live.2 != first.2);
+        for (i, (live, saved)) in live.0.iter().zip(&saved.0).enumerate() {
+            assert!(live == saved, "{world:?} parça {i}");
+        }
+        assert!(live.1 == saved.1, "{world:?} uzak");
+        assert!(live.2 == saved.2, "{world:?} karo");
+    }
+}
+
+/// Oyun chunk'ı yazınca bekleyen blok ancak diskte de varsa bırakılır.
+#[test]
+fn a_save_racing_with_the_change_does_not_bring_the_old_block_back() {
+    let folder = Folder::new();
+    let region = folder.region("overworld");
+    let mut w = flat(0..2, 0..2);
+    w.write(&region, Format::New);
+    let map = folder.open();
+    let world = World::Overworld;
+    let look = |map: &Map| (map.tile(world, 0, 0, 0), map.solid(world, 0, 0));
+    let old = look(&map);
+    // Deneme dünyasında chunk 1000. saniyede yazılır, her kayıtta bir saniye sonra.
+    let at = |seconds| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    let gold = [change(3, 63, 3, Some("gold_block"))];
+    map.overlay(world, &gold, at(1001));
+    let new = look(&map);
+    assert!(new.0 != old.0 && new.1 != old.1);
+
+    // Aynı saniyede yazılan chunk'ta daha eski blok var.
+    w.save(0, 0);
+    w.write(&region, Format::New);
+    assert!(map.refresh().is_empty(), "görünüş değişmedi");
+    assert!(look(&map) == new);
+
+    // Sonraki kayıtta blok da var: bırakılır, yine bir şey değişmez.
+    w.set(3, 63, 3, "gold_block");
+    w.save(0, 0);
+    w.write(&region, Format::New);
+    assert!(map.refresh().is_empty());
+    assert!(look(&map) == new);
+    // Bırakıldığı için artık yalnız disk geçerlidir.
+    w.set(3, 63, 3, "grass_block[snowy=false]");
+    w.save(0, 0);
+    w.write(&region, Format::New);
+    assert!(!map.refresh().is_empty());
+    assert!(look(&map) == old);
+
+    // Aracının kaçırdığı değişiklik: yeterince sonra yazılan chunk her durumda kazanır.
+    map.overlay(world, &gold, at(1003));
+    assert!(look(&map) == new);
+    for _ in 0..15 {
+        w.save(0, 0);
+    }
+    w.write(&region, Format::New);
+    assert!(!map.refresh().is_empty());
+    assert!(look(&map) == old);
+
+    // Sunucu kapanınca hepsi düşer.
+    map.overlay(world, &gold, SystemTime::now());
+    assert!(!map.clear_overlay().is_empty() && map.clear_overlay().is_empty());
+    assert!(look(&map) == old);
+}
+
+#[test]
+fn a_change_in_a_chunk_not_on_disk_waits_for_it() {
+    let folder = Folder::new();
+    let region = folder.region("overworld");
+    let mut w = flat(0..1, 0..1);
+    w.write(&region, Format::New);
+    let map = folder.open();
+    let far = [
+        change(170, 63, 5, Some("gold_block")),
+        change(170, 90, 5, Some("stone")),
+    ];
+    assert!(
+        map.overlay(World::Overworld, &far, SystemTime::now())
+            .is_empty()
+    );
+    assert!(map.solid(World::Overworld, 5, 0).is_none());
+    for (x, z) in (160..176).flat_map(|x| (0..16).map(move |z| (x, z))) {
+        w.column(x, z, 60, 64, "dirt");
+    }
+    w.write(&region, Format::New);
+    assert!(!map.refresh().is_empty());
+    let piece = map.solid(World::Overworld, 5, 0).unwrap();
+    // Chunk'ın en üst bölümünün de üstüne konan blok.
+    assert!(piece.solid.iter().any(|v| v.at[1] == 91 * 16));
+}

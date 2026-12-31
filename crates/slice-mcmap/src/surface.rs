@@ -17,6 +17,7 @@ use crate::biomes;
 use crate::blocks::{self, AIR, Layer, Props, Style};
 use crate::nbt::{BYTES, Broken, COMPOUND, INT, INTS, LIST, LONGS, Reader, Result, STRING};
 use crate::numbers::{self, Registry};
+use crate::overlay::{self, Same};
 
 /// Bir bölümde 4096 blok var; palet bundan uzun olamaz.
 const MAX_PALETTE: usize = 4096;
@@ -461,6 +462,55 @@ impl<'a> Chunk<'a> {
 }
 
 impl Chunk<'_> {
+    /// Diskteki blok `wanted` ile aynı mı? Bozuk bölüm hiçbir şeye benzemez.
+    pub fn shows(&self, y: i32, column: usize, wanted: &numbers::State) -> Same {
+        let section = self.sections.iter().find(|s| s.y == y >> 4);
+        let blocks = section.map(|s| &s.blocks);
+        let block = match blocks {
+            Some(blocks) if blocks.palette.len() > 1 => {
+                let cell = (y & 15) as usize * 256 + column;
+                let layout = blocks.layout(4, &[4096]);
+                match layout.and_then(|layout| blocks.index(layout, cell)) {
+                    Ok(index) => Some(&blocks.palette[index]),
+                    Err(Broken) => return Same::No,
+                }
+            }
+            Some(blocks) => blocks.palette.first(),
+            None => None,
+        };
+        let air = |name: &str| {
+            matches!(
+                name.strip_prefix("minecraft:").unwrap_or(name),
+                "air" | "cave_air" | "void_air"
+            )
+        };
+        let name = block.map_or("minecraft:air", |b| b.name);
+        if air(name) || air(&wanted.name) {
+            return if air(name) && air(&wanted.name) {
+                Same::Yes
+            } else {
+                Same::No
+            };
+        }
+        let full = |name: &str| match name.contains(':') {
+            true => name.to_owned(),
+            false => format!("minecraft:{name}"),
+        };
+        if full(name) != wanted.name {
+            return Same::No;
+        }
+        let props = block.map(Block::properties).unwrap_or_default();
+        let agrees = |(key, value): &(&str, &str)| {
+            let mut own = wanted.props.iter().filter(|(k, _)| k == key);
+            own.all(|(_, v)| v == value)
+        };
+        match props.iter().all(agrees) {
+            true if props.len() == wanted.props.len() => Same::Yes,
+            true => Same::Perhaps,
+            false => Same::No,
+        }
+    }
+
     /// Yukarıdan aşağı.
     pub fn sections(&self) -> &[Section<'_>] {
         &self.sections
@@ -793,7 +843,8 @@ fn name_looks(columns: &mut [Column; 256], layers: &Layers) -> Vec<String> {
     let name = |look: u32| -> Option<String> {
         if look & EDITED != 0 && look != NO_LOOK {
             let at = ((look >> 8 & 0xffff) as i32 - 2048, (look & 255) as usize);
-            return Some(layers.edits.get(&at)?.look.clone());
+            let state = overlay::state(&layers.edits.get(&at)?.look);
+            return Some(Block::from_state(&state).look());
         }
         let (_, section) = layers.layers.get((look >> 12) as usize)?;
         Some(
