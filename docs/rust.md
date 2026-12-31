@@ -36,6 +36,7 @@ Denenen yollar:
 - Ağ yokken vazgeçmez, sonsuza dek `Retrying...` yazar; üç dakika ilerlemezse biz kapatırız.
 - Kurulumun bittiği `steamapps/appmanifest_258550.acf` içindeki `StateFlags` 4 ile anlaşılır. Yarıda kesilen indirme kaldığı yerden sürer.
 - Valve SteamCMD paketleri için özet yayımlamıyor; yalnızca HTTPS'e güvenilir.
+- Windows'taki SteamCMD, **kendi yolunda** İngilizce olmayan harf varsa açılmaz (`Fatal Error: … cannot run from a folder path that includes non-English characters`, çıkış 254; Wine'da kod sayfası 1252 ve 1254 ile aynı). Veri klasörü `C:\Users\Şükrü\…` altındaysa hep olur. O zaman `%ProgramData%` içine kurulan geçici bir kavşaktan açılır, dosyalar yerinde kalır, iş bitince kavşak kalkar (`steam.rs`, `Way`). Mac ve Linux sürümünde bu sınır yoktur.
 
 ## Açılış
 
@@ -355,7 +356,9 @@ Amaç gerçek bir sunucu değil: bir iki kişinin kendi Mac'inde eklenti ve öze
 
 ### Ne denendi
 
-**Hiçbiri Mac'te denenmedi.** Aynı kod yolu Linux'ta Wine 9.0 ile, gerçek Windows sunucusuyla (2638, 1000 metre) ve servis üzerinden çalıştırıldı:
+**Gerçek Mac'te** (31 Aralık 2026, GitHub'ın macos-15 makinesi: Apple Silicon sanal makine, 3 çekirdek, 7 GB; Rosetta hazırdı) servis üzerinden, 1000 metre: Wine'ın ve oyunun inip kurulması 144 sn (Wine'ın payı 54 sn), ilk açılış 182 sn, `SteamServer Connected` geldi, konsol ve sohbet Türkçe harflerle çalıştı, harita karosu geldi, kaydederek kapanış 4,4 sn. Mono çökmesi görülmedi. Sunucu yaklaşık üç dakika açık kaldı; yinelemek için `[rust mac]` (docs/paketleme.md). Mac'te **denenmeyenler:** oyuncunun girmesi, uzun süre açık kalma, büyük dünya, Carbon, iki sunucu, yedek, Intel Mac.
+
+Aynı kod yolu Linux'ta Wine 9.0 ile, gerçek Windows sunucusuyla (2638, 1000 metre) ve servis üzerinden çalıştırıldı:
 
 | Deneme | Sonuç |
 |---|---|
@@ -368,10 +371,8 @@ Amaç gerçek bir sunucu değil: bir iki kişinin kendi Mac'inde eklenti ve öze
 
 Bilinmeyenler, önem sırasıyla:
 
-1. Steam bağlantısı Mac'te. Linux'ta Wine 9.0 ve 11.0 ile `SteamServer Connected` geldi (21-22. saniye, Linux sunucusuyla aynı). Buradaki önceki başarısızlık bulut ortamının araya giren sertifikasındandı; ortam TLS'i açmadan geçirince düzeldi. **Mac ve Rosetta için kanıt değil.**
-2. Hile korumasının (EAC) sunucu tarafı Wine'da oyuncu kabul ediyor mu? Günlükte hata yok, oyuncuyla denenmedi. Mac'te Rust sunucusunu Wine ile açtığını yazan kimse bulunamadı.
-3. Wine paketi indirilip bakıldı: özeti Homebrew'unkiyle aynı, `wine` x86_64 ve yeri kodun beklediği gibi (açılmış hâli 816 MB). Dosyanın adı Homebrew'dakinden farklıdır: `wine-stable-11.0_1-macos-x64.tar.xz`. **Mac'te açılmadı.**
-4. SteamCMD'nin Mac sürümü, Rosetta denetimi ve Mac'teki hız denenmedi. Kodun Mac için derlendiği tür denetimiyle görüldü.
+1. Hile korumasının (EAC) sunucu tarafı Wine'da oyuncu kabul ediyor mu? Günlükte hata yok, oyuncuyla denenmedi. Mac'te Rust sunucusunu Wine ile açtığını yazan kimse bulunamadı.
+2. Gatekeeper kullanıcının Mac'inde Wine'ı engelliyor mu? GitHub'ın makinesinde engellemedi, ama orada denetimin açık olup olmadığına bakılmadı.
 
 Linux'ta yinelemek için (Wine gerekir):
 
@@ -381,7 +382,7 @@ SLICE_RUST_WINE=/usr/bin/wine SLICE_RUST_EV=/bos/klasor cargo test -p slice-serv
 
 ### Bellek ve açılış süresi
 
-2638 sürümü, 1000 metre, oyuncu yok, 4 çekirdekli Linux makinesi. Wine 9.0'ın kendi süreçleri de sayıldı. **Mac'te ölçülmedi;** Rosetta'nın payı bilinmiyor.
+2638 sürümü, 1000 metre, oyuncu yok, 4 çekirdekli Linux makinesi. Wine 9.0'ın kendi süreçleri de sayıldı. Mac'teki tek ölçüm: ilk açılış 182 sn, en çok 1674 MB. O sayı **alt sınırdır**: macOS'un sıkıştırdığı bellek içinde değildir.
 
 | | İlk açılış | Dünya kayıtlıyken | En çok bellek |
 |---|---|---|---|
@@ -402,7 +403,7 @@ Hepsi birden yaklaşık %2 bellek ve 1 saniye kazandırıyor. Süre dünyanın �
 
 ### Bilinen sorunlar
 
-- **Paket imzalı değil.** Homebrew aynı paketi 1 Eylül 2026'da "Gatekeeper denetiminden geçmiyor" diye devre dışı bıraktı. Bizim indirdiğimiz dosyaya macOS karantina işareti koymadığı için açılması beklenir, ama denenmedi. Engellenirse biz işareti kaldırmayız, kullanıcıya söyleriz. Kullanıcı kurulum ekranında inmesine izin vermeden Wine indirilmez.
+- **Paket imzalı değil.** Homebrew aynı paketi 1 Eylül 2026'da "Gatekeeper denetiminden geçmiyor" diye devre dışı bıraktı. Bizim indirdiğimiz dosyaya macOS karantina işareti koymadığı için açılması beklenir; GitHub'ın Mac'inde açıldı. Engellenirse biz işareti kaldırmayız, kullanıcıya söyleriz. Kullanıcı kurulum ekranında inmesine izin vermeden Wine indirilmez.
 - Apple, Rosetta'nın genel desteğini macOS 27 ile bitiriyor (<https://developer.apple.com/news/?id=w5ngl9k2>). macOS 28'de bu yol çalışmayabilir.
 - `ROSETTA_ADVERTISE_AVX=1` veriliyor (macOS 15 ve sonrası). Apple'ın belgesinde yok, toplulukta kullanılıyor; gerekip gerekmediği denenmedi.
 - Mac'te Wine, takılı diskler için kendiliğinden yeni sürücü açabilir; denenmedi.

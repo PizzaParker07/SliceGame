@@ -1111,8 +1111,10 @@ namespace Oxide.Plugins
             (&settings["Analytics"]["Enabled"], &settings["Rcon"]),
             (&false.into(), &true.into())
         );
-        // Sade sunucular açık oyun klasöründe yalnızca Windows'ta dosya görür, o da kapalıdır.
-        assert_eq!(game.join(HOOK[0]).exists(), cfg!(windows));
+        // Sade sunucular ortak oyun klasöründe yalnızca Windows sunucusunda (Mac'te de o çalışır)
+        // dosya görür, o da kapalıdır.
+        let windows = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(game.join(HOOK[0]).exists(), windows);
         carbon.remove_program().unwrap();
         assert!(!carbon.is_installed() && carbon.version().is_none());
         assert_eq!(carbon.list().len(), 1);

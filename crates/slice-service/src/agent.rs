@@ -530,7 +530,7 @@ fn hear(
             {
                 let mut places = lock(&agent.places);
                 for step in &moves {
-                    places.insert(step.player.clone(), (step.at.clone(), step.yaw));
+                    places.insert(step.player.clone(), (step.at, step.yaw));
                 }
             }
             instance.send(Event::Moves {
