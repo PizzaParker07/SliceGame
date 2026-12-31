@@ -27,6 +27,7 @@ use crate::{
     facepunch,
     faces::Faces,
     files::{self, now_ms},
+    gate::{Gates, Net},
     harmwork::Harms,
     install::{Sources, Web},
     itemlist, itempic,
@@ -73,6 +74,8 @@ pub struct Config {
     pub wipe_notice: Duration,
     /// Rust sunucusu Mac'teki gibi bu Wine ile açılsın; Mac'i Linux'ta denemek için.
     pub rust_wine: Option<PathBuf>,
+    /// Evdeki ağ ve modem.
+    pub net: Net,
 }
 
 impl Config {
@@ -88,6 +91,7 @@ impl Config {
             steam_after: Duration::from_secs(60),
             wipe_notice: Duration::from_secs(15),
             rust_wine: None,
+            net: Net::default(),
         }
     }
 }
@@ -132,6 +136,9 @@ pub struct Record {
     pub rust_seen: slice_proto::RustSettings,
     #[serde(default)]
     pub upkeep: crate::restart::Upkeep,
+    /// Kullanıcı modemde kapı açılsın istedi.
+    #[serde(default)]
+    pub gate: bool,
 }
 
 fn paper() -> Software {
@@ -554,6 +561,7 @@ pub struct Inner {
     faces: Faces,
     textures: textures::Shelf,
     seed_maps: SeedMaps,
+    pub(crate) gates: Gates,
 }
 
 #[derive(Clone)]
@@ -618,6 +626,7 @@ impl Service {
             )?,
             textures: textures::Shelf::new(&config.home),
             seed_maps: SeedMaps::new(&config.home),
+            gates: Gates::new(config.net, &config.home)?,
             modrinth: Modrinth::new(
                 &config.sources.modrinth,
                 &config.sources.modrinth_files,
@@ -1046,7 +1055,7 @@ impl Service {
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
             Ask::StatsPast { server, hours } => self.stats_past(&server, hours).await,
             Ask::SetAlarms { server, alarms } => self.set_alarms(&server, alarms),
-            Ask::Reach { .. } | Ask::OpenGate { .. } => Err("Bu özellik henüz hazır değil.".into()),
+            Ask::Reach { .. } | Ask::OpenGate { .. } => self.gate_answer(&ask).await,
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
             Ask::CancelRestart { server } => self.cancel_restart(&server),
@@ -1119,6 +1128,7 @@ impl Service {
                 ..Default::default()
             },
             rust_seen: Default::default(),
+            gate: false,
             upkeep: Default::default(),
         };
         let instance = Arc::new(Instance {
@@ -1783,10 +1793,11 @@ impl Service {
                 }
             }
             if !open {
-                return;
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.close_gates().await;
     }
 }
 

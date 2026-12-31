@@ -54,6 +54,7 @@ async fn run() -> Result<(), Refusal> {
     tokio::spawn(service.clone().watch_rust());
     tokio::spawn(service.clone().keep_wipes());
     tokio::spawn(service.clone().keep_restarts());
+    tokio::spawn(service.clone().keep_gates());
     let router = api::router(service.clone(), token, service.maps());
     let result = tokio::select! {
         result = async { axum::serve(listener, router).await } => {

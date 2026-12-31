@@ -164,6 +164,10 @@ Minecraft 1.21.9'dan beri oyunun kendi yönetim kapısı var (`manage.rs`). Serv
 - `Instance::quiet_save`: `save-all` yazmadan kayıt. Protokol `save-off`'u çiğnediği için önce kaydın açık olduğu sorulur. Oyun her kayıtta günlük dosyasına yine bir satır yazar; konsolda gösterilmez.
 - Oyuncunun envanteri ve yeri bu protokolde yoktur.
 
+## Arkadaşını çağır
+
+`card.rs` ev adresini, `igd.rs` modemle konuşmayı, `gate.rs` kapının ne zaman açık olacağını bilir. Davranış ve güvenlik: `docs/davet.md`. Açılan kapılar `<veri klasörü>/kapilar.json`'da yazılıdır.
+
 ## Oyun ayarları
 
 `src/rules.rs`.
