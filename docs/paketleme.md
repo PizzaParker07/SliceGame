@@ -1,17 +1,18 @@
 # Paketleme
 
-Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. Depo gizli olduğu için dakikalar kotadan düşer; bu yüzden yalnız `claude/slice-paket` dalına gönderilen son commit'in iletisi isteyince çalışır:
+Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. Depo herkese açık olduğu için dakikalar ücretsizdir, günlükleri ve artifact'ları herkes görür. Koşular uzun sürdüğü için iş yalnız `claude/slice-paket` dalına gönderilen son commit'in iletisi isteyince çalışır:
 
 | İletide | Ne çalışır |
 |---|---|
 | `[paket]` | Windows paketi |
 | `[paket mac]` | Windows ve iki Mac paketi |
 | `[paket silicon]` | Yalnız Apple Silicon paketi, kısa açılış denemesiyle |
+| `[paket capraz]` | Linux'ta derlenen Apple Silicon paketi, gerçek Mac'te açılır; `[paket mac]` bunu da yapar |
 | `[rust mac]` | Apple Silicon'da gerçek Rust sunucusu, Wine ile (`rust-mac.yml`) |
 | `[test]` | Uzun testler, Windows'ta |
 | `[test mac]` | Uzun testler, Windows'ta ve iki Mac'te |
 
-İkisi birlikte yazılabilir. Yeni istek süreni iptal eder. Paketler çalışmanın (run) sayfasındaki "Artifacts" bölümünde 7 gün durur; indirmek depoya erişim ister.
+İkisi birlikte yazılabilir. Yeni istek süreni iptal eder. Paketler çalışmanın (run) sayfasındaki "Artifacts" bölümünde 7 gün durur; indirmek için GitHub hesabıyla giriş yapmak yeter.
 
 | Paket | Kime |
 |---|---|

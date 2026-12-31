@@ -1,10 +1,12 @@
 name: Paket
 
-# Depo gizli: dakikalar kotadan düşer, Mac dakikası Linux'unkinin on katıdır. Bu yüzden iş yalnız
-# commit iletisi isteyince başlar:
+# Depo herkese açık: dakikalar ücretsizdir, günlükleri ve artifact'ları herkes görür. Bir koşu uzun
+# sürdüğü için iş yine de yalnız commit iletisi isteyince başlar. Sır kullanılmaz ve iş çekme
+# isteğiyle (`pull_request_target` dahil) başlamaz: dışarıdan gelen kod burada çalışmaz.
 #   [paket]      Windows paketi
-#   [paket mac]  Windows ve iki Mac paketi
+#   [paket mac]  Windows ve iki Mac paketi, Linux'ta derlenen Mac paketi de
 #   [paket silicon]  yalnız Apple Silicon paketi, kısa açılış denemesiyle
+#   [paket capraz]   yalnız Linux'ta derlenen Apple Silicon paketi; gerçek Mac'te açılır
 #   [test]       uzun testler, Windows'ta
 #   [test mac]   uzun testler, Windows'ta ve iki Mac'te
 on:
@@ -31,6 +33,7 @@ concurrency:
       || contains(github.event.head_commit.message, '[paket]')
       || contains(github.event.head_commit.message, '[paket mac]')
       || contains(github.event.head_commit.message, '[paket silicon]')
+      || contains(github.event.head_commit.message, '[paket capraz]')
       || contains(github.event.head_commit.message, '[test]')
       || contains(github.event.head_commit.message, '[test mac]'))
       && github.ref || github.run_id }}
@@ -105,6 +108,57 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Bulut ortamında yapılan Mac paketi (tools/paket/mac-linux) gerçek Mac'te açılıyor mu?
+  capraz:
+    name: Mac paketi, Linux'ta
+    if: >-
+      ${{ inputs.mac || contains(github.event.head_commit.message, '[paket mac]')
+      || contains(github.event.head_commit.message, '[paket capraz]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Derle ve paketle
+        run: tools/paket/mac-linux/yap.sh apple-silicon
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capraz-mac-apple-silicon
+          path: target/paket/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  capraz-deneme:
+    name: Linux'ta derlenen paket, Mac'te
+    needs: capraz
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: capraz-mac-apple-silicon
+          path: target/paket
+      - name: Aç
+        run: |
+          mkdir -p target/deneme
+          ditto -x -k target/paket/*.zip target/deneme
+      - name: İmza
+        run: codesign --verify --deep --strict --verbose=2 target/deneme/SliceGame.app
+      - name: Duman denemesi
+        if: ${{ !cancelled() }}
+        run: python3 tools/paket/duman.py target/deneme/SliceGame.app/Contents/MacOS/slicegame target/goruntu/pencere.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: goruntu-capraz-mac
+          path: target/goruntu
+          if-no-files-found: ignore
+          retention-days: 7
+
   windows:
     name: Windows
     if: >-
@@ -117,8 +171,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Geçiş denemeleri eski sürümleri derler. Kimlik sonraki adımlara bırakılmadığı ve depo
-          # gizli olduğu için sonradan `git fetch` olmaz; geçmiş burada gelir.
+          # Geçiş denemeleri eski sürümleri derler. Kimlik sonraki adımlara bırakılmadığı
+          # için geçmiş burada gelir; depo gizliyken sonradan `git fetch` olmaz.
           fetch-depth: 0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
