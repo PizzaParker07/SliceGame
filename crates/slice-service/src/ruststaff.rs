@@ -57,7 +57,7 @@ fn change(text: &str, player: &str, name: &str, role: Option<Role>) -> String {
 }
 
 impl Service {
-    fn is_open(instance: &Instance) -> Result<bool> {
+    pub(crate) fn is_open(instance: &Instance) -> Result<bool> {
         let data = instance.lock();
         not_restoring(&data)?;
         match data.state {

@@ -27,7 +27,7 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
 }
 
 /// Neden yazılmamışsa oyun kendi sözünü koyar.
-fn reason(text: &str) -> Option<String> {
+pub fn reason(text: &str) -> Option<String> {
     let text = text.trim().trim_matches('\'');
     let own = ["Kicked by an operator", "Banned by an operator"];
     let given = !text.is_empty() && !own.contains(&text.trim_end_matches('.'));

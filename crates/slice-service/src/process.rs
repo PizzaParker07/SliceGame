@@ -255,7 +255,7 @@ pub async fn supervise(
     let mut watch = Watch {
         instance,
         reader: console::Reader::default(),
-        tracker: Tracker::new(software, old),
+        tracker: Tracker::new(software, version.as_deref()),
         ready: false,
         eula: false,
         errors: VecDeque::new(),
@@ -277,7 +277,13 @@ pub async fn supervise(
     let status = loop {
         tokio::select! {
             status = child.wait() => break status,
-            Some((raw, stderr)) = lines.recv() => watch.line(&raw, stderr),
+            Some((raw, stderr)) = lines.recv() => {
+                watch.line(&raw, stderr);
+                // Çantaya bakan, süren soruların bitmesini bir sonraki tura dek beklemesin.
+                if watch.tracker.bag_wanted() {
+                    ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
+                }
+            }
             Some(message) = input.recv() => match message {
                 Input::Console(line) => {
                     watch.tracker.user_typed(Instant::now());

@@ -32,6 +32,7 @@ use crate::{
     items::Items,
     java, leftover, level,
     map::{self, Maps},
+    mcstaff,
     modrinth::{self, Modrinth},
     oldest::{self, LogConfig},
     plugins::{Loaded, Plugins},
@@ -206,6 +207,8 @@ pub struct Instance {
     pub harms: Harms,
     pub rules: Rules,
     pub deeds: Deeds,
+    /// Yetki ve yasak değişiklikleri sırayla.
+    pub people: tokio::sync::Mutex<()>,
 }
 
 impl Instance {
@@ -833,6 +836,9 @@ impl Service {
         if let Some(answer) = self.carbon_answer(&ask).await {
             return answer;
         }
+        if let Some(answer) = self.staff_answer(&ask).await {
+            return answer;
+        }
         if let Some(answer) = self.rust_answer(&ask) {
             return answer;
         }
@@ -1060,6 +1066,7 @@ impl Service {
             modules: Default::default(),
             harms: Harms::default(),
             deeds: Deeds::default(),
+            people: Default::default(),
             rules: Rules::default(),
             folder,
             data: Mutex::new(Data::new(record.clone(), installing("Hazırlanıyor", 0.0))),
@@ -1409,7 +1416,10 @@ impl Service {
 
     async fn run(self, instance: Arc<Instance>, mut input: mpsc::Receiver<Input>) {
         let launched = match instance.game {
-            Game::Minecraft => self.launch(&instance).await,
+            Game::Minecraft => {
+                mcstaff::settle(&instance);
+                self.launch(&instance).await
+            }
             Game::Rust => {
                 let state = self.run_rust(&instance, &mut input).await;
                 return self.settle_run(&instance, state).await;
@@ -1757,6 +1767,7 @@ fn load(
         harms: Harms::default(),
         rules: Rules::default(),
         deeds: Deeds::default(),
+        people: Default::default(),
         folder,
         data: Mutex::new(Data::new(record, State::Stopped)),
         events,

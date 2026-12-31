@@ -346,6 +346,7 @@ fn main() {
             "kapi" => info(
                 "Disconnecting Baran (/127.0.0.1:41974): You are not whitelisted on this server!",
             ),
+            order if order.starts_with("minecraft:") => reply(&people(&order[10..])),
             "whitelist on" => reply("Whitelist is now turned on"),
             "whitelist off" => reply("Whitelist is now turned off"),
             "whitelist add yok" => reply("That player does not exist"),
@@ -437,6 +438,17 @@ fn main() {
             "data get entity Ali Pos" => {
                 reply("Ali has the following entity data: [10.5d, 70.0d, -20.5d]");
             }
+            "data get entity Ali Rotation" => {
+                reply("Ali has the following entity data: [-90.0f, 10.0f]");
+            }
+            "data get entity Ali playerGameType" => reply("Ali has the following entity data: 0"),
+            "data get entity Ali equipment" => reply("Found no elements matching equipment"),
+            "data get entity Ali Inventory" => reply(
+                r#"Ali has the following entity data: [{Slot: 0b, id: "minecraft:bread", count: 5}]"#,
+            ),
+            "data get entity Ali foodLevel" => reply("Ali has the following entity data: 18"),
+            "data get entity Ali XpLevel" => reply("Ali has the following entity data: 3"),
+            "data get entity Ali XpP" => reply("Ali has the following entity data: 0.5f"),
             "data get entity Ali Health" => reply("Ali has the following entity data: 12.0f"),
             "data get entity Ali" => reply(
                 r#"Ali has the following entity data: {Pos: [1.5d, 64.0d, 2.5d], Dimension: "minecraft:overworld", Health: 20.0f, foodLevel: 18, XpLevel: 3, XpP: 0.5f, playerGameType: 0, Inventory: [{Slot: 0b, id: "minecraft:bread", count: 5}]}"#,
@@ -451,5 +463,51 @@ fn main() {
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Atma, yasak ve yetki: oyun gibi dosyayı önce yazar, sonra söyler. `op` seviyeyi ayardan alır.
+fn people(order: &str) -> String {
+    let mut words = order.splitn(3, ' ');
+    let (word, name) = (words.next().unwrap(), words.next().unwrap());
+    let file = if word.ends_with("op") {
+        "ops.json"
+    } else {
+        "banned-players.json"
+    };
+    let list = fs::read_to_string(file).unwrap_or_default();
+    let listed = list.contains(&format!("\"{name}\""));
+    let level = fs::read_to_string("server.properties").unwrap_or_default();
+    let level = if level.contains("op-permission-level=3") {
+        3
+    } else {
+        4
+    };
+    let why = words.next().unwrap_or("Banned by an operator.");
+    match (word, listed) {
+        ("kick", _) if name != "Ali" => "No player was found".into(),
+        ("kick", _) => format!("Kicked {name}: {why}"),
+        ("ban", true) => "Nothing changed. The player is already banned".into(),
+        ("ban", false) => {
+            let text = format!(r#"[{{"uuid":"1","name":"{name}","reason":"{why}"}}]"#);
+            fs::write(file, text).unwrap();
+            format!("Banned {name}: {why}")
+        }
+        ("op", false) => {
+            let text = format!(r#"[{{"uuid":"1","name":"{name}","level":{level}}}]"#);
+            fs::write(file, text).unwrap();
+            format!("Made {name} a server operator")
+        }
+        ("op", true) => "Nothing changed. The player already is an operator".into(),
+        ("pardon", true) => {
+            fs::write(file, "[]").unwrap();
+            format!("Unbanned {name}")
+        }
+        ("pardon", false) => "Nothing changed. The player isn't banned".into(),
+        ("deop", true) => {
+            fs::write(file, "[]").unwrap();
+            format!("Made {name} no longer a server operator")
+        }
+        _ => "Nothing changed. The player is not an operator".into(),
     }
 }
