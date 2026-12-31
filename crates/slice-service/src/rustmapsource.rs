@@ -19,7 +19,7 @@ use crate::{
     Result, facepunch, files, modrinth,
     rustrun::IDENTITY,
     rustset::check_link,
-    service::{Record, Service},
+    service::{Instance, Record, Service},
     wine::Wine,
     wipe::Intent,
 };
@@ -210,7 +210,18 @@ impl Service {
     ) -> Result<Reply> {
         self.not_closing()?;
         let instance = self.rust_only(server)?;
-        let seed = instance.lock().record.seed.clone().unwrap_or_default();
+        let intent = self.map_intent(&instance, map, blueprints).await?;
+        self.begin_wipe(&instance, intent)?;
+        Ok(Reply::Done)
+    }
+
+    /// Bu haritayla yapılacak sıfırlama. Hazır haritayı indirir ve denetler; dünyaya dokunmaz.
+    pub(crate) async fn map_intent(
+        &self,
+        instance: &Instance,
+        map: MapChoice,
+        blueprints: bool,
+    ) -> Result<Intent> {
         let made = |seed, world_size, map| Intent {
             blueprints,
             seed,
@@ -218,28 +229,26 @@ impl Service {
             planned: false,
             map,
         };
-        let intent = if let MapChoice::Made { seed, size } = map {
+        if let MapChoice::Made { seed, size } = map {
             let seed = seed.map(|seed| seed.to_string());
             let (seed, size) = facepunch::land(seed.as_deref(), Some(size))?;
-            made(seed.to_string(), size, None)
-        } else {
-            let (check, bytes) = self.load_map(&map).await?;
-            let source = match map {
-                MapChoice::Url { url } => Source::Url(url.trim().to_owned()),
-                _ => {
-                    let copy = format!("{}.map", files::hex(&Sha256::digest(&bytes)[..8]));
-                    let folder = instance.folder().join(FOLDER);
-                    fs::create_dir_all(&folder)
-                        .map_err(|e| format!("Haritaya yer açılamadı: {e}"))?;
-                    files::write_atomic(&folder.join(&copy), &bytes)?;
-                    let name = check.name;
-                    Source::File { name, copy }
-                }
-            };
-            made(seed, check.size, Some(source))
+            return Ok(made(seed.to_string(), size, None));
+        }
+        let (check, bytes) = self.load_map(&map).await?;
+        let source = match map {
+            MapChoice::Url { url } => Source::Url(url.trim().to_owned()),
+            _ => {
+                let copy = format!("{}.map", files::hex(&Sha256::digest(&bytes)[..8]));
+                let folder = instance.folder().join(FOLDER);
+                fs::create_dir_all(&folder).map_err(|e| format!("Haritaya yer açılamadı: {e}"))?;
+                files::write_atomic(&folder.join(&copy), &bytes)?;
+                let name = check.name;
+                Source::File { name, copy }
+            }
         };
-        self.begin_wipe(&instance, intent)?;
-        Ok(Reply::Done)
+        // Hazır haritadan üretilene dönülürse eski tohum hatırlansın.
+        let seed = instance.lock().record.seed.clone().unwrap_or_default();
+        Ok(made(seed, check.size, Some(source)))
     }
 }
 
