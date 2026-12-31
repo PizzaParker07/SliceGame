@@ -3246,6 +3246,46 @@ async fn a_ready_map_replaces_the_world() {
     );
 }
 
+/// Oyun haritayı programının yanına indirir, çalışma dizininde arar. Oxide'da ikisi ayrıdır.
+#[tokio::test]
+async fn a_ready_map_opens_with_oxide() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let install = Ask::InstallFramework {
+        server: id.clone(),
+        framework: FrameworkKind::Oxide,
+        version: "2.0.8159".into(),
+    };
+    assert_eq!(b.plugin_work(install).await, None);
+    let good = b.home.0.join("harita.map");
+    fs::write(&good, synth::Synth::default().file()).unwrap();
+    let path = good.to_str().unwrap().into();
+    let set = Ask::SetMap {
+        server: id.clone(),
+        map: MapChoice::File { path },
+        blueprints: false,
+    };
+    b.service.answer(set).await.unwrap();
+    assert_eq!(b.work_done(&id).await, None);
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    b.stop(&id).await;
+    let args = b.read(&id, "args.txt");
+    let name = args.split("+server.identity\n").nth(1).unwrap();
+    let name = name.lines().next().unwrap();
+    let own = b.folder(&id);
+    let data = fs::canonicalize(own.join("server/dunya")).unwrap();
+    for place in ["server", "oxide-oyun/server"] {
+        let link = fs::canonicalize(own.join(place).join(name)).unwrap();
+        assert_eq!(link, data, "{place}");
+    }
+    // Kopya bağla birlikte gider, dünya durur.
+    fs::write(data.join("dunya.sav"), "dünya").unwrap();
+    let remove = Ask::RemoveFramework { server: id.clone() };
+    assert_eq!(b.plugin_work(remove).await, None);
+    assert!(!own.join("oxide-oyun").exists());
+    assert_eq!(b.read(&id, "server/dunya/dunya.sav"), "dünya");
+}
+
 /// Sırada hazır harita: önce o gelir, sonra üretilen. Harita bulunamazsa dünyaya dokunulmaz.
 #[tokio::test]
 async fn a_ready_map_takes_its_turn() {

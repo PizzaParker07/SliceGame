@@ -233,7 +233,7 @@ impl Shell {
         let blocked = match to_frame {
             _ if here => None,
             Some(f) if f.misfit => Some("Yeni oyun sürümü için Oxide henüz çıkmadı"),
-            Some(f) if f.latest.is_none() => Some("Sürümü öğrenilemedi, internetini denetle"),
+            Some(f) if f.latest.is_none() => Some("İnternetini denetle"),
             _ => None,
         };
         let go = cx.listener(move |this, _, _, cx| {

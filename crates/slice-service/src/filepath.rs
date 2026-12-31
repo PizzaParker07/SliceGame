@@ -120,8 +120,12 @@ pub fn hidden(parts: &[&str]) -> bool {
             || name.ends_with(".yeni")
             || name.ends_with(".indiriliyor")
     };
-    // Rust: `Bundles` ortak oyun dosyalarına giden bağdır.
-    parts.iter().any(own) || parts.first() == Some(&"Bundles")
+    // Rust: `Bundles` ortak oyun dosyalarına giden bağdır. Oxide'ın oyun kopyasındaki dosyalar
+    // Windows'ta ortak oyununkilerle aynı dosyadır; değiştiren bütün sunucuları bozar.
+    let shared = ["Bundles", crate::oxide::COPY];
+    let first = parts.first();
+    parts.iter().any(own)
+        || first.is_some_and(|part| shared.iter().any(|name| part.eq_ignore_ascii_case(name)))
 }
 
 /// Kökten başlayarak iner. Bağdan (sembolik bağ, Windows kavşağı) geçmez.
@@ -320,6 +324,8 @@ mod tests {
             "a\0b",
             "./plugins",
             "Bundles",
+            "bundles",
+            "oxide-oyun/RustDedicated_Data",
         ] {
             assert!(find(&root, path).is_err(), "{path:?}");
         }
