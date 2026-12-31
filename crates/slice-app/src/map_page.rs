@@ -35,6 +35,7 @@ impl Shell {
                     // Boş yere tıklayınca kart kapanır.
                     if matches!(this.grab.take(), Some(Grab::Map { moved, .. }) if moved < 5.0) {
                         this.selected = None;
+                        this.power = None;
                         this.follow = false;
                         cx.notify();
                     }
@@ -63,7 +64,8 @@ impl Shell {
                     || (0..3).any(|d| self.live.as_ref().is_some_and(|l| l.area(d).is_some())),
                 |d| d.children((!self.on_rust()).then(|| self.dims(cx))),
             )
-            .children(self.numbers())
+            .children(self.numbers(cx))
+            .children(self.power_card(cx))
             .when(self.charted(), |d| d.child(self.zoom(cx)))
             .children(self.card(cx))
             .children(self.state_card(cx))
@@ -314,10 +316,12 @@ impl Shell {
 
     /// Dar pencerede sol alt köşe dock'un üstüne çıkar.
     pub fn low(&self) -> f32 {
-        if self.area.0 < 1250.0 { 134. } else { 28. }
+        // Alttaki menünün altına girmeyecek kadar geniş değilse üstünde durur.
+        let need = if self.server_open() { 1600.0 } else { 1250.0 };
+        if self.area.0 < need { 134. } else { 28. }
     }
 
-    pub fn numbers(&self) -> Option<impl IntoElement> {
+    pub fn numbers(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let item = |value: String, label: &'static str| {
             div()
                 .relative()
@@ -375,7 +379,8 @@ impl Shell {
                         .into_iter()
                         .flatten()
                         .map(|(v, label)| item(v, label)),
-                ),
+                )
+                .children(self.power_buttons(cx)),
         )
     }
 

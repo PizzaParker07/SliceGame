@@ -28,6 +28,8 @@ use crate::{
     live::{Live, MEMORY, NO_STEAM, RUST_SIZE, RUST_SLOTS, Status},
     map::{Room, SAMPLE, Spot, View, Walker, is_dry},
     motion::{self, LIVELY},
+    people,
+    power::Power,
     setup::state_word,
     sound::Taps,
     sound::{self, Sound},
@@ -98,6 +100,8 @@ pub enum Field {
     Banner,
     /// Yetki verilecek SteamID.
     Staff,
+    /// Verilecek eşyanın araması.
+    Item,
 }
 
 /// Fareyle sürüklenen şey.
@@ -186,6 +190,10 @@ pub struct Shell {
     pub walkers: Vec<Walker>,
     pub speech: Vec<Option<(SharedString, u32)>>,
     pub selected: Option<usize>,
+    /// Haritada onay bekleyen kapatma ya da yeniden başlatma.
+    pub power: Option<Power>,
+    pub tab: people::Tab,
+    pub desk: Option<people::Desk>,
     pub follow: bool,
     pub gone: Vec<usize>,
 
@@ -205,8 +213,8 @@ pub struct Shell {
     pub chat: VecDeque<(Option<usize>, SharedString)>,
     pub unread: usize,
     pub log: VecDeque<(SharedString, SharedString, LineKind)>,
-    pub texts: [String; 13],
-    focus: [FocusHandle; 13],
+    pub texts: [String; 14],
+    focus: [FocusHandle; 14],
     /// Odaktaki alanda henüz bitmemiş harfin bayt aralığı (bkz. `typing`).
     pub marked: Option<Range<usize>>,
     pub clock: u32,
@@ -306,6 +314,9 @@ impl Shell {
             selected: None,
             follow: false,
             gone: Vec::new(),
+            power: None,
+            tab: Default::default(),
+            desk: None,
             grab: None,
             tracks: Default::default(),
             rules: [0.40, 0.38, 0.30, 0.30],
@@ -619,6 +630,7 @@ impl Shell {
                     Field::About | Field::Website | Field::Banner => {
                         self.texts[field as usize] = text;
                     }
+                    Field::Item => self.texts[field as usize] = text,
                     Field::Staff => {
                         self.texts[field as usize] = text;
                         self.add_staff();
@@ -1600,7 +1612,9 @@ impl Render for Shell {
             Page::Settings if live => self.server_page(window, cx),
             Page::Map if self.deep().is_some_and(|d| d.picture.is_some()) => self.deep_page(cx),
             Page::Map => self.map_page(cx),
-            Page::Players => self.players_page(cx),
+            Page::Players if live && self.tab == people::Tab::Past => self.past_page(),
+            Page::Players if live && self.tab == people::Tab::Banned => self.banned_page(cx),
+            Page::Players => self.players_page(window, cx),
             Page::Chat => self.chat_page(window, cx),
             Page::Damage => self.damage_page(cx),
             Page::Console => self.console_page(window, cx),
@@ -1621,6 +1635,7 @@ impl Render for Shell {
             .child(self.header(title, about, cx))
             .child(self.dock(cx))
             .children((live && self.page == Page::Settings).then(|| self.settings_tabs(cx)))
+            .children((live && self.page == Page::Players).then(|| self.people_tabs(cx)))
             .children(self.notice())
             .children(self.knock(cx))
             .child(self.corner(window, cx))

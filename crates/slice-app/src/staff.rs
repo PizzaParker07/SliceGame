@@ -28,7 +28,7 @@ impl Shell {
         }
     }
 
-    fn set_staff(&mut self, player: String, name: Option<String>, role: Option<Role>) {
+    pub fn set_staff(&mut self, player: String, name: Option<String>, role: Option<Role>) {
         let Some(live) = &mut self.live else { return };
         let Some(server) = live.current.clone() else {
             return;

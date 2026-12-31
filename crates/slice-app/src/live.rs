@@ -4,10 +4,10 @@ use std::{collections::HashMap, time::SystemTime};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
-    Ask, Cause, Change, Death, Event, Game, GameMode, GameSettings, GameVersion, Harm, Item, Line,
-    LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Recorder, Reply, Report,
-    RustSettings, Server, ServerId, Software, Staff, State, Stats, Textures, Thing, Tile, ToClient,
-    World,
+    Ask, Ban, Cause, Change, Death, Deed, Event, Game, GameMode, GameSettings, GameVersion, Harm,
+    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Recorder,
+    Reply, Report, RustSettings, Server, ServerId, Software, Staff, State, Stats, Textures, Thing,
+    Tile, ToClient, World,
 };
 
 use crate::{
@@ -72,6 +72,11 @@ pub enum Wait {
     Reports,
     /// Yetki yazıldı; liste yeniden okunur.
     StaffSet,
+    Deeds,
+    Bans,
+    Items,
+    /// Eşya verilince söylenecek yazı.
+    Given(SharedString),
     Boosts,
     BoostSet,
     /// Eklentinin ayarı yazıldı; dosya yeniden okunur.
@@ -107,6 +112,11 @@ pub struct Live {
     pub rust: Option<RustSettings>,
     pub watch: Option<crate::bring::Watch>,
     pub staff: Vec<Staff>,
+    /// Oyunculara yapılanlar, eskiden yeniye.
+    pub deeds: Vec<Deed>,
+    pub bans: Vec<Ban>,
+    /// Verilebilecek eşyalar; istenmediyse `None`.
+    pub items: Option<Vec<ItemKind>>,
     /// Carbon'la gelen çarpanlar; Carbon yoksa bilinmez.
     pub boosts: Option<Modules>,
     /// Eskiden yeniye.
@@ -160,7 +170,7 @@ pub struct Live {
     pub no_textures: bool,
     /// Geçilmek istenen sürüm.
     pub upgrade: Option<String>,
-    waits: HashMap<u64, Wait>,
+    pub waits: HashMap<u64, Wait>,
 }
 
 pub fn now_ms() -> u64 {
@@ -233,6 +243,9 @@ impl Live {
             rust: None,
             watch: None,
             staff: Vec::new(),
+            deeds: Vec::new(),
+            bans: Vec::new(),
+            items: None,
             boosts: None,
             deaths: Vec::new(),
             reports: Vec::new(),
@@ -656,6 +669,9 @@ impl Shell {
                 if matches!(wait, Some(Wait::PluginFile)) {
                     live.mods.path = None;
                 }
+                if matches!(wait, Some(Wait::Items)) {
+                    live.items = Some(Vec::new());
+                }
                 // Yazılamayan ayarın gerçek hâli gösterilsin.
                 if matches!(wait, Some(Wait::BoostSet)) {
                     self.tell(message);
@@ -684,6 +700,7 @@ impl Shell {
                             | Wait::PluginFile
                             | Wait::PluginSettings(_)
                             | Wait::StaffSet
+                            | Wait::Given(_)
                             | Wait::Other
                     )
                 ) {
@@ -743,6 +760,10 @@ impl Shell {
             (Reply::Deaths { deaths }, Some(Wait::Deaths)) => live.deaths = deaths,
             (Reply::Reports { reports }, Some(Wait::Reports)) => live.reports = reports,
             (Reply::Done, Some(Wait::StaffSet)) => self.ask_staff(),
+            (Reply::Deeds { deeds }, Some(Wait::Deeds)) => live.deeds = deeds,
+            (Reply::Bans { bans }, Some(Wait::Bans)) => live.bans = bans,
+            (Reply::Items { items }, Some(Wait::Items)) => live.items = Some(items),
+            (Reply::Done, Some(Wait::Given(told))) => self.tell(told),
             (Reply::Modules { modules }, Some(Wait::Boosts)) => live.boosts = Some(modules),
             (Reply::Done, Some(Wait::BoostSet)) => {
                 if !live.waits.values().any(|w| matches!(w, Wait::BoostSet)) {
@@ -853,6 +874,7 @@ impl Shell {
             {
                 live.boosts = Some(modules);
             }
+            Event::Deed { server, deed } if mine(&server) => self.take_deed(deed),
             Event::Death { server, death } if mine(&server) => self.take_death(death),
             Event::Report { server, report } if mine(&server) => self.take_report(report),
             Event::RustSettings {
@@ -1012,6 +1034,8 @@ impl Shell {
         self.log.clear();
         self.chat.clear();
         self.selected = None;
+        self.power = None;
+        self.desk = None;
         self.follow = false;
         self.unread = 0;
         self.dim = 0;
@@ -1024,6 +1048,9 @@ impl Shell {
             live.rust = None;
             live.watch = None;
             live.staff.clear();
+            live.deeds.clear();
+            live.bans.clear();
+            live.items = None;
             live.boosts = None;
             live.deaths.clear();
             live.reports.clear();
@@ -1110,11 +1137,11 @@ impl Shell {
             live.ask(Ask::Textures { server }, Wait::Textures);
         }
         (0..if rust { 1 } else { 3 }).for_each(|dim| live.ask_map(dim));
+        self.ask_staff();
         if rust {
             self.dim = 0;
             self.ask_mods();
             self.ask_rust();
-            self.ask_staff();
             self.ask_incidents();
             if !for_rust(self.page) {
                 self.page = Page::Map;
@@ -1204,6 +1231,7 @@ impl Shell {
                     .map(|g| Stack::from_id(&g.id, 1).key),
             );
         }
+        names.extend(self.gift_keys());
         names.retain(|name| !name.is_empty() && !self.art.real.contains_key(name));
         names.sort();
         names.dedup();
