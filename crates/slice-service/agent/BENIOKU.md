@@ -6,7 +6,8 @@ eklenti değildir, listelerde görünmez.
 
 - **Ne söyler:** değişen bloklar (aynı tikte), yürüyen oyuncular (saniyede en çok 10), bakılan
   oyuncunun çantası.
-- **Ne yapar:** panelden istenen eşya taşımayı oyunun kendi iş parçacığında uygular.
+- **Ne yapar:** panelden istenen eşya taşımayı, can ve açlık değişikliğini oyunun kendi iş
+  parçacığında uygular.
 - **Kiminle konuşur:** yalnızca 127.0.0.1'deki servisle; her açılışta yeni kapı ve sır
   (`slice-canli.txt`).
 - **Neye dokunur:** `LevelChunk.setBlockState` ve `MinecraftServer.tickServer`'ın başına birer
