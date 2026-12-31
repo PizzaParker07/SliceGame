@@ -38,6 +38,16 @@ pub fn no_flush(version: Option<&str>) -> bool {
     is_old(version)
 }
 
+/// Biçimli sohbet metni 1.7.2'de geldi.
+pub fn no_tellraw(version: Option<&str>) -> bool {
+    before(version, [1, 7, 2])
+}
+
+/// Ekranın ortasındaki yazı 1.8'de geldi.
+pub fn no_title(version: Option<&str>) -> bool {
+    before(version, [1, 8, 0])
+}
+
 /// 1.2.5 yalnızca bunu tanır, sonrakiler ikisini de.
 pub fn no_gui(version: Option<&str>) -> &'static str {
     if is_old(version) { "nogui" } else { "--nogui" }

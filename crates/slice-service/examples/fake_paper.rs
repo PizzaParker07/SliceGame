@@ -429,6 +429,15 @@ fn main() {
                 );
                 reply("Percentiles: P50: 1.0ms P95: 1.0ms P99: 1.0ms. Sample: 100");
             }
+            tell if tell.starts_with("tellraw @a ") => {}
+            title if title.starts_with("title @a title ") => reply("Showing new title for Ali"),
+            title if title.starts_with("title @a subtitle ") => {
+                reply("Showing new subtitle for Ali");
+            }
+            title if title.starts_with("title @a times ") => {
+                reply("Changed title display times for Ali");
+            }
+            "title @a reset" => reply("Reset title options for Ali"),
             "tps" => reply("TPS from last 1m, 5m, 15m: *20.0, 19.9, 20.0"),
             "data get entity Ali Dimension" => {
                 reply("Ali has the following entity data: \"minecraft:overworld\"");

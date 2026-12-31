@@ -5,7 +5,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use jiff::{Timestamp, ToSpan, Zoned, civil::Weekday, tz::TimeZone};
+use jiff::{
+    Timestamp, ToSpan,
+    civil::{Date, Weekday},
+    tz::TimeZone,
+};
 use slice_proto::{Game, LineKind, Reply, ServerId, State, WipeEvery, WipePlan, WipeSeed};
 
 use crate::{
@@ -31,6 +35,12 @@ const EARLY_UPDATE: u64 = 24 * HOUR;
 /// Beklerken Steam'e bakma aralığı.
 const LOOK: Duration = Duration::from_secs(5 * 60);
 
+/// O günün o saati. Yaz saatine geçerken olmayan saat bir saat ileri kayar.
+pub(crate) fn moment(date: Date, hour: u8, minute: u8, zone: &TimeZone) -> Option<Timestamp> {
+    let at = date.at(hour as i8, minute as i8, 0, 0);
+    Some(at.to_zoned(zone.clone()).ok()?.timestamp())
+}
+
 /// `after`'dan sonraki ilk sıfırlama, ms. `zone`: bu bilgisayarın saat dilimi.
 fn next(plan: &WipePlan, after: u64, zone: &TimeZone) -> Option<u64> {
     let forced = plan.every == WipeEvery::Forced;
@@ -39,7 +49,7 @@ fn next(plan: &WipePlan, after: u64, zone: &TimeZone) -> Option<u64> {
         (london()?, Weekday::Thursday, 19, 0)
     } else {
         let day = Weekday::from_monday_one_offset(plan.day as i8).ok()?;
-        (zone.clone(), day, plan.hour as i8, plan.minute as i8)
+        (zone.clone(), day, plan.hour, plan.minute)
     };
     let after = Timestamp::from_millisecond(after as i64).ok()?;
     let mut date = after.to_zoned(zone.clone()).date();
@@ -52,10 +62,9 @@ fn next(plan: &WipePlan, after: u64, zone: &TimeZone) -> Option<u64> {
             WipeEvery::Monthly | WipeEvery::Forced => date.day() <= 7,
         };
         if fits && date.weekday() == weekday {
-            // Yaz saatine geçerken olmayan saat bir saat ileri kayar.
-            let at: Zoned = date.at(hour, minute, 0, 0).to_zoned(zone.clone()).ok()?;
-            if at.timestamp() > after {
-                return at.timestamp().as_millisecond().try_into().ok();
+            let at = moment(date, hour, minute, &zone)?;
+            if at > after {
+                return at.as_millisecond().try_into().ok();
             }
         }
         date = date.checked_add(1.day()).ok()?;
@@ -118,7 +127,7 @@ fn intent(record: &Record, plan: &WipePlan) -> Result<Intent> {
 }
 
 /// "24 saat", "10 dakika"
-fn span(left: u64) -> String {
+pub(crate) fn span(left: u64) -> String {
     let minutes = ((left + MINUTE / 2) / MINUTE).max(1);
     if minutes < 59 {
         return format!("{minutes} dakika");

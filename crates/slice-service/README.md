@@ -161,6 +161,17 @@ Dosya işleri `src/backup.rs`, iş akışı `src/work.rs`, kaydı durdurma `src/
 - **Plan:** Varsayılan 6 saatte bir, 8 yedek. Koşullar: sunucu en az 10 dakikadır açık, son yedekten (hangisi olursa) beri biri oynamış ve süre dolmuş. Başarısız olursa 30 dakika sonra yeniden denenir. Fazla `Scheduled` yedekler yeni yedek alınınca silinir, plan değişince değil.
 - **Resim:** 384×256 blok, 1536×1024 PNG. Ortası önce ana dünyadaki bir oyuncu, sonra başka dünyadaki, hiçbiri yoksa (0, 0); orası çizilmemişse en yakın karo.
 
+## Planlı yeniden başlatma
+
+`restart.rs`. Saniyede bir bakılır; saatler bu bilgisayarın saatidir, takvim sıfırlamanınkiyle aynı kodu kullanır.
+
+- **Kaçan atlanır.** Servis kapalıyken ya da bilgisayar uyurken geçen saat sonradan yapılmaz. Kapalı sunucu açılmaz. `RestartIn` servisle birlikte unutulur.
+- **Beklenen işler:** yedek, eklenti değişikliği, sıfırlama, Rust'ta ortak dosyaların kurulumu. İş bitince oyunculara yeniden bir dakika tanınır; o arada `restart_at_ms` geçmişte kalır.
+- **Kullanıcı kapatırsa** ya da sunucu çökerse sayım düşer, o seferki atlanır.
+- **Duyuru:** `warn` dakikalarında, sonra 10, 5, 3, 2, 1 saniye kala. Minecraft'ta `tellraw` (1.7.2 öncesinde `say`), son on saniyede ekranda sayı (1.8'den beri). Oyuncu yokken yazılmaz, yalnız konsolda "Duyuru:" görünür. Metin JSON olarak gider, içindeki `@a` işlemez. Rust'ta `say`.
+- Kullanıcı "{dakika} dakika" da yazabilir, yalnız "{dakika}" da; bir dakikanın altında ikisi de "10 saniye" olur.
+- Denenen: gerçek Rust sunucusu (duyuru, kayıt, kapanış, açılış). Minecraft'ta sahte sunucuyla; `title` yanıtlarının metni oyunun dil dosyasından (1.8.9, 1.12.2, 1.20.4, 26.3). **Gerçek Minecraft sunucusunda ve oyuncuyla denenmedi.**
+
 ## Eklentiler
 
 Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plugwork.rs` içindedir. Kurallar: [`docs/eklentiler.md`](../../docs/eklentiler.md).

@@ -25,7 +25,7 @@ use crate::{
     flood::{Gate, Skipped},
     harmwork::Wait,
     hold::{self, Hold},
-    oldest,
+    oldest, restart,
     rules::{self, Dialog},
     service::Instance,
     track::Tracker,
@@ -35,6 +35,8 @@ pub const FLOOD_NEWS: Duration = Duration::from_secs(10);
 
 pub enum Input {
     Console(String),
+    /// Minecraft: konsolda ne kendisi ne yanıtı görünen komut.
+    Whisper(String),
     /// `name` yoksa izin listesini açar ya da kapatır.
     Allow {
         name: Option<String>,
@@ -263,6 +265,7 @@ pub async fn supervise(
         undo: None,
         dialog: Dialog::default(),
         knocks: HashMap::new(),
+        titled: None,
         commands: stdin.clone(),
         old,
         no_flush: oldest::no_flush(version.as_deref()),
@@ -289,6 +292,10 @@ pub async fn supervise(
                         let text = "Sunucu komutları okumuyor, komut iletilemedi.";
                         instance.say(LineKind::Warn, text.into());
                     }
+                }
+                Input::Whisper(command) => {
+                    watch.titled = watch.titled.max(command.starts_with("title ").then(Instant::now));
+                    watch.send(&command);
                 }
                 // Rust'ın.
                 Input::Ask { .. } | Input::Things { .. } => {}
@@ -465,6 +472,8 @@ struct Watch<'a> {
     dialog: Dialog,
     /// Kapıdan dönenler ve en son ne zaman duyuruldukları.
     knocks: HashMap<String, Instant>,
+    /// Ekrana son yazı yazdırıldığı an; yanıtı kullanıcıya gösterilmez.
+    titled: Option<Instant>,
     commands: mpsc::Sender<String>,
     /// Yanıtları bugünküne çevrilecek kadar eski (1.12 ve öncesi).
     old: bool,
@@ -544,6 +553,10 @@ impl Watch<'_> {
             }
         }
         if line.kind == LineKind::Info && self.tracker.swallow(text, Instant::now()) {
+            return;
+        }
+        let titled = |at: Instant| at.elapsed() < Duration::from_secs(5);
+        if self.titled.is_some_and(titled) && restart::is_title_reply(text) {
             return;
         }
         self.notice(&line);
