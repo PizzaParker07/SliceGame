@@ -552,7 +552,11 @@ impl Shell {
             }
             items.into_iter().for_each(|name| live.link.item(name));
             let turn = self.turn;
-            if live.icons_at.is_some_and(|at| at <= turn)
+            // Simgeler oyunun kendi dosyasından çıkar (~40 MB). Dokular onaylandıysa zaten inmiştir;
+            // yoksa oyuncuların ekranı açılınca iner.
+            let agreed = matches!(live.textures, Some(Textures::Ready { .. }));
+            if (agreed || self.page == Page::Players)
+                && live.icons_at.is_some_and(|at| at <= turn)
                 && let Some(server) = live.current.clone()
             {
                 live.icons_at = None;

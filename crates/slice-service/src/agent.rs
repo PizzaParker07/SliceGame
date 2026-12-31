@@ -196,7 +196,6 @@ impl Instance {
 
     /// Sunucu açıldı.
     pub fn agent_cleared(&self) {
-        self.agent.opened.store(true, Ordering::SeqCst);
         if without(self.folder()).is_some_and(|w| !w.sure) {
             note(self.folder(), true);
         }
@@ -253,6 +252,10 @@ impl Agent {
         if OURS.iter().any(|word| line.contains(word)) {
             self.fine.store(false, Ordering::SeqCst);
         }
+    }
+
+    pub fn opened(&self) {
+        self.opened.store(true, Ordering::SeqCst);
     }
 
     /// Süreç bitti, artık bağlanan olmaz.

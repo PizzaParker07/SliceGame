@@ -495,6 +495,8 @@ impl Instance {
     pub fn became_ready(&self) {
         let mut data = self.lock();
         if matches!(data.state, State::Starting { .. }) {
+            // Bundan sonraki çöküş canlı bağlantının suçu değildir.
+            self.agent.opened();
             self.set(&mut data, State::Running { since_ms: now_ms() });
         }
     }
