@@ -1,8 +1,8 @@
 # slice-3d'yi gerçek Windows (DX12, WARP) ve macOS (Metal) makinesinde çizdirir.
 name: 3B görüntü
 
-# Depo gizli: dakikalar kotadan düşer, Mac dakikası Linux'unkinin on katıdır. Bu yüzden iş yalnız
-# commit iletisi isteyince başlar:
+# Depo herkese açık, dakikalar ücretsiz. Yine de gereksiz çalışmasın diye iş yalnız commit iletisi
+# isteyince başlar:
 #   [3b]      Windows
 #   [3b mac]  Windows ve Mac
 on:
