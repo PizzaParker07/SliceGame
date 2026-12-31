@@ -293,7 +293,7 @@ impl Shell {
                     .gap(px(6.))
                     .child(soft(
                         15.,
-                        "Site tarayıcında açılır. Eklentiyi orada indir; .cs ya da .zip dosyası İndirilenler'e gelince burada içinde ne olduğunu gösterip sorarım.",
+                        "Bu siteler listelerinin başka uygulamada gösterilmesine izin vermiyor, o yüzden tarayıcında açılır. Eklentiyi orada indir; .cs ya da .zip İndirilenler'e gelince içinde ne olduğunu gösterip sorarım.",
                     ))
                     .child(soft(14.5, store.site.terms())),
             )
