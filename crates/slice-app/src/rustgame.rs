@@ -199,7 +199,7 @@ impl Boost {
 }
 
 /// Adı, eksi ve artı düğmeleri, ortada değeri.
-fn knob(
+pub fn knob(
     name: &'static str,
     about: &'static str,
     value: String,

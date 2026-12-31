@@ -958,7 +958,8 @@ impl Shell {
                 })
         });
         let wipe = (server.game == Game::Rust).then(|| self.wipe_card(window, cx));
-        let staff = (server.game == Game::Rust).then(|| self.staff_card(window, cx));
+        let staff = self.staff_card(window, cx);
+        let restarts = self.restart_plan_card(server, cx);
         let plan = (server.game == Game::Rust).then(|| self.wipe_plan_card(server, cx));
         let typed = self.text(Field::Erase) == server.name;
         let erase = self
@@ -1036,11 +1037,11 @@ impl Shell {
                     .child(
                         column()
                             .child(power)
-                            .children(staff)
+                            .child(staff)
                             .children(move_up)
                             .children(refresh),
                     )
-                    .child(column().child(left).children(plan))
+                    .child(column().child(left).child(restarts).children(plan))
                     .child(column().children(guests).children(wipe).child(erase)),
             )
             .into_any_element()
