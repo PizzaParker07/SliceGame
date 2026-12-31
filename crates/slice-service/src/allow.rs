@@ -16,7 +16,9 @@ use slice_proto::{Reply, ServerId, State};
 use tokio::sync::oneshot;
 
 use crate::{
-    Result, console, files, oldest,
+    Result, console, files,
+    install::Web,
+    oldest,
     process::{Input, Running},
     service::{Data, Service},
 };
@@ -281,6 +283,15 @@ fn unknown(name: &str) -> String {
     format!("\"{name}\" adlı bir Minecraft oyuncusu yok. Yazımını denetleyin.")
 }
 
+/// Oyuncunun (kimlik, doğru yazılmış ad)ı; oyunun ona vereceğiyle aynı.
+pub async fn who(web: &Web, folder: &Path, name: &str) -> Result<(String, String)> {
+    if !online_mode(folder) {
+        return Ok((offline_uuid(name), name.to_owned()));
+    }
+    let (uuid, name) = web.profile(name).await?.ok_or_else(|| unknown(name))?;
+    Ok((dashed(&uuid).ok_or("Mojang'ın yanıtı anlaşılamadı.")?, name))
+}
+
 /// Liste komutla mı (`true`) dosyayla mı değişmeli?
 pub fn by_command(data: &Data) -> Result<bool> {
     match data.state {
@@ -327,14 +338,9 @@ impl Service {
         }
         let version = instance.version();
         let folder = instance.folder();
-        let player = if !on {
-            None
-        } else if !online_mode(folder) {
-            Some((offline_uuid(&name), name.clone()))
-        } else {
-            let found = self.web().profile(&name).await?;
-            let (uuid, name) = found.ok_or_else(|| unknown(&name))?;
-            Some((dashed(&uuid).ok_or("Mojang'ın yanıtı anlaşılamadı.")?, name))
+        let player = match on {
+            true => Some(who(self.web(), folder, &name).await?),
+            false => None,
         };
         {
             // Sorarken sunucu açılmış olabilir; oyun dosyayı artık okumaz.

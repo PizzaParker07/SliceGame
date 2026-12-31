@@ -13,13 +13,14 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use slice_proto::{Difficulty, Event, GameMode, GameSettings, Reply, ServerId};
+use slice_proto::{DeedKind, Difficulty, Event, GameMode, GameSettings, Reply, ServerId};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    Result, allow, console, files, oldest,
+    Result, allow, console, files, mcstaff, oldest,
     process::Input,
     service::{Instance, Service, not_restoring},
+    told::{self, Told},
 };
 
 const STORE: &str = "slice-oyun.json";
@@ -347,6 +348,8 @@ pub enum Expect {
     Forced,
     /// Dünyanın tohumu.
     Seed,
+    /// Bu oyuncuya yapılan iş; yapılmadıysa oyunun nedeni. Metnin kendisi döner.
+    Deed(DeedKind, String),
 }
 
 /// `None`: oyun böyle bir kural tanımıyor.
@@ -406,15 +409,20 @@ impl Dialog {
             || text.starts_with("No game rule called ")
             || text.starts_with("Usage: /difficulty ")
             || text.starts_with("/difficulty ");
-        let answer = match question.expect {
+        let answer = match &question.expect {
             // 1.8 ve öncesi hangi kural olduğunu söylemez.
             Expect::Rule(_) if text == "Game rule has been updated" => Some(String::new()),
             Expect::Rule(wanted) => rule_line(text)
-                .filter(|(name, ..)| *name == wanted)
+                .filter(|(name, ..)| *name == *wanted)
                 .map(|(_, v, _)| v.to_owned()),
             Expect::Difficulty => difficulty_line(text).map(word),
             Expect::Forced => forced_line(text).then(|| text.to_owned()),
             Expect::Seed => seed_line(text).map(str::to_owned),
+            Expect::Deed(kind, name) => {
+                let done = matches!(told::read(text, || None), Some(Told::Deed(deed))
+                    if deed.kind == *kind && deed.player.eq_ignore_ascii_case(name));
+                (done || mcstaff::refusal(text).is_some()).then(|| text.to_owned())
+            }
         };
         if answer.is_none() && !unknown {
             return false;
@@ -450,7 +458,7 @@ async fn say(console: &Console, command: String, expect: Expect, shown: bool) ->
     say_within(console, command, expect, shown, REPLY).await
 }
 
-async fn say_within(
+pub async fn say_within(
     console: &Console,
     command: String,
     expect: Expect,

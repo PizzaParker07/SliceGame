@@ -138,6 +138,13 @@ Takılan sunucu aynı satırı durmadan yazabilir; Paper 1.8.8 `save-all flush` 
 - Açık sunucuda `whitelist` komutları kullanılır. Kapalıda dosya değişir; oyuncunun kimliği Mojang'dan sorulur ve yalnızca ad gönderilir. `online-mode=false` ise kimlik oyunun yaptığı gibi addan hesaplanır.
 - Kapıdan dönen oyuncu `Event::Knock` ile duyurulur, aynı ad için 30 saniyede en çok bir kez. Red iletisi `spigot.yml`'de değiştirilmişse tanınmaz.
 
+## Oyuncular, yetkililer, yasaklar
+
+- **Hız:** Çantasına bakılan oyuncudan yalnızca `playerGameType`, `equipment` (1.21.5'ten beri) ve `Inventory` sorulur; yanıt 0,7 sn'den yeniyse yeniden sorulmaz. Oyun kipi değişince konsol satırından hemen öğrenilir. Yer, yön ve can 2 sn'de, açlık ve seviye 10 sn'de, tam döküm 60 sn'de bir sorulur: bilinen tarifler yüzünden tam döküm onlarca KB'dir ve oyunun günlük dosyasına da yazılır. TPS 15'in altındaysa sorular üç kat seyrekleşir.
+- **Yetkililer:** `ops.json`; 4. seviye `Owner`, 3. seviye `Moderator`. 1 ve 2. seviye gösterilmez. Açık sunucuda `op` hep `op-permission-level`'ı verir; başka seviye `slice-yetkiler.json`'da bekler, sonraki açılıştan önce yazılır ve istek bunu söyleyen bir hatayla döner. 1.7.5 ve öncesinde seviye yoktur.
+- **Yasaklar:** Açıkken `ban`/`pardon`, kapalıyken `banned-players.json` (eskilerde `.txt`). Paper'da `minecraft:` önekiyle yazılır; eklentiler aynı adlı komutu değiştirebiliyor.
+- **İşlem geçmişi:** `deeds.rs`, iki oyun için ortak; `slice-islemler.json`, son 500. Minecraft'ta oyunun konsol satırından okunur (`told.rs`), bu yüzden oyunda yapılan da görünür. Eklentilerin kendi komutlarının satırları tanınmaz.
+
 ## Oyun ayarları
 
 `src/rules.rs`.
