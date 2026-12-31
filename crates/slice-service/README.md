@@ -85,14 +85,24 @@ Ctrl+C ya da SIGTERM gelince önce açık sunucuları `stop` ile kapatır, sonra
 - `Ask::Places` hesaplanan yapıları da verir (`guess: true`); aynı türden kayıtlı bir yapıya 3 chunk'tan yakın olan elenir. Kenarı 16.384 bloğu geçen alanda ya da 20 sn'yi aşınca yalnızca kayıtlılar gelir. 16.000 blokluk alan burada ilk seferde 3 sn sürdü.
 - Mod ve veri paketinin değiştirdiği arazi hesaba katılmaz.
 
-### Neden `save-all`?
+### Haritanın tazeliği ve `save-all`
 
-Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir diske yazar, harita da o kadar geride kalırdı. Bu yüzden iki dakikada bir `save-all` yollanır. Kayıt ana iş parçacığını kısa süre meşgul ettiği için şu koşulların hepsi aranır:
+Harita diskten okunur. 26.3'ün kodunda aynı chunk en erken 10 sn'de bir yazılır; `save-all` bu beklemeyi kaldırır ve yalnız değişen chunk'ları yazar. Paper değişen chunk'ları varsayılan olarak yaklaşık beş dakikada bir yazar.
+
+Arayüz haritaya **yakından** bakarken (3B ya da zoom 0–1) 15 sn'de bir `GET /v1/servers/{server}/look` ister. Son 40 sn'de istenmişse dünya dosyalarına 3 sn yerine saniyede bir bakılır; bakmak uzun sürüyorsa zamanın en çok beşte biri kadar.
+
+`save-all` iki dakikada bir yollanır. Koşulların hepsi aranır:
 
 - son beş dakikada haritaya bakılmış ve arayüz hâlâ bağlı,
 - en az bir oyuncu var (yoksa dünya pek değişmez),
 - son okunan TPS 18'in altında değil,
 - kimse `save-off` yazmamış; yazdıysa büyük olasılıkla yedek alıyordur ve kopyalanan dünyaya yazmak yedeği bozar.
+
+Yakından bakılıyorsa ve sürüm 1.13 ya da yenisiyse aralık 4 sn'ye iner. Kayıt uzun sürerse süresinin 20 katı kadar beklenir (en çok 120 sn), TPS 19,5'in altındaysa üç kat seyrekleşir. Bu yalnızca **sohbete düşmeyecekse** yapılır: oyun `save-all`'ın sonucunu çevrimiçi yetkililere de yazar ("[Server: Saved the game]"). Çevrimiçi yetkili varsa ve `broadcast-console-to-ops` açıksa iki dakikalık aralık kalır. Kullanıcının ayarına dokunulmaz.
+
+Eskiyen 3B parçalar bir bakışta en çok yarım saniye örülür, en uzun süredir örülmeyen önce: oyun durmadan yazsa da sıra hepsine gelir.
+
+Gerçek sunucuda uçtan uca süre: `cargo run --release -p slice-service --example gecikme -- <sunucu> <overworld|nether|end> <x> <y> <z>`. Orada blok koyup kırar.
 
 `flush` kullanılmaz, çünkü sunucuyu bütün yazma bitene kadar durdurur. Gerçek sunucuda TPS etkisi ölçülmedi.
 

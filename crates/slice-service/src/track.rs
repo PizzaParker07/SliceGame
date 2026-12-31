@@ -26,6 +26,12 @@ const FULL: Duration = Duration::from_secs(10);
 const TPS: Duration = Duration::from_secs(5);
 /// Haritaya bakılırken dünyanın diske yazdırılma aralığı. Gerekçesi README'de.
 const SAVE: Duration = Duration::from_secs(120);
+/// 3B'ye ya da yakından haritaya bakılırken; kayıt uzun sürüyorsa seyrekleşir.
+const QUICK_SAVE: Duration = Duration::from_secs(4);
+/// Kayıtlar ana iş parçacığının en çok yirmide birini alsın.
+const SAVE_SHARE: u32 = 20;
+/// Bunun altında sunucu yorulmaya başlamıştır: hızlı kayıt üç kat seyrekleşir.
+const FRESH_TPS: f32 = 19.5;
 /// Bu kadar yeni kayıt varken yeniden yazdırılmaz.
 const SAVED: Duration = Duration::from_secs(10);
 /// Sunucu bundan yavaşsa kayıtla daha da yavaşlatma.
@@ -78,6 +84,10 @@ pub struct Tracker {
     tps_command: Option<&'static str>,
     error_tail: bool,
     asked_save: Option<Instant>,
+    /// Son `save-all` komuttan yanıta kadar ne kadar sürdü.
+    save_took: Duration,
+    /// Bu sefer sık yazdırılabilir. Soruları soran, bakılan yere ve yetkililere göre belirler.
+    pub quick_save: bool,
     /// Dünyanın hemen yazılmasını bekleyenler.
     save_waiters: Vec<oneshot::Sender<()>>,
     saved: Option<Instant>,
@@ -185,6 +195,9 @@ impl Tracker {
 
     fn save_ended(&mut self, now: Instant) {
         self.saved = Some(now);
+        self.save_took = self
+            .asked_save
+            .map_or(Duration::ZERO, |at| now.duration_since(at));
         for reply in self.save_waiters.drain(..) {
             let _ = reply.send(());
         }
@@ -199,6 +212,19 @@ impl Tracker {
 
     pub fn is_saving_off(&self) -> bool {
         self.saving_off
+    }
+
+    /// Sık kaydın zamanı geldi mi? Dosyaya bakmadan önce sorulur.
+    pub fn quick_save_due(&self, now: Instant) -> bool {
+        let every = quick_save_every(self.save_took, self.tps);
+        let due = self
+            .asked_save
+            .is_none_or(|at| now.duration_since(at) >= every);
+        due && !self.old && !self.saving_off && !self.players.is_empty()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.players.keys().map(String::as_str)
     }
 
     /// Zamanı gelen soruların komutları. `watched`: açık bir arayüz var, `map`: haritaya
@@ -253,7 +279,12 @@ impl Tracker {
         let useful = map && healthy && !self.saving_off && !self.players.is_empty();
         self.save_waiters.retain(|reply| !reply.is_closed());
         let wanted = !self.save_waiters.is_empty() && !self.saving_off;
-        if wanted || useful && due(self.asked_save, SAVE) {
+        let every = if self.quick_save {
+            quick_save_every(self.save_took, self.tps)
+        } else {
+            SAVE
+        };
+        if wanted || useful && due(self.asked_save, every) {
             self.asked_save = Some(now);
             ask(What::Save, "", "save-all".into());
         }
@@ -380,6 +411,12 @@ impl Tracker {
         self.changed |= tracked.player != before;
         true
     }
+}
+
+fn quick_save_every(took: Duration, tps: Option<f32>) -> Duration {
+    let every = QUICK_SAVE.max(took * SAVE_SHARE);
+    let tired = tps.is_some_and(|tps| tps < FRESH_TPS);
+    (every * if tired { 3 } else { 1 }).min(SAVE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -678,6 +715,48 @@ mod tests {
         assert!(!asks(&mut t, now + SAVE));
         t.tps = Some(20.0);
         assert!(asks(&mut t, now + SAVE));
+    }
+
+    #[test]
+    fn quick_saves_slow_down_with_the_server() {
+        let (mut t, now) = with_ali();
+        t.has_tps = Some(false);
+        // `took` sürer; bir sonraki kaydın kaç saniye sonra istendiği.
+        let gap = |t: &mut Tracker, from: Instant, took: u64| {
+            t.asked_save = None;
+            let asks = |t: &mut Tracker, at| {
+                t.quick_save = t.quick_save_due(at);
+                let commands = t.questions(at, true, true);
+                t.pending.retain(|p| p.what == What::Save);
+                commands.iter().any(|c| c == "save-all")
+            };
+            assert!(asks(t, from));
+            assert!(t.swallow("Saved the game", from + Duration::from_millis(took)));
+            (1..200).find(|s| asks(t, from + Duration::from_secs(*s)))
+        };
+        let later = |s| now + Duration::from_secs(s);
+        assert_eq!(gap(&mut t, now, 50), Some(4));
+        assert_eq!(gap(&mut t, later(300), 1000), Some(20));
+        assert_eq!(gap(&mut t, later(600), 30_000), Some(120));
+        t.tps = Some(19.0);
+        assert_eq!(gap(&mut t, later(900), 50), Some(12));
+        t.tps = Some(17.0);
+        t.asked_save = None;
+        t.quick_save = true;
+        assert!(
+            !t.questions(later(1200), true, true)
+                .contains(&"save-all".into())
+        );
+        t.tps = Some(20.0);
+        t.saving("Automatic saving is now disabled", LineKind::Info);
+        assert!(!t.quick_save_due(later(1300)));
+        t.saving("Automatic saving is now enabled", LineKind::Info);
+        assert!(t.quick_save_due(later(1300)));
+        t.old = true;
+        assert!(
+            !t.quick_save_due(later(1300)),
+            "eski sürümde kural değişmez"
+        );
     }
 
     #[test]

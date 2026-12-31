@@ -147,6 +147,7 @@ pub fn router(service: Service, token: String, tiles: Arc<dyn TileSource>) -> Ro
             get(seed_tile),
         )
         .route("/v1/servers/{server}/atlas.png", get(atlas))
+        .route("/v1/servers/{server}/look", get(look))
         .route("/v1/servers/{server}/backups/{file}", get(backup_picture))
         .route(
             "/v1/servers/{server}/harms/{harm}/{file}",
@@ -582,6 +583,22 @@ async fn seed_tile(
         return StatusCode::NOT_FOUND.into_response();
     };
     picture(api.service.seed_tile(&server, world, at).await)
+}
+
+/// Arayüz haritaya yakından bakarken arada bir ister; ekran dururken başka istek gelmez.
+async fn look(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    Path(server): Path<String>,
+) -> StatusCode {
+    if !api.trusts(&headers) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let Some(server) = ServerId::parse(&server) else {
+        return StatusCode::NOT_FOUND;
+    };
+    api.service.look_near(&server);
+    StatusCode::NO_CONTENT
 }
 
 async fn atlas(
