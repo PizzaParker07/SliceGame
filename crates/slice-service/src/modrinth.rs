@@ -815,9 +815,12 @@ pub async fn take(mut reply: Response, most: usize, big: &str) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-/// Oranını koruyarak küçültür.
+/// Tam bu boya getirir; taşan kenarlar kırpılır.
 pub fn small_png(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    png(read(bytes)?.thumbnail(width, height).into_rgba8())
+    let kind = image::imageops::FilterType::Triangle;
+    png(read(bytes)?
+        .resize_to_fill(width, height, kind)
+        .into_rgba8())
 }
 
 /// Oranını koruyarak 128×128'in ortasına sığdırır.
