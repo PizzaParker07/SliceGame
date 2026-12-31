@@ -297,6 +297,38 @@ fn undo(command: &str, mode: &str) {
     reply("CoreProtect - Modified 4 items, 3 blocks, 1 chunk.");
 }
 
+/// Oyunun içindeki aracı gibi davranır.
+/// `talks`: haber de yollar; yoksa yalnızca bağlanır.
+fn live(path: &str, talks: bool) {
+    use std::io::{BufRead, BufReader};
+    let door = fs::read_to_string(path).unwrap();
+    let mut door = door.lines();
+    let port: u16 = door.next().unwrap().parse().unwrap();
+    let mut wire = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    writeln!(wire, "{}", door.next().unwrap()).unwrap();
+    if !talks {
+        std::mem::forget(wire);
+        return;
+    }
+    writeln!(wire, "H\tblock\ttrue\nH\ttick\ttrue").unwrap();
+    std::thread::spawn(move || {
+        let lines = BufReader::new(wire.try_clone().unwrap()).lines();
+        for line in lines.map_while(Result::ok) {
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts[..] {
+                ["W", "1"] => writeln!(wire, "P\tAli\tminecraft:the_nether\t1.5\t64\t-2\t-90\nG"),
+                ["S", player] if !player.is_empty() => {
+                    writeln!(wire, "E\t{player}\t0 minecraft:apple 7;39 iron_helmet 1;")
+                }
+                ["M", id, "Ali", "0", "39"] => writeln!(wire, "M\t{id}\tdone"),
+                ["M", id, ..] => writeln!(wire, "M\t{id}\tgone"),
+                _ => Ok(()),
+            }
+            .unwrap();
+        }
+    });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-version") {
@@ -326,6 +358,16 @@ fn main() {
             "You need to agree to the EULA in order to run the server. Go to eula.txt for more info.",
         );
         return;
+    }
+    let door = args.iter().find_map(|a| a.strip_prefix("-javaagent:"));
+    match (mode.as_str(), door.and_then(|a| a.split_once('='))) {
+        // Aracı Java'yı açtırmıyor; "hep" onsuz da açılmaz.
+        ("aracisiz", Some(_)) | ("aracisiz hep", _) => {
+            eprintln!("Error occurred during initialization of VM");
+            std::process::exit(1);
+        }
+        (mode, Some((_, path))) => live(path, mode == "canli"),
+        _ => {}
     }
     if mode == "port" {
         println!("[12:00:00 WARN]: **** FAILED TO BIND TO PORT!");

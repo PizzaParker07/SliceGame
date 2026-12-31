@@ -629,6 +629,7 @@ impl Watch<'_> {
     }
 
     fn line(&mut self, raw: &str, stderr: bool) {
+        self.instance.agent.overhear(raw);
         let Some(line) = self.reader.read(raw, stderr) else {
             return;
         };

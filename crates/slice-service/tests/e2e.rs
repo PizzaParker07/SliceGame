@@ -4822,3 +4822,70 @@ async fn the_gate_follows_a_new_address() {
     let rules = router.rules();
     assert_eq!((rules.len(), rules[0].client.as_str()), (1, "127.0.0.5"));
 }
+
+/// Oyunun içinden gelen haber beklemeden arayüze ulaşır, taşıma isteği oyuna gider.
+#[tokio::test]
+async fn the_game_itself_tells_what_happens() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("sahte.txt"), "canli").unwrap();
+    let c = &mut w.client;
+    start(c, &id).await;
+    let moves = c
+        .event(|event| match event {
+            Event::Moves { moves, .. } => Some(moves.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        (moves[0].player.as_str(), moves[0].yaw),
+        ("Ali", Some(270.0))
+    );
+    assert_eq!(moves[0].at.world, slice_proto::World::Nether);
+
+    let ask = |player: &str, from, to| Ask::MoveItem {
+        server: id.clone(),
+        player: player.into(),
+        from,
+        to,
+    };
+    assert_eq!(c.ask(ask("Ali", 0, 103)).await, Ok(Reply::Done));
+    assert!(
+        c.ask(ask("Veli", 0, 1))
+            .await
+            .unwrap_err()
+            .contains("oyunda")
+    );
+    assert!(c.ask(ask("Ali", 0, 77)).await.is_err());
+}
+
+/// Aracı Java'yı açtırmıyorsa sunucu onsuz açılır ve bu hatırlanır; sorun başkaysa unutulur.
+#[tokio::test]
+async fn a_server_that_cannot_carry_the_agent_opens_without_it() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let note = folder.join("slice-canli.json");
+    fs::write(folder.join("sahte.txt"), "aracisiz").unwrap();
+    let c = &mut w.client;
+    start(c, &id).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(fs::read_to_string(&note).unwrap().contains("true"));
+    let stop = Ask::Stop { server: id.clone() };
+    assert_eq!(c.ask(stop).await, Ok(Reply::Done));
+    c.states(|s| *s == State::Stopped).await;
+
+    fs::remove_file(&note).unwrap();
+    fs::write(folder.join("sahte.txt"), "aracisiz hep").unwrap();
+    let open = Ask::Start { server: id.clone() };
+    assert_eq!(c.ask(open).await, Ok(Reply::Done));
+    // İlk çöküşten sonra bir kez daha denenir, ikincisinde durur.
+    for _ in 0..2 {
+        c.states(|s| matches!(s, State::Crashed { .. })).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let state = w.service.servers()[0].state.clone();
+    assert!(matches!(state, State::Crashed { .. }), "{state:?}");
+    assert!(!note.exists());
+}

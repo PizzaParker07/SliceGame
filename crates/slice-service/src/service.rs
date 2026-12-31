@@ -1545,7 +1545,12 @@ impl Service {
                 settled.abort();
                 instance.forget();
                 // Açılamadan kapandıysa bir kez de canlı bağlantısız dene.
-                if matches!(state, State::Crashed { .. }) && instance.agent_blamed() {
+                let crashed = matches!(state, State::Crashed { .. });
+                if crashed {
+                    // Hemen kapanan oyunun aracısı bağlanmış ama henüz karşılanmamış olabilir.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                if crashed && instance.agent_blamed() {
                     instance.say(
                         LineKind::Warn,
                         "Sunucu açılamadı, canlı harita bağlantısı olmadan yeniden deneniyor."
