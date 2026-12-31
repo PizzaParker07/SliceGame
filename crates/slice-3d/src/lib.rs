@@ -32,12 +32,14 @@ mod render;
 mod scene;
 mod shadow;
 mod sky;
+mod track;
 mod viewer;
 
 pub use camera::{Pose, Steer};
 pub use detail::Quality;
 pub use glam::DVec3;
-pub use people::Person;
+pub use people::{Person, outfit};
 pub use scene::Hit;
 pub use sky::{World, hour_from_ticks};
+pub use track::{Moment, Track};
 pub use viewer::{Frame, Size, Spot, Stats, Viewer};

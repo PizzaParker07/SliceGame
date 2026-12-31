@@ -175,7 +175,7 @@ impl Stage {
             layout,
         };
         for which in 0..OUTFITS {
-            stage.paint(queue, which as u32, &people::outfit(which));
+            stage.paint(queue, which as u32, &people::plain(which));
         }
         stage
     }

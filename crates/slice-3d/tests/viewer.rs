@@ -6,7 +6,7 @@ mod demo;
 use std::time::{Duration, Instant};
 
 use demo::Demo;
-use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Viewer, World};
+use slice_3d::{DVec3, Frame, Person, Pose, Quality, Size, Track, Viewer, World};
 use slice_proto::solid::{Piece, Vertex};
 
 const SIZE: Size = Size {
@@ -424,8 +424,7 @@ fn person(id: u64, x: f64) -> Person {
     let red = image::RgbaImage::from_pixel(64, 64, image::Rgba([230, 20, 20, 255]));
     Person {
         id,
-        at: [x, 64.0, 16.0],
-        yaw: Some(0.0),
+        track: Track::new([x, 64.0, 16.0], Some(0.0), Instant::now()),
         skin: Some(std::sync::Arc::new(red)),
         slim: false,
         picked: false,
@@ -471,6 +470,25 @@ fn people_stand_where_they_should_and_show_through_walls() {
         viewer.set_people(people.clone());
         std::thread::sleep(Duration::from_millis(200));
         assert!(viewer.frame().is_none());
+
+        // Görünmeyenin yürümesi kare istemez, görüneninki ister.
+        let mut all = people.clone();
+        all.push(person(3, 900.0));
+        viewer.set_people(all.clone());
+        for step in 1..=4 {
+            let at = [900.0 + f64::from(step) * 0.4, 64.0, 16.0];
+            all[2].track.go(at, None, Instant::now());
+            viewer.set_people(all.clone());
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert!(!viewer.has_news());
+        all[1].track.go([18.4, 64.0, 16.0], None, Instant::now());
+        viewer.set_people(all);
+        assert!(wait(&viewer, |f| f.moving).is_some());
+        let rested = wait(&viewer, |f| f.settled);
+        assert!(rested.is_some_and(|f| !f.moving));
+        assert_eq!(viewer.person_at(2).map(|at| at[0]), Some(18.4));
+        viewer.set_people(people.clone());
 
         // Duvarın arkasında kırmızı görünmez, ama siluet duvarın renginden ayrılır.
         viewer.put(0, 0, lawn(true));

@@ -1,6 +1,10 @@
 //! Haritanın 3B hâli: aynı yere yumuşakça inilir, uçulur, oyuncular üstünde görünür.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, Context, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
@@ -10,10 +14,10 @@ use slice_3d::{Person, Quality, Size, Steer, Viewer, World as Sky};
 use slice_proto::{Ask, ServerId, Textures, Tile, World, solid::Piece};
 
 use crate::{
-    art::Picture,
+    art::{Picture, figure},
     icons::icon,
     link::{Link, Skin},
-    live::{Status, WORLDS, older},
+    live::{Status, WORLDS, older, seed},
     map::Spot,
     motion::rise,
     shell::Shell,
@@ -60,6 +64,10 @@ pub struct Deep {
     pub retry: u32,
     /// Oyuncuların görünümleri; `Err`: yok ya da yolda, o turdan sonra yeniden sorulur.
     skins: HashMap<SharedString, Result<Skin, u32>>,
+    /// Görünümü olmayanlara çizdiklerimiz; yüzleri simgelerindekiyle aynıdır.
+    figures: HashMap<SharedString, Arc<image::RgbaImage>>,
+    /// Kareler art arda geliyor: bu ana kadar ekran her tazelenişte bakar.
+    awake: Instant,
 }
 
 fn sky(world: World) -> Sky {
@@ -163,6 +171,11 @@ impl Deep {
             self.queue = Queue::default();
             self.viewer.set_atlas(atlas);
         }
+    }
+
+    /// Ekranın çizilmesini gerektiren bir şey var mı?
+    pub fn has_news(&self) -> bool {
+        self.leaving || self.viewer.has_news()
     }
 
     pub fn new_textures(&mut self) {
@@ -355,6 +368,8 @@ impl Shell {
             waiting: true,
             retry: u32::MAX,
             skins: HashMap::new(),
+            figures: HashMap::new(),
+            awake: Instant::now(),
         });
         window.focus(&self.wings, cx);
         sound::play(Sound::Open);
@@ -393,7 +408,8 @@ impl Shell {
         }
     }
 
-    /// Her karede: yeni resmi alır, eksik parçaları ister. Çizim sürecekse `true`.
+    /// Her karede: yeni resmi alır, eksik parçaları ister. Sonraki tazelenişte de bakılacaksa
+    /// `true`; durgun görünümü `has_news` uyandırır.
     pub fn deep_step(&mut self, window: &Window) -> bool {
         let (area, turn) = (self.area, self.turn);
         let Some(live) = &mut self.live else {
@@ -423,6 +439,9 @@ impl Shell {
         }
         if let Some(frame) = deep.viewer.frame() {
             done |= deep.leaving && !frame.gliding;
+            if frame.moving {
+                deep.awake = Instant::now() + Duration::from_millis(250);
+            }
             let new = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(frame.image)]));
             if let Some((center, per_pixel, late)) = deep.landing {
                 if deep.viewer.loaded_near() > 0.9 || turn > late {
@@ -447,12 +466,11 @@ impl Shell {
             }
             deep.ask(&live.link, turn);
         }
-        self.deep_people();
-        true
+        live.deep.as_ref().is_some_and(|d| d.awake > Instant::now())
     }
 
     /// Bu dünyadaki oyuncuları gövdeleriyle gösterir. Liste değişmediyse görünüm bir şey yapmaz.
-    fn deep_people(&mut self) {
+    pub fn deep_people(&mut self) {
         let (rust, turn) = (self.on_rust(), self.turn);
         let who: Vec<usize> = self.online().collect();
         let Some(live) = &mut self.live else { return };
@@ -467,12 +485,19 @@ impl Shell {
             let skin = (!rust)
                 .then(|| deep.skin_of(&live.link, &person.name, turn))
                 .flatten();
+            let slim = skin.as_ref().is_some_and(|s| s.1);
+            let drawn = || {
+                let figures = &mut deep.figures;
+                let place = figures.entry(person.name.clone());
+                let figure = place.or_insert_with(|| Arc::new(figure(seed(&person.name))));
+                figure.clone()
+            };
+            let skin = skin.map(|s| s.0);
             people.push(Person {
                 id: i as u64,
-                at: person.told.0,
-                yaw: person.told.1,
-                slim: skin.as_ref().is_some_and(|s| s.1),
-                skin: skin.map(|s| s.0),
+                track: person.track.clone(),
+                slim,
+                skin: skin.or_else(|| (!rust).then(drawn)),
                 picked: self.selected == Some(i),
             });
         }

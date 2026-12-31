@@ -1,13 +1,16 @@
 //! Gerçek sunucu: servisten gelen haberleri ekranın durumuna çevirir.
 
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Instant, SystemTime},
+};
 
 use gpui::{Context, SharedString};
 use slice_proto::{
     Ask, Ban, Cause, Change, Death, Deed, Event, Game, GameMode, GameSettings, GameVersion, Harm,
-    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, NewServer, Place, Player, Reach,
-    Recorder, Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint, State,
-    Stats, Textures, Thing, Tile, ToClient, World,
+    Item, ItemKind, Line, LineKind as Kind, MapInfo, Modules, Move, NewServer, Place, Player,
+    Reach, Recorder, Reply, Report, RustSettings, Server, ServerId, Software, Staff, StatPoint,
+    State, Stats, Textures, Thing, Tile, ToClient, World,
 };
 
 use crate::{
@@ -201,7 +204,7 @@ fn dim_of(world: World) -> usize {
     world as usize
 }
 
-fn seed(name: &str) -> usize {
+pub fn seed(name: &str) -> usize {
     name.bytes()
         .fold(7usize, |h, b| (h * 31 + b as usize) % 9973)
 }
@@ -424,13 +427,21 @@ impl Shell {
     pub fn live_tick(&mut self, frame: u32, cx: &mut Context<Self>) {
         let Some(live) = &self.live else { return };
         let news: Vec<_> = live.link.news.try_iter().take(400).collect();
-        let heard = !news.is_empty();
+        // Yürüyenler kendi karelerini ister (`astir`); akışları ekranı baştan çizdirmez.
+        let step = |news: &News| {
+            matches!(
+                news,
+                News::Message(ToClient::Event {
+                    event: Event::Moves { .. }
+                })
+            )
+        };
+        let heard = !news.iter().all(step);
         for news in news {
             self.hear(news);
         }
-        for walker in &mut self.walkers {
-            walker.glide(0.033);
-        }
+        self.pace();
+        self.deep_people();
         let (area, dim, view) = (self.area, self.dim, self.views[self.dim]);
         // Oyuncular ekranı kimse seçilmemişken en uzun oynayanı gösterir; çantası da sorulsun.
         if self.page == Page::Players && self.selected.is_none_or(|i| self.gone.contains(&i)) {
@@ -869,6 +880,50 @@ impl Shell {
         }
     }
 
+    /// Gerçek oyuncuları yollarının şu anki yerine getirir; izlenen haritanın ortasında kalır.
+    pub fn pace(&mut self) {
+        let now = Instant::now();
+        for (person, walker) in self.people.iter_mut().zip(&mut self.walkers) {
+            if person.placed {
+                person.height = walker.follow(&person.track, now);
+            }
+        }
+        self.keep_up();
+    }
+
+    /// Ekranda kıpırdayan bir oyuncu var mı? 3B görünüm kendi karelerini ayrıca sayar.
+    pub fn astir(&self) -> bool {
+        let view = self.view();
+        let seen = |at: Spot| {
+            let (x, y) = view.place(at, self.area);
+            (-80.0..self.area.0 + 80.0).contains(&x) && (-80.0..self.area.1 + 80.0).contains(&y)
+        };
+        self.page == Page::Map
+            && self.deep().is_none_or(|d| d.picture.is_none())
+            && self.here().into_iter().any(|i| {
+                let walker = &self.walkers[i];
+                walker.moving && seen(walker.at)
+            })
+    }
+
+    fn moved(&mut self, moves: Vec<Move>) {
+        let now = Instant::now();
+        let mut left: Vec<usize> = self.online().collect();
+        for step in moves {
+            // Listede olmayan daha girmemiş ya da çıkmıştır; onu oyuncu listesi getirir.
+            let Some(i) = (left.iter()).position(|i| self.people[*i].name == step.player) else {
+                continue;
+            };
+            let i = left.swap_remove(i);
+            if self.people[i].stand(&step.at, step.yaw, true, now) {
+                self.walkers[i] = Walker::new((step.at.x as f32, step.at.z as f32));
+            }
+        }
+        for i in left {
+            self.people[i].track.stay(now);
+        }
+    }
+
     fn happened(&mut self, event: Event) {
         let Some(live) = &mut self.live else { return };
         let mine = |id: &ServerId| Some(id) == live.current.as_ref();
@@ -1005,6 +1060,7 @@ impl Shell {
             }
             Event::Line { server, line } if mine(&server) => self.hear_line(line, true),
             Event::Players { server, players } if mine(&server) => self.seat(players),
+            Event::Moves { server, moves } if mine(&server) => self.moved(moves),
             Event::Stats { server, stats } if mine(&server) => live.stats = Some(stats),
             Event::Tiles {
                 server,
@@ -1386,13 +1442,16 @@ impl Shell {
 
     /// Gelen listeyle eşitler. Çıkanın yeri korunur ki seçimler kaymasın.
     fn seat(&mut self, players: Vec<Player>) {
-        let rust = self.on_rust();
+        let (rust, now) = (self.on_rust(), Instant::now());
         let mut here = Vec::new();
         for player in players {
             let i = self.find_player(&player, rust);
             here.push(i);
+            let back = self.gone.contains(&i);
             self.gone.retain(|g| *g != i);
             let person = &mut self.people[i];
+            // Yeni gelenin yolu çıktığı yerden sürmez.
+            person.placed &= !back;
             person.minutes = (now_ms().saturating_sub(player.joined_ms) / 60_000) as u32;
             // Rust'ta can 100 üzerindendir.
             let full = if rust { 5.0 } else { 1.0 };
@@ -1408,18 +1467,13 @@ impl Shell {
                 GameMode::Spectator => 3,
             });
             let Some(at) = player.position else {
-                person.placed = false;
+                person.placed &= person.track.is_live(now);
                 continue;
             };
             let (dim, spot) = (dim_of(at.world), (at.x as f32, at.z as f32));
-            if !person.placed || person.dim != dim {
+            if person.stand(&at, player.yaw, false, now) {
                 self.walkers[i] = Walker::new(spot);
             }
-            person.placed = true;
-            person.dim = dim;
-            person.height = at.y as f32;
-            person.told = ([at.x, at.y, at.z], player.yaw);
-            self.walkers[i].head_for(spot);
             if let Some(live) = &mut self.live {
                 live.focus[dim].get_or_insert(spot);
                 if !std::mem::replace(&mut live.settled[dim], true) {

@@ -21,7 +21,7 @@ use crate::{
     drape::{self, Sheet},
     guard::Guard,
     people::{Crowd, Person},
-    render::{Pending, Renderer, Shot},
+    render::{Pending, Renderer, Shot, in_sight},
     scene::{Distant, FAR_SIDE, Hit, Loaded, Place, Prepared, place_of},
     sky::{Sky, World},
 };
@@ -71,6 +71,9 @@ pub struct Frame {
     /// Her şey yerinde: kamera durdu, bekleyen parça kalmadı ve bu kareden sonra verilmiş
     /// komut yok.
     pub settled: bool,
+    /// Kamera, dünya ya da görünen biri kıpırdıyor: sonraki kare hemen arkada. Suyun ve
+    /// bulutların kendi hâlindeki kıpırtısı sayılmaz.
+    pub moving: bool,
 }
 
 /// Bir dünya noktasının ekrandaki yeri.
@@ -136,6 +139,8 @@ struct Shared {
 
 enum Order {
     Do(Box<dyn FnOnce(&mut Studio) + Send>),
+    /// Oyuncular: görünmeyenlerin yürümesi kare istemez.
+    People(Vec<Person>),
     /// Kare alındı: yalnızca uyandırır, yeni kare istemez.
     Taken,
 }
@@ -198,10 +203,14 @@ impl Viewer {
     }
 
     fn order(&self, order: impl FnOnce(&mut Studio) + Send + 'static) {
+        self.send(Order::Do(Box::new(order)));
+    }
+
+    fn send(&self, order: Order) {
         if let Some(orders) = &self.orders {
             self.sent.fetch_add(1, Ordering::SeqCst);
             // İş parçacığı durduysa neden `trouble()` içindedir.
-            let _ = orders.send(Order::Do(Box::new(order)));
+            let _ = orders.send(order);
         }
     }
 
@@ -235,6 +244,13 @@ impl Viewer {
             let _ = orders.send(Order::Taken);
         }
         Some(frame)
+    }
+
+    /// Alınmayı bekleyen kare ya da bildirilecek sorun var mı? Arayüz boşuna çizilmesin diye
+    /// önce buna bakar.
+    pub fn has_news(&self) -> bool {
+        let shared = lock(&self.shared);
+        shared.latest.is_some() || shared.trouble.is_some()
     }
 
     pub fn resize(&self, size: Size) {
@@ -366,14 +382,14 @@ impl Viewer {
 
     // --- Oyuncular ---
 
-    /// Bu dünyadaki oyuncular. Konum bir iki saniyede bir gelse de aradaki yürüyüşü görünüm
-    /// tamamlar; uzağa sıçrayan ışınlanır, listeden çıkan söner. Aynı liste yeniden verilirse
-    /// bir şey yapmaz, her karede çağrılabilir.
+    /// Bu dünyadaki oyuncular. Aradaki yürüyüşü [`Track`](crate::Track) tamamlar; ışınlanan
+    /// gittiği yerde belirir, listeden çıkan söner. Aynı liste yeniden verilirse bir şey yapmaz,
+    /// her karede çağrılabilir. Ekranda görünmeyenler kare çizdirmez.
     pub fn set_people(&self, people: Vec<Person>) {
         let mut told = lock(&self.told);
         if *told != people {
             told.clone_from(&people);
-            self.order(move |s| s.crowd.set(people));
+            self.send(Order::People(people));
         }
     }
 
@@ -703,6 +719,13 @@ struct Flying {
     since: Instant,
 }
 
+/// Kişinin (ya da gideceği yolun) görüş alanında olup olmadığı; gölgesi ve bir adımı payıyla.
+fn near_sight(view: &View) -> impl Fn(DVec3, DVec3) -> bool {
+    const PAD: DVec3 = DVec3::new(5.0, 3.0, 5.0);
+    let (planes, eye) = (view.planes(), view.eye);
+    move |low, high| in_sight(&planes, eye, (low - PAD, high + PAD))
+}
+
 fn run(inbox: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, size: Size) {
     let mut tuner = None;
     let theirs = shared.clone();
@@ -905,6 +928,15 @@ impl Studio {
                 self.done += 1;
                 true
             }
+            Order::People(people) => {
+                self.done += 1;
+                let live = lock(&self.shared).live;
+                let now = Instant::now();
+                match live {
+                    Some((view, _)) => self.crowd.set(people, now, near_sight(&view)),
+                    None => self.crowd.set(people, now, |_, _| true),
+                }
+            }
             Order::Taken => false,
         }
     }
@@ -989,10 +1021,6 @@ impl Studio {
         self.time = (self.time + if self.animate { dt } else { 0.0 }) % 7200.0;
         let mut moving = self.mover.step(dt, self.clearance);
         moving |= self.turn_clock(dt) | self.upload();
-        if !self.crowd.is_empty() {
-            let shared = lock(&self.shared);
-            moving |= self.crowd.step(dt, |at| shared.loaded.light(at));
-        }
         moving |= self.renderer.grow(dt as f32);
         moving |= !self.queue.is_empty() || !self.far_queue.is_empty();
         moving |= self.open_up(dt);
@@ -1016,6 +1044,10 @@ impl Studio {
             shared.focus = focus;
             shared.ahead = view.forward;
             shared.live = Some((view, pose));
+            if !self.crowd.is_empty() {
+                let light = |at| shared.loaded.light(at);
+                moving |= self.crowd.step(dt, since, light, near_sight(&view));
+            }
         }
         self.tidy();
         let sky = Sky::new(self.world, self.hour);
@@ -1058,6 +1090,7 @@ impl Studio {
                 image,
                 gliding: done.gliding,
                 settled: done.settled,
+                moving: !done.settled,
             };
             shared.latest = Some(Done {
                 frame,
