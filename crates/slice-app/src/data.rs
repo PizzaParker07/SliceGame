@@ -1,5 +1,6 @@
 //! Örnek Minecraft verisi. Servis bağlanınca bu dosya kalkacak.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use gpui::SharedString;
@@ -15,6 +16,8 @@ pub const MODES: [&str; 4] = ["Hayatta kalma", "Yaratıcı", "Macera", "İzleyic
 /// Bir yuvadaki eşya. Resmi olmayan eşya adının başıyla gösterilir.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Stack {
+    /// Oyundaki tam kimliği: "minecraft:diamond_sword", "rifle.ak". Örnekte boştur.
+    pub id: SharedString,
     pub thing: Option<Thing>,
     /// Oyundaki adı, örneğin "diamond_sword". Örnekte boştur.
     pub key: SharedString,
@@ -46,6 +49,7 @@ impl Stack {
             _ => None,
         };
         Self {
+            id: id.to_owned().into(),
             thing,
             // Modların eşyaları aynı adı taşıyabilir; onların kimliği tam kalır.
             key: match id.split_once(':') {
@@ -82,6 +86,14 @@ pub struct Person {
     pub armour: [Option<Stack>; 4],
     /// Sol el.
     pub left: Option<Stack>,
+    /// Rust oyuncusunun üstündekiler, yuva numarasıyla.
+    pub pack: BTreeMap<i32, Stack>,
+    /// Üstünde ne olduğu en az bir kez okundu. Okunmadıysa boş yuva gösterilmez.
+    pub searched: bool,
+    /// Oyunun verdiği sayılar; `hearts` ve `food` bunların onda biridir.
+    pub health: Option<f32>,
+    pub kcal: Option<u32>,
+    pub water: Option<u32>,
 }
 
 impl Person {
@@ -105,6 +117,11 @@ impl Person {
             bag: vec![None; 27],
             armour: Default::default(),
             left: None,
+            pack: BTreeMap::new(),
+            searched: false,
+            health: None,
+            kcal: None,
+            water: None,
         }
     }
 
@@ -133,6 +150,7 @@ impl Person {
 
 fn stack(item: Option<(Thing, u32)>) -> Option<Stack> {
     item.map(|(thing, count)| Stack {
+        id: SharedString::default(),
         thing: Some(thing),
         key: "".into(),
         name: "".into(),

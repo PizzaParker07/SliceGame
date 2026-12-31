@@ -84,8 +84,11 @@ fn shown(kind: usize, entity: &Entity) -> bool {
         // Aynı klasörde petrol kulesinin alarmı da var.
         3 => name.starts_with("ch47"),
         6 => name == "travellingvendor",
-        // Bilim insanları da bu klasördedir.
-        7 => !SMALL.contains(&name) && !name.starts_with("scientist"),
+        // Bilim insanları, tünel sakinleri ve leşler de bu klasördedir.
+        7 => {
+            let person = name.starts_with("scientist") || name.starts_with("npc_");
+            !SMALL.contains(&name) && !person && !name.contains("corpse")
+        }
         8 => name == "simpleshark",
         _ => true,
     }
@@ -229,7 +232,13 @@ mod tests {
         for name in ["bear", "polarbear", "wolf2", "panther", "yeni.hayvan"] {
             assert!(kept(7, 0, name), "{name}");
         }
-        for name in ["jellyfish", "seagullflock", "scientist2"] {
+        for name in [
+            "jellyfish",
+            "seagullflock",
+            "scientist2",
+            "npc_tunneldweller",
+            "chicken.corpse",
+        ] {
             assert!(!kept(7, 0, name), "{name}");
         }
         assert!(kept(8, 0, "simpleshark"));

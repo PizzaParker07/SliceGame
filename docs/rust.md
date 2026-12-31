@@ -182,15 +182,14 @@ Portlar:
 - Gerçek oyuncunun ölümü hiç görülmedi. Tanınmayan neden `Other` olur, satırın aslı `raw` alanındadır.
 - Silah ve uzaklık yazmaz. `player.deaths` veritabanı ayrıntı tutuyor ama açıkken kilitli ve biçimi belgesiz.
 
-## Steam adı ve yüzü: yapılmadı
+## Steam yüzü: açık kalan soru
 
-`steamcommunity.com/profiles/<id>?xml=1` anahtarsız yanıt verir, ama uygun değil:
+Profil resmi kullanıcı istediği için eklendi (aşağıda). Önce şu nedenlerle yapılmamıştı, hâlâ geçerlidir:
 
-- Steam Abonelik Sözleşmesi 4.C, Steam'le insan denetiminde olmayan sistemlerle etkileşimi yasaklıyor; topluluk sayfalarının buna girip girmediği açık değil. Yaptırımı kullanıcının kendi hesabına olur.
-- Valve bu XML'i "kullanımdan kalktı" diye işaretliyor, Web API'yi öneriyor.
-- Web API kişisel anahtar ister; anahtar gizli tutulmalı, uygulamaya gömülemez. İstenirse kullanıcı kendi anahtarını girer.
+- Steam Abonelik Sözleşmesi 4.C, Steam'le insan denetiminde olmayan sistemlerle etkileşimi yasaklıyor; herkese açık topluluk sayfalarının buna girip girmediği açık değil. İstek hesapsız gider, oturum ya da çerez kullanılmaz; oyuncu başına günde en çok bir sayfa.
+- Valve bu XML'i "kullanımdan kalktı" diye işaretliyor, bir gün kapanabilir; o zaman resim görünmez, başka bir şey bozulmaz. Önerdiği Web API kişisel anahtar ister, uygulamaya gömülemez.
 
-Adlar oyunun kendisinden gelir (`playerlist`), yüz yoktur.
+Adlar oyunun kendisinden gelir (`playerlist`).
 
 ## WebRCON
 
@@ -223,7 +222,7 @@ Adlar oyunun kendisinden gelir (`playerlist`), yüz yoktur.
 | `entity.find_entity ...` | yalnızca `playerlistpos` okunamazsa, 5 sn | **13 ms**, varlık sayısıyla artar; `find_id` de 8 ms |
 
 - `server.playerlistpos` bağlı oyuncuları yerleriyle verir, varlıkları taramaz (`SteamID DisplayName POS ROT`). **Dolu hâli gerçek oyuncuyla görülmedi**; üç kez okunamazsa `status` + `find_entity` yoluna geçilir.
-- `Player.yaw`: `ROT`'un ortadaki sayısı. Oyunda 0 kuzey sayılır (Unity'nin ölçüsü, z kuzeye artar), Minecraft'ta 0 güney; 180 eklenir. **Gerçek oyuncuyla doğrulanmadı**, bakışın mı gövdenin mi yönü olduğu da bilinmiyor.
+- `Player.yaw`: `ROT` açı değil, gövdenin baktığı yönün birim vektörüdür (`PlayerEyes.BodyForward`); açıya çevrilir. Canlı bağlantı varken oyunun kendi açısından (`viewAngles`) gelir. Oyunda 0 kuzey, Minecraft'ta 0 güney; 180 eklenir. Gerçek oyuncunun bakışıyla karşılaştırılmadı.
 - İşlem geçmişi (`rustdeed.rs`): yalnız panelin atma, yasaklama, yasak kaldırma ve yetki işlemleri. Oyun içinden ya da konsola elle yazılarak yapılanlar kaydedilmez, o satırlar gerçek oyuncuyla görülmedi.
 - `playerlist` alanları yayımlanmış örneklerden: `SteamID`, `DisplayName`, `Ping`, `ConnectedSeconds`, `Health`, `Address`... Oyuncunun IP adresi alınmaz.
 - WebSocket `ping`'ine yanıt vermez; ping atan istemci 40 saniyede bir kopar. Biz atmayız.
@@ -233,9 +232,9 @@ Adlar oyunun kendisinden gelir (`playerlist`), yüz yoktur.
 
 ### Araçlar, helikopterler, dolaplar, hayvanlar
 
-**Hayvanlar** (31 Aralık 2026'da eklendi; öncesinde hiç sorulmuyordu): `entity.find_entity rust.ai/agents` karadaki bütün hayvanları tek seferde verir, sonradan eklenen timsah ve kedigiller dahil; köpekbalığı ayrı yoldadır (`simpleshark`). 3500'lük gerçek haritada: `bear` 24, `polarbear` 12, `wolf2` 22, `boar` 61, `stag` 34, `chicken` 34, `snake.entity` 61, `sheep` 21, `cow` 17, `bull` 5, `crocodile` 7, `panther` 2, `simpleshark` 70. Kaplan görülmedi, adı oyunun dilinden tahmindir. Yengeç, kurbağa, tavşan, kuş sürüsü gibi süs canlıları ve bilim insanları elenir. Uzaktan yalnız ayılar ve öteki yırtıcılar, yaklaşınca hepsi görünür. Sorular 2 saniyede birden sık değildir; hayvanlar her 3 – 5 soruda bir yenilenir (yaklaşık 10 saniye). Oyunun içine canlı bağlantı gelirse sıklaşabilir.
+**Hayvanlar** (31 Aralık 2026'da eklendi; öncesinde hiç sorulmuyordu): `entity.find_entity rust.ai/agents` karadaki bütün hayvanları tek seferde verir, sonradan eklenen timsah ve kedigiller dahil; köpekbalığı ayrı yoldadır (`simpleshark`). 3500'lük gerçek haritada: `bear` 24, `polarbear` 12, `wolf2` 22, `boar` 61, `stag` 34, `chicken` 34, `snake.entity` 61, `sheep` 21, `cow` 17, `bull` 5, `crocodile` 7, `panther` 2, `simpleshark` 70. Kaplan görülmedi, adı oyunun dilinden tahmindir. Yengeç, kurbağa, tavşan, kuş sürüsü gibi süs canlıları, bilim insanları, tünel sakinleri ve leşler elenir. Sunucu açıldıktan sonra hayvanların doğması bir dakika kadar sürer. Uzaktan yalnız ayılar ve öteki yırtıcılar, yaklaşınca hepsi görünür. Sorular 2 saniyede birden sık değildir; hayvanlar her 3 – 5 soruda bir yenilenir (yaklaşık 10 saniye). Oyunun içine canlı bağlantı gelirse sıklaşabilir.
 
-**Süzgeçler** (`filters.rs`): yapılar, araçlar, hayvanlar, dolaplar, ölümler, inşaat yasağı ayrı ayrı açılıp kapanır. Açık: dolu yeşil ve sayı. Kapalı: boş, sönük ve üstü çizik. Görüntüsü `docs/gorseller/rust-suzgecler.jpg`.
+**Süzgeçler** (`filters.rs`): yapılar, araçlar, hayvanlar, dolaplar, ölümler, inşaat yasağı ayrı ayrı açılıp kapanır. Açık: dolu yeşil ve sayı. Kapalı: boş, sönük ve üstü çizik. Görüntüleri `docs/gorseller/rust-hayvanlar.jpg`, `rust-suzgecler.jpg` (yakın, yasak açık) ve `rust-suzgec-kapali.jpg` (hayvanlar kapalı).
 
 
 `src/rustthings.rs`, `Ask::Things`. Adlar gerçek sunucuda üretilerek görüldü.
@@ -251,6 +250,33 @@ Adlar oyunun kendisinden gelir (`playerlist`), yüz yoktur.
 - Aracın kendisinin `parent` sütunu 0'dır; koltuk, depo ve motor ona bağlıdır, alınmaz. Gemideki bot gibi bağlı araçlar adından tanınır. Enkaz (`shreddable_...`) ve duran vagon (`....static`) alınmaz.
 - Yalnızca son 20 saniyede `Things` istendiyse sorulur. İlk istek bütün listeyi bekler (yarım saniye kadar), sonrakiler eldekini hemen alır. 44 bin varlıkta araçlar ve helikopter yaklaşık 8 saniyede, ötekiler 40 saniyede bir yenilenir; varlık arttıkça seyrekleşir.
 - 3000 metrede sorular açıkken ve kapalıyken ortalama kare hızı aynı kaldı (227 – 238), en düşüğü 235'ten 222'ye indi. Oyuncusuz sunucuda ölçüldü.
+
+## Canlı bağlantı: oyunun içindeki uç
+
+`rustlive.rs` ve `rustagent/`. Konsol oyuncunun eşyalarını, açlığını ve suyunu söylemez, konumu 2 saniyede bir söyler. Bunun için oyunun içine küçük bir DLL yüklenir.
+
+**Neden `HarmonyMods`:** oyunun sade sürümünde de vardır (`Rust.Harmony.dll`); klasördeki her DLL oyun açılırken yüklenir, yükleme hatası yakalanır ve sunucu açılmayı sürdürür. Kodundan ve denemeyle görülenler:
+
+- **"Modded" görünmez.** Oyun, sunucu listesindeki etiketleri Harmony'ye bakmadan yazar. Yüklü modların adı yalnız Facepunch'ın performans istatistiğinde geçer (`harmony_mods`). Biz oynanışı değiştirmiyoruz, ama Facepunch'ın kuralı değişirse yeniden bakılmalıdır.
+- **Oyunun işlevleri yamanmaz**, DLL oyunun sınıflarına derlenmiş bağ taşımaz; adlarıyla arar. Aylık güncellemede bir ad değişirse o özellik hata verir ya da bağlantı susar, sunucu açılır.
+- Klasör ortaktır, DLL'i bütün sunucular yükler; `SLICE_CANLI` ortam değişkeni olmayan uyur.
+- Oyunun dosyası repoya girmez: derlerken yalnız elle yazılmış bir arayüz imzası kullanılır.
+
+| İş | Oyunda ne yapılır |
+|---|---|
+| Eşyalar | `inventory.containerBelt/Main/Wear` → 0-5, 10-33, 100-107 |
+| Can, açlık, su | `_health`, `metabolism.calories/hydration` |
+| Koyma | `ItemManager.Create`, `MoveToContainer`. Oradaki önce çıkarılır, yenisi giremezse geri konur |
+| Taşıma | `MoveToContainer`, takasla. Aynı eşya da birleşmez, yer değiştirir |
+
+- `was` tutmazsa dokunulmaz. Yığından fazlası ("en çok 1000"), giyilemeyen, başka giysiyle uyuşmayan (oyun kendisi olsa ötekini çantaya ya da **yere** atardı), kilitli envanter, içi dolu sırt çantasının üstü: hepsi açık hata, hiçbir şey değişmez.
+- Uyuyan ve ölü oyuncuya dokunulmaz.
+- Can en az 1: oyunun `SetHealth`'i 0'da öldürmez, yarım bırakır.
+- Denenen: gerçek Linux sunucusu 2638 ve Wine 9'da Windows sunucusu, sahte oyuncu gövdesiyle (`tests/gercek_canli.rs`). **Gerçek oyuncuyla ve Mac'te denenmedi:** değişikliğin oyuncunun ekranında hemen görünmesi beklenir, görülmedi.
+
+`inventory.giveto` SteamID'yle de adla da çalışıyor; verdiği eşyanın çantaya girdiği uçtan görüldü. Servis artık arayüzden ad gelse de komuta SteamID yazar.
+
+**Steam resmi** (`steamface.rs`): `/v1/faces/<SteamID64>.png`. Önceden 404 dönüyordu, çünkü 17 haneli kimlik Minecraft adı sanılıp reddediliyordu. `steamcommunity.com/profiles/<id>?xml=1` sayfasındaki `avatarFull` indirilir (184×184), bir gün saklanır; yalnız `*.steamstatic.com`'dan. Steam'e oyuncunun SteamID'si gider.
 
 ## Harita
 

@@ -52,6 +52,15 @@ impl Shell {
         }
     }
 
+    /// Ayarlar'daki kartı açar.
+    pub fn open_invite(&mut self) {
+        self.page = Page::Settings;
+        if let Some(live) = &mut self.live {
+            live.game_tab = false;
+        }
+        self.ask_reach();
+    }
+
     fn open_gate(&mut self, on: bool) {
         // Yanıt gelene kadar anahtar eski yerinde kalmasın.
         if let Some(reach) = self.live.as_mut().and_then(|l| l.reach.as_mut()) {
@@ -79,11 +88,7 @@ impl Shell {
             .cursor_pointer()
             .taps()
             .on_click(cx.listener(|this, _, _, cx| {
-                this.page = Page::Settings;
-                if let Some(live) = &mut this.live {
-                    live.game_tab = false;
-                }
-                this.ask_reach();
+                this.open_invite();
                 cx.notify();
             }))
             .child(icon("megaphone", 20., c(LIME)))

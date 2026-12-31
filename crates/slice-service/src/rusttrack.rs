@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::agent::Agent;
 use serde_json::Value;
 use slice_proto::{Ban, Place, Player, Position, World};
 
@@ -65,6 +66,9 @@ pub struct Tracker {
     /// SteamID64 → varlık kimliği.
     entities: HashMap<String, u64>,
     pub fps: Option<f32>,
+    /// Konum ve can oyunun içinden geliyor, konsoldan sorulmaz.
+    live: bool,
+    followed: Option<Instant>,
     /// Arayüz kapalıyken kare hızının sorulma aralığı.
     pub slow_info: Duration,
     /// Dünyadaki varlık sayısı.
@@ -100,17 +104,21 @@ impl Tracker {
                 },
                 true,
             ),
-            (What::Direct, PLAYERS, watched && anyone && direct),
+            (
+                What::Direct,
+                PLAYERS,
+                watched && anyone && direct && !self.live,
+            ),
             // Yeni giren hemen bulunsun.
             (
                 What::Status,
                 if unknown { PLACES } else { STATUS },
-                watched && anyone && !direct,
+                watched && anyone && !direct && !self.live,
             ),
             (
                 What::Where,
                 PLACES,
-                watched && !direct && !self.entities.is_empty(),
+                watched && !direct && !self.entities.is_empty() && !self.live,
             ),
         ];
         let mut due = Vec::new();
@@ -124,6 +132,32 @@ impl Tracker {
             }
         }
         due
+    }
+
+    /// Canlı gelenleri listeye işler. Adımlar `Event::Moves` ile zaten duyuruldu; onlar için liste
+    /// iki saniyede bir, can değişince hemen yenilenir.
+    pub fn follow(&mut self, agent: &Agent, now: Instant) {
+        self.live = agent.tells_places();
+        if !self.live {
+            return;
+        }
+        let late = |at: Instant| now.duration_since(at) >= PLAYERS;
+        let places = self.followed.is_none_or(late);
+        if places {
+            self.followed = Some(now);
+        }
+        for player in &mut self.players {
+            let id = player.uuid.as_deref().unwrap_or_default();
+            if let Some(vitals) = agent.vitals(id) {
+                let new = (Some(vitals.health), Some(vitals.food), Some(vitals.water));
+                self.changed |= (player.health, player.food, player.water) != new;
+                (player.health, player.food, player.water) = new;
+            }
+            if places && let Some((at, yaw)) = agent.place(id) {
+                self.changed |= (player.position, player.yaw) != (Some(at), yaw);
+                (player.position, player.yaw) = (Some(at), yaw);
+            }
+        }
     }
 
     /// Bağlantı koptu: bekleyen yanıtlar gelmeyecek.
@@ -199,6 +233,11 @@ impl Tracker {
         for player in &mut new {
             if let Some(old) = self.players.iter().find(|old| old.uuid == player.uuid) {
                 (player.position, player.yaw) = (old.position, old.yaw);
+                (player.food, player.water) = (old.food, old.water);
+                if self.live {
+                    // Listedeki yuvarlaktır; ikisi arasında gidip gelmesin.
+                    player.health = old.health;
+                }
                 // Saniyeye yuvarlandığı için her seferinde biraz oynar.
                 if old.joined_ms.abs_diff(player.joined_ms) < 5000 {
                     player.joined_ms = old.joined_ms;
@@ -246,6 +285,11 @@ fn players(text: &str, now_ms: u64) -> Option<Vec<Player>> {
     Some(players)
 }
 
+/// `playerlistpos` açı değil, gövdenin baktığı yönün birim vektörünü yazar.
+fn facing([x, _, z]: [f32; 3]) -> f32 {
+    yaw(x.atan2(z).to_degrees())
+}
+
 /// Oyunda 0 kuzey, bizde (Minecraft'taki gibi) güney; ikisi de saat yönünde. Tam dereceye
 /// yuvarlanır: duran oyuncu her soruda değişmiş sayılmasın.
 fn yaw(turn: f32) -> f32 {
@@ -259,7 +303,7 @@ fn positions(text: &str) -> HashMap<String, (Position, f32)> {
         let mut groups = line.trim_end().rsplit('(').map(|g| g.split(')').next());
         let turn = triple(groups.next()??)?;
         let place = position(triple(groups.next()??)?);
-        Some((id.to_owned(), (place, yaw(turn[1]))))
+        Some((id.to_owned(), (place, facing(turn))))
     };
     text.lines().filter_map(read).collect()
 }

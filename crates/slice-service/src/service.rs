@@ -570,6 +570,7 @@ pub struct Inner {
     item_pictures: Arc<itempic::Pictures>,
     icon_packs: Arc<iconpack::Packs>,
     faces: Faces,
+    pub(crate) steam_faces: crate::steamface::SteamFaces,
     textures: textures::Shelf,
     seed_maps: SeedMaps,
     pub(crate) gates: Gates,
@@ -637,6 +638,7 @@ impl Service {
                 &config.sources.skins,
                 &config.home,
             )?,
+            steam_faces: crate::steamface::SteamFaces::new(&config.sources.steam_site)?,
             textures: textures::Shelf::new(&config.home),
             seed_maps: SeedMaps::new(&config.home),
             gates: Gates::new(config.net, &config.home)?,
@@ -1087,6 +1089,25 @@ impl Service {
                 slot,
                 item,
                 was,
+            } if self.is_rust(&server) => {
+                let (item, was) = (item.as_ref(), was.as_ref());
+                self.rust_put(&server, &player, slot, item, was).await
+            }
+            Ask::MoveItem {
+                server,
+                player,
+                from,
+                to,
+            } if self.is_rust(&server) => self.rust_move(&server, &player, from, to).await,
+            Ask::Inventory { server, player } if self.is_rust(&server) => {
+                self.rust_inventory(&server, &player).await
+            }
+            Ask::PutItem {
+                server,
+                player,
+                slot,
+                item,
+                was,
             } => self.put_item(&server, &player, slot, item, was).await,
             Ask::MoveItem {
                 server,
@@ -1099,7 +1120,16 @@ impl Service {
                 None => self.move_item(&server, &player, from, to).await,
             },
             Ask::Reach { .. } | Ask::OpenGate { .. } => self.gate_answer(&ask).await,
-            Ask::SetVitals { .. } => Err("Bu özellik henüz hazır değil.".into()),
+            Ask::SetVitals {
+                server,
+                player,
+                health,
+                food,
+                water,
+            } => {
+                self.set_vitals(&server, &player, health, food, water)
+                    .await
+            }
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
             Ask::CancelRestart { server } => self.cancel_restart(&server),
@@ -1119,6 +1149,10 @@ impl Service {
                 items: self.inventory(&server, player).await?,
             }),
         }
+    }
+
+    pub(crate) fn is_rust(&self, id: &ServerId) -> bool {
+        self.instance(id).is_ok_and(|i| i.game == Game::Rust)
     }
 
     fn create(&self, new: NewServer) -> Result<Server> {

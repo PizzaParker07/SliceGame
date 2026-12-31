@@ -23,6 +23,7 @@ public final class Hook {
     private static final int FULL = 400_000;
 
     private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
+    /** Türü (M taşı, V can), numarası, oyuncu ve gerisi. */
     private static final Queue<String[]> MOVES = new ConcurrentLinkedQueue<>();
     private static final Map<String, String> PLACES = new HashMap<>();
     private static final Set<String> WALKING = new HashSet<>();
@@ -55,8 +56,8 @@ public final class Hook {
         selected = player;
     }
 
-    static void move(String id, String player, String from, String to) {
-        MOVES.add(new String[] {id, player, from, to});
+    static void order(String[] line) {
+        MOVES.add(line);
     }
 
     /** {@code LevelChunk.setBlockState}'in başı; blok birazdan değişecek. */
@@ -84,7 +85,10 @@ public final class Hook {
                 PLACES.clear();
                 WALKING.clear();
             }
-            for (String[] move; (move = MOVES.poll()) != null; ) swap(server, move);
+            for (String[] move; (move = MOVES.poll()) != null; ) {
+                if (move[0].equals("V")) vitals(server, move);
+                else swap(server, move);
+            }
             if (watched && ticks % 2 == 0) people(server);
             if (ticks % 4 == 0) bag(server);
         } catch (Throwable e) {
@@ -172,20 +176,38 @@ public final class Hook {
     /** İki yerin eşyasını değiştirir; ikisi de aynı tikte olduğu için hiçbir şey kaybolmaz. */
     private static void swap(Object server, String[] move) {
         try {
-            Object player = find(server, move[1]);
+            Object player = find(server, move[2]);
             if (player == null) {
-                Wire.send("M\t" + move[0] + "\tgone");
+                Wire.send("M\t" + move[1] + "\tgone");
                 return;
             }
             Object inventory = call(player, "getInventory");
-            int from = Integer.parseInt(move[2]), to = Integer.parseInt(move[3]);
+            int from = Integer.parseInt(move[3]), to = Integer.parseInt(move[4]);
             Object one = call(inventory, "getItem", from), other = call(inventory, "getItem", to);
             Method set = method(inventory.getClass(), "setItem", 2);
             set.invoke(inventory, from, other);
             set.invoke(inventory, to, one);
-            Wire.send("M\t" + move[0] + "\tdone");
+            Wire.send("M\t" + move[1] + "\tdone");
         } catch (Throwable e) {
-            Wire.send("M\t" + move[0] + "\tfail\t" + e);
+            Wire.send("M\t" + move[1] + "\tfail\t" + e);
+        }
+    }
+
+    /** Can ve açlık; "-" dokunma demektir. Oyun değişikliği oyuncuya kendisi bildirir. */
+    private static void vitals(Object server, String[] line) {
+        try {
+            Object player = find(server, line[2]);
+            if (player == null || (Boolean) call(player, "isDeadOrDying")) {
+                Wire.send("M\t" + line[1] + (player == null ? "\tgone" : "\tdead"));
+                return;
+            }
+            if (!line[3].equals("-")) call(player, "setHealth", Float.parseFloat(line[3]));
+            if (!line[4].equals("-")) {
+                call(call(player, "getFoodData"), "setFoodLevel", Integer.parseInt(line[4]));
+            }
+            Wire.send("M\t" + line[1] + "\tdone");
+        } catch (Throwable e) {
+            Wire.send("M\t" + line[1] + "\tfail\t" + e);
         }
     }
 

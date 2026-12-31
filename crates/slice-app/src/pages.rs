@@ -10,13 +10,10 @@ use crate::{
     data::{BACKUPS, DIMS, MODES, Stack},
     icons::icon,
     live::MODE_WORDS,
-    live::older,
     map::{SAMPLE, SIZE, Spot, View},
     shell::{Field, Grab, LineKind, Page, Shell},
     sound::Taps,
-    ui::{
-        RED, bar, bold, c, crop, crops, head, ink, meter, pill, shade, slot, soft, switch, white,
-    },
+    ui::{RED, bar, bold, c, crop, crops, ink, pill, shade, slot, soft, switch, white},
 };
 
 /// Dock ile başlık arasında kalan alan.
@@ -48,7 +45,7 @@ fn big(size: f32, value: impl Into<SharedString>) -> Div {
         .font_weight(FontWeight::BOLD)
         .child(value.into())
 }
-fn span(minutes: u32) -> String {
+pub fn span(minutes: u32) -> String {
     if minutes < 60 {
         format!("{minutes} dk")
     } else {
@@ -56,270 +53,10 @@ fn span(minutes: u32) -> String {
     }
 }
 
-const SILENT: &str = "Minecraft 1.12 ve öncesinde sunucu, oyuncunun yerini, canını \
+pub const SILENT: &str = "Minecraft 1.12 ve öncesinde sunucu, oyuncunun yerini, canını \
                       ve eşyalarını bildirmiyor.";
 
 impl Shell {
-    pub fn players_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut online: Vec<_> = self.online().collect();
-        if online.is_empty() {
-            return div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .child(big(40., "Şu an kimse yok"))
-                .child(soft(18., "Biri girince burada görünür"))
-                .into_any_element();
-        }
-        online.sort_by_key(|i| std::cmp::Reverse(self.people[*i].minutes));
-        let i = self
-            .selected
-            .filter(|i| online.contains(i))
-            .or(self.longest())
-            .unwrap_or(0);
-        let buttons = self.person_buttons(i, cx);
-        let small = self.small_desk(i, cx);
-        let desk = self.gift_desk(i, window, cx);
-        let rows = online.into_iter().map(|p| {
-            let person = &self.people[p];
-            div()
-                .id(("row", p))
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(15.))
-                .h(px(66.))
-                .px(px(16.))
-                .rounded(px(18.))
-                .cursor_pointer()
-                .taps()
-                .when(p == i, |d| d.bg(white(0.15)))
-                .hover(|s| s.bg(white(0.1)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected = Some(p);
-                    cx.notify();
-                }))
-                .child(head(&self.art.faces[p], 46.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(bold(17., person.name.clone()))
-                        .child(soft(
-                            14.,
-                            match (person.mode, person.ping) {
-                                (Some(mode), _) => MODES[mode].to_string(),
-                                (_, Some(ping)) => format!("{ping} ms"),
-                                _ => String::new(),
-                            },
-                        )),
-                )
-                .child(soft(15., self.whereabouts(p)))
-                .child(soft(15., span(person.minutes)).w(px(88.)).text_right())
-        });
-        let person = &self.people[i];
-        let accent = self.accent();
-        let modes = MODES.iter().enumerate().map(|(m, label)| {
-            let on = person.mode == Some(m);
-            div()
-                .id(*label)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(9.))
-                .rounded(px(14.))
-                .cursor_pointer()
-                .taps()
-                .when(on, |d| d.bg(gpui::white()).text_color(ink()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_mode(i, m);
-                    cx.notify();
-                }))
-                .child(bold(15.5, *label))
-        });
-        let armour = ["crown", "t-shirt", "shield", "navigation-arrow"]
-            .iter()
-            .zip(&person.armour);
-        let armour = armour
-            .take(if self.live.is_some() { 4 } else { 3 })
-            .map(|(glyph, item)| {
-                let worn = item.is_some() || self.live.is_none();
-                slot(&self.art, item.as_ref(), 62., 0.11).when(item.is_none(), |d| {
-                    d.child(icon(
-                        glyph,
-                        30.,
-                        if worn { c(0x8FE8E2) } else { white(0.22) },
-                    ))
-                })
-            });
-        let line = |items: Vec<Option<Stack>>, tone: f32| {
-            div().flex().justify_between().children(
-                items
-                    .into_iter()
-                    .map(|item| slot(&self.art, item.as_ref(), 62., tone))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let list = self
-            .glass(26.)
-            .relative()
-            .w(px(490.))
-            .flex_none()
-            .h_full()
-            .p(px(12.))
-            .child(
-                div()
-                    .id("people")
-                    .relative()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .children(rows),
-            );
-        let mute = self
-            .live
-            .as_ref()
-            .and_then(|l| l.server())
-            .is_some_and(|s| older(&s.minecraft, 13));
-        let detail = self
-            .glass(26.)
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .p(px(28.))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(24.))
-                    .child(head(&self.art.faces[i], 104.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(big(48., person.name.clone()))
-                            .child(
-                                soft(
-                                    17.,
-                                    person.level.map_or(self.whereabouts(i), |l| {
-                                        format!("Seviye {l}, {}", DIMS[person.dim])
-                                    }),
-                                )
-                                .mt(px(6.)),
-                            )
-                            .when(self.bag_opens() && !mute, |d| {
-                                let (heart, food) = (&self.art.heart, &self.art.food);
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .gap(px(22.))
-                                        .mt(px(9.))
-                                        .child(meter(&heart[0], &heart[1], person.hearts, 15.))
-                                        .child(meter(&food[0], &food[1], person.food, 15.)),
-                                )
-                            }),
-                    )
-                    .when(!mute && person.placed, |d| {
-                        d.child(pill("see", "Haritada gör", accent, c(0x10200A)).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.show(i);
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(buttons),
-            )
-            .children(small);
-        if let Some(desk) = desk {
-            let detail = detail.child(desk);
-            return on_stage(
-                1368.,
-                vec![list.into_any_element(), detail.into_any_element()],
-            );
-        }
-        if self.on_rust() {
-            let detail = detail.child(self.facts(i, cx));
-            return on_stage(
-                1368.,
-                vec![list.into_any_element(), detail.into_any_element()],
-            );
-        }
-        if self.bag_opens() && !mute {
-            let detail = detail.child(self.bag_page(i, window, cx));
-            return on_stage(
-                1368.,
-                vec![list.into_any_element(), detail.into_any_element()],
-            );
-        }
-        let detail = detail
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .gap(px(32.))
-                    .my(px(20.))
-                    .child(meter(
-                        &self.art.heart[0],
-                        &self.art.heart[1],
-                        person.hearts,
-                        20.,
-                    ))
-                    .child(meter(
-                        &self.art.food[0],
-                        &self.art.food[1],
-                        person.food,
-                        20.,
-                    )),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .p(px(5.))
-                    .mb(px(20.))
-                    .rounded(px(18.))
-                    .bg(white(0.11))
-                    .children(modes),
-            )
-            .child(if mute {
-                div().relative().child(soft(17., SILENT)).into_any_element()
-            } else {
-                div()
-                    .id("bag")
-                    .relative()
-                    .flex()
-                    .gap(px(18.))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(div().flex().flex_col().gap(px(6.)).children(armour))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .children(person.bag.chunks(9).map(|part| line(part.to_vec(), 0.11)))
-                            .child(line(person.hotbar.to_vec(), 0.2).mt(px(9.))),
-                    )
-                    .into_any_element()
-            });
-        on_stage(
-            1368.,
-            vec![list.into_any_element(), detail.into_any_element()],
-        )
-    }
-
     pub fn set_mode(&mut self, i: usize, m: usize) {
         if self.live.is_some() {
             let name = &self.people[i].name;
@@ -336,7 +73,7 @@ impl Shell {
     }
 
     /// Oyuncunun yeri: Minecraft'ta boyut, Rust'ta ızgaradaki hücre.
-    fn whereabouts(&self, i: usize) -> String {
+    pub fn whereabouts(&self, i: usize) -> String {
         let person = &self.people[i];
         if !person.placed {
             return String::new();
@@ -345,67 +82,6 @@ impl Shell {
             Some(grid) => grid.name(self.walkers[i].at).unwrap_or("Açık deniz".into()),
             None => DIMS[person.dim].into(),
         }
-    }
-
-    /// Rust oyuncusunun bilinenleri ve yasaklama.
-    fn facts(&self, i: usize, cx: &mut Context<Self>) -> Div {
-        let person = &self.people[i];
-        let steam = person.steam.clone().unwrap_or_default();
-        let copy = steam.clone();
-        let fact = |label: &'static str, value: String| {
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .p(px(20.))
-                .rounded(px(22.))
-                .bg(white(0.1))
-                .child(soft(14., label))
-                .child(bold(22., value).mt(px(4.)).truncate())
-        };
-        let row = || div().relative().flex().gap(px(12.));
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .mt(px(26.))
-            .child(
-                row()
-                    .child(fact(
-                        "Can",
-                        person.hearts.map_or("?".into(), |h| format!("%{}", h * 10)),
-                    ))
-                    .child(fact(
-                        "Gecikme",
-                        person.ping.map_or("?".into(), |p| format!("{p} ms")),
-                    ))
-                    .child(fact("Oyunda", span(person.minutes))),
-            )
-            .child(
-                row()
-                    .child(
-                        fact("SteamID", steam)
-                            .id("steam")
-                            .cursor_pointer()
-                            .taps()
-                            .hover(|s| s.bg(white(0.16)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let text = gpui::ClipboardItem::new_string(copy.clone());
-                                cx.write_to_clipboard(text);
-                                this.tell("SteamID kopyalandı");
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill("ban-player", "Yasakla", c(RED), gpui::white())
-                            .relative()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ban(i);
-                                cx.notify();
-                            })),
-                    ),
-            )
     }
 
     pub fn chat_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -425,7 +101,7 @@ impl Shell {
                     .items_end()
                     .gap(px(13.))
                     .when(mine, |d| d.justify_end())
-                    .when_some(*who, |d, i| d.child(head(&self.art.faces[i], 44.)))
+                    .when_some(*who, |d, i| d.child(self.portrait(i, 44.)))
                     .child(
                         div()
                             .max_w(px(560.))
@@ -1332,7 +1008,7 @@ impl Shell {
                 .flex()
                 .gap(px(13.))
                 .mb(px(17.))
-                .child(head(&self.art.faces[i], 46.))
+                .child(self.portrait(i, 46.))
                 .child(
                     div()
                         .flex_1()
@@ -1370,6 +1046,7 @@ impl Shell {
                         slot(
                             &self.art,
                             Some(&Stack {
+                                id: Default::default(),
                                 thing: Some(t),
                                 key: "".into(),
                                 name: "".into(),

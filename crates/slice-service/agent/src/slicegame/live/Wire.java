@@ -78,7 +78,8 @@ final class Wire {
                         Hook.select(parts[1].isEmpty() ? null : parts[1]);
                         break;
                     case "M":
-                        Hook.move(parts[1], parts[2], parts[3], parts[4]);
+                    case "V":
+                        Hook.order(parts);
                         break;
                     default:
                         break;
