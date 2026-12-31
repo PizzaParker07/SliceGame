@@ -141,9 +141,18 @@ Takılan sunucu aynı satırı durmadan yazabilir; Paper 1.8.8 `save-all flush` 
 ## Oyuncular, yetkililer, yasaklar
 
 - **Hız:** Çantasına bakılan oyuncudan yalnızca `playerGameType`, `equipment` (1.21.5'ten beri) ve `Inventory` sorulur; yanıt 0,7 sn'den yeniyse yeniden sorulmaz. Oyun kipi değişince konsol satırından hemen öğrenilir. Yer, yön ve can 2 sn'de, açlık ve seviye 10 sn'de, tam döküm 60 sn'de bir sorulur: bilinen tarifler yüzünden tam döküm onlarca KB'dir ve oyunun günlük dosyasına da yazılır. TPS 15'in altındaysa sorular üç kat seyrekleşir.
-- **Yetkililer:** `ops.json`; 4. seviye `Owner`, 3. seviye `Moderator`. 1 ve 2. seviye gösterilmez. Açık sunucuda `op` hep `op-permission-level`'ı verir; başka seviye `slice-yetkiler.json`'da bekler, sonraki açılıştan önce yazılır ve istek bunu söyleyen bir hatayla döner. 1.7.5 ve öncesinde seviye yoktur.
+- **Yetkililer:** `ops.json`; 4. seviye `Owner`, 3. seviye `Moderator`. 1 ve 2. seviye gösterilmez. Açık sunucuda `op` hep `op-permission-level`'ı verir. Başka seviyeyi 1.21.9'dan beri yönetim protokolü hemen verir; protokol yoksa istek `slice-yetkiler.json`'da bekler, sonraki açılıştan önce yazılır ve istek bunu söyleyen bir hatayla döner. 1.7.5 ve öncesinde seviye yoktur.
 - **Yasaklar:** Açıkken `ban`/`pardon`, kapalıyken `banned-players.json` (eskilerde `.txt`). Paper'da `minecraft:` önekiyle yazılır; eklentiler aynı adlı komutu değiştirebiliyor.
 - **İşlem geçmişi:** `deeds.rs`, iki oyun için ortak; `slice-islemler.json`, son 500. Minecraft'ta oyunun konsol satırından okunur (`told.rs`), bu yüzden oyunda yapılan da görünür. Eklentilerin kendi komutlarının satırları tanınmaz.
+
+## Yönetim protokolü
+
+Minecraft 1.21.9'dan beri oyunun kendi yönetim kapısı var (`manage.rs`). Servis onu her açılışta `127.0.0.1`'de boş bir portta, 40 karakterlik rastgele sırla açar; `server.properties`'e yazar, kendi kopyasını `slice-yonetim.json`'da tutar. Bu bilgisayardaki başka bir program ancak o dosyaları okuyabiliyorsa bağlanabilir.
+
+- Kullanıcı bu ayarları değiştirmişse dokunulmaz: kapatmışsa kapalı kalır, TLS'li ya da başka adresteyse bağlanılmaz.
+- Bağlanılamazsa istek sessizce konsol yoluna geçer, 30 sn yeniden denenmez.
+- `Instance::quiet_save`: `save-all` yazmadan kayıt. Protokol `save-off`'u çiğnediği için önce kaydın açık olduğu sorulur. Oyun her kayıtta günlük dosyasına yine bir satır yazar; konsolda gösterilmez.
+- Oyuncunun envanteri ve yeri bu protokolde yoktur.
 
 ## Oyun ayarları
 

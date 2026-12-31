@@ -900,6 +900,8 @@ async fn settings_updates_and_deleting() {
     );
     let restart = Ask::Restart { server: id.clone() };
     assert_eq!(c.ask(restart).await, Ok(Reply::Done));
+    // Yeniden başlamadan önceki haberler sayılmaz.
+    c.states(|s| !matches!(s, State::Running { .. })).await;
     c.states(|s| matches!(s, State::Running { .. })).await;
     assert!(properties().contains("max-players=33\n"));
     let stop = Ask::Stop { server: id.clone() };
@@ -4230,5 +4232,45 @@ async fn staff_and_bans_work_open_and_closed() {
     assert_eq!(c.ask(stop).await, Ok(Reply::Done));
     c.states(|s| *s == State::Stopped).await;
     start(c, &id).await;
+    assert_eq!(level(), Some(3));
+
+    // Yönetim protokolü varsa seviye açıkken de verilir.
+    assert_eq!(c.ask(set("notch", None)).await, Ok(Reply::Done));
+    let properties = fs::read_to_string(folder.join("server.properties")).unwrap();
+    let read = |key: &str| {
+        let line = properties.lines().find_map(|line| line.strip_prefix(key));
+        line.unwrap().trim_start_matches('=').to_owned()
+    };
+    assert_eq!(read("management-server-tls-enabled"), "false");
+    let bearer = format!("Bearer {}", read("management-server-secret"));
+    let port: u16 = read("management-server-port").parse().unwrap();
+    let door = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let ops = folder.join("ops.json");
+    tokio::spawn(async move {
+        use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+        let (stream, _) = door.accept().await.unwrap();
+        #[allow(clippy::result_large_err)]
+        let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+            assert_eq!(request.headers()["Authorization"], bearer.as_str());
+            Ok(response)
+        };
+        let accepted = tokio_tungstenite::accept_hdr_async(stream, check).await;
+        let mut socket = accepted.unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            let Ok(text) = message.to_text() else { return };
+            let asked: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(asked["method"], "minecraft:operators/add");
+            let one = &asked["params"]["add"][0];
+            let (name, level) = (&one["player"]["name"], &one["permissionLevel"]);
+            let list = serde_json::json!([{"uuid": "1", "name": name, "level": level}]);
+            fs::write(&ops, list.to_string()).unwrap();
+            let reply = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "result": []});
+            let sent = tokio_tungstenite::tungstenite::Message::text(reply.to_string());
+            socket.send(sent).await.unwrap();
+        }
+    });
+    assert_eq!(c.ask(set("notch", moderator)).await, Ok(Reply::Done));
     assert_eq!(level(), Some(3));
 }
