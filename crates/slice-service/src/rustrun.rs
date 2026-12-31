@@ -541,7 +541,7 @@ async fn supervise(
                 watch.routine();
                 if let Some(meter) = &mut meter && let Some(mut stats) = meter.read(None) {
                     stats.fps = watch.tracker.fps;
-                    instance.send(Event::Stats { server: instance.id.clone(), stats });
+                    instance.measured(stats);
                 }
                 if let Some(end) = deadline && !killed {
                     let left = end.saturating_duration_since(Instant::now());
@@ -854,6 +854,7 @@ impl Watch<'_> {
                 link.ask(SET_ID, &format!("{name} \"{value}\""));
             }
         }
+        self.tracker.slow_info = self.instance.slow_pace();
         for what in (self.tracker).questions(Instant::now(), self.instance.watched()) {
             if let Some((id, _)) = ROUTINE.iter().find(|(_, own)| *own == what) {
                 link.ask(*id, what.command());

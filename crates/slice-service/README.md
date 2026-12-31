@@ -172,6 +172,15 @@ Dosya işleri `src/backup.rs`, iş akışı `src/work.rs`, kaydı durdurma `src/
 - Kullanıcı "{dakika} dakika" da yazabilir, yalnız "{dakika}" da; bir dakikanın altında ikisi de "10 saniye" olur.
 - Denenen: gerçek Rust sunucusu (duyuru, kayıt, kapanış, açılış). Minecraft'ta sahte sunucuyla; `title` yanıtlarının metni oyunun dil dosyasından (1.8.9, 1.12.2, 1.20.4, 26.3). **Gerçek Minecraft sunucusunda ve oyuncuyla denenmedi.**
 
+## Ölçüm geçmişi ve uyarılar
+
+`gauge.rs` ölçer ve uyarır, `past.rs` saklar.
+
+- **Dosya:** sunucu klasöründe `slice-olcum.bin`, dakikada 28 baytlık bir kayıt, yedi gün (en çok ~320 KB). Her kaydın özeti vardır; yarım kalan ya da bozulan atlanır. Yedeğe girmez, yedeğe dönünce şimdikinden kalır.
+- **Arayüz kapalıyken** bellek ve işlemci süreçten okunur, hız dakikada bir sorulur (Minecraft'ta `tps`, Rust'ta `serverinfo`). Uyarı eşiğine yaklaşınca on saniyede bir.
+- **720 noktaya indirirken** hızın en düşüğü, ötekilerin en yükseği kalır. Sunucu kapalıyken nokta yoktur, çizgi orada kesilmelidir.
+- **Uyarı:** eşik `after_seconds` boyunca aşılı kalırsa. Bitmesi için hızın eşiği en az %5 (en az 0,5) geçmesi ya da belleğin %5 altına inmesi ve yine o kadar sürmesi gerekir. Açılışın ilk dakikasında ve hız bilinmiyorken yeni uyarı verilmez. Sunucu kapanınca uyarı haber verilmeden biter.
+
 ## Eklentiler
 
 Modrinth işleri `src/modrinth.rs`, dosyalar `src/plugins.rs`, istekler `src/plugwork.rs` içindedir. Kurallar: [`docs/eklentiler.md`](../../docs/eklentiler.md).

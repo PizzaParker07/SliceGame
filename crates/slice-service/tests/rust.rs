@@ -2352,3 +2352,62 @@ async fn a_restart_waits_for_the_backup() {
     assert!(b.service.answer(cancel()).await.is_err());
     assert_eq!(b.stop(&id).await, State::Stopped);
 }
+
+#[tokio::test]
+async fn measurements_are_kept_and_alarms_are_set() {
+    let mut b = bench(|_| {}).await;
+    let id = b.installed("Köy", "").await;
+    let past = |hours| Ask::StatsPast {
+        server: id.clone(),
+        hours,
+    };
+    let points = async |b: &Bench| match b.service.answer(past(1)).await.unwrap() {
+        Reply::StatsPast { points } => points,
+        other => panic!("{other:?}"),
+    };
+    assert!(b.service.answer(past(0)).await.is_err());
+    assert!(b.service.answer(past(169)).await.is_err());
+    assert_eq!(points(&b).await, []);
+    let set = |alarms| Ask::SetAlarms {
+        server: id.clone(),
+        alarms,
+    };
+    let alarms = Alarms {
+        speed_below: Some(10.0),
+        memory_above_mb: Some(9000),
+        after_seconds: 5,
+    };
+    b.service.answer(set(alarms)).await.unwrap();
+    assert_eq!(b.view(&id).alarms, alarms);
+    let odd = Alarms {
+        memory_above_mb: Some(0),
+        ..alarms
+    };
+    assert!(b.service.answer(set(odd)).await.is_err());
+
+    assert!(matches!(b.start(&id).await, State::Running { .. }));
+    // Kapanınca yarım dakika da yazılır.
+    let measured = async {
+        loop {
+            if let Ok(Event::Stats { stats, .. }) = b.events.recv().await
+                && stats.fps.is_some()
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), measured)
+        .await
+        .unwrap();
+    assert_eq!(b.stop(&id).await, State::Stopped);
+    let mut found = Vec::new();
+    for _ in 0..100 {
+        found = points(&b).await;
+        if !found.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(found.len(), 1);
+    assert!(found[0].fps.is_some() && found[0].memory_mb.is_some() && found[0].tps.is_none());
+}
