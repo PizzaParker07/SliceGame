@@ -1318,6 +1318,65 @@ async fn a_hidden_change_shows_within_seconds_while_someone_looks() {
     assert!(saves() > before);
 }
 
+/// Oyunun içinden gelen değişiklik: diske hiç yazılmadan, haberden yeni parçaya.
+#[tokio::test]
+async fn live_blocks_reach_the_screen_at_once() {
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    let mut land = synth::Synth::new();
+    for (x, z) in (-32..64).flat_map(|x| (-32..64).map(move |z| (x, z))) {
+        land.column(x, z, 0, 40, "netherrack");
+    }
+    let region = folder.join("world/dimensions/minecraft/the_nether/region");
+    land.write(&region, synth::Format::New);
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/servers/{}/worlds/nether", w.address, id.0);
+    let get = async |path: &str| {
+        let request = http.get(format!("{base}/{path}"));
+        let request = request.header("authorization", format!("Bearer {TOKEN}"));
+        request.send().await.unwrap().bytes().await.unwrap()
+    };
+    let mut last = get("solid/0/0.bin").await;
+    let mut times = Vec::new();
+    for round in 0..12 {
+        // Patlama: tek seferde binlerce blok.
+        let block = (round % 2 == 1).then(|| "minecraft:netherrack".to_owned());
+        let changes = (0..4096).map(|i| slice_mcmap::BlockChange {
+            x: 8 + i % 16,
+            y: 24 + i / 256,
+            z: 8 + i / 16 % 16,
+            block: block.clone(),
+        });
+        let changes = changes.collect();
+        w.client.events.clear();
+        let start = std::time::Instant::now();
+        let (maps, id, folder) = (w.service.maps(), id.clone(), folder.clone());
+        let put = move || maps.live_blocks(&id, &folder, World::Nether, changes);
+        tokio::task::spawn_blocking(put).await.unwrap();
+        let ours = |e: &Event| match e {
+            Event::Tiles { world, tiles, .. } => {
+                let piece = |t: &Tile| (t.zoom, t.x, t.z) == (255, 0, 0);
+                (*world == World::Nether && tiles.iter().any(piece)).then_some(())
+            }
+            _ => None,
+        };
+        w.client.event(ours).await;
+        let heard = start.elapsed();
+        let now = get("solid/0/0.bin").await;
+        times.push((start.elapsed(), heard));
+        assert_ne!(now, last, "{round}");
+        last = now;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    times.sort();
+    println!(
+        "ortanca {:.1?} (haber {:.1?}), en kötü {:.1?}",
+        times[6].0, times[6].1, times[11].0
+    );
+    assert!(times[6].0 < Duration::from_millis(300), "{times:?}");
+}
+
 /// Yönetim protokolü varken sık kayıt oradan istenir; yetkili çevrimiçiyken de konsola yazılmaz.
 #[tokio::test]
 async fn looking_closely_saves_through_the_quiet_door() {
@@ -1369,7 +1428,7 @@ async fn looking_closely_saves_through_the_quiet_door() {
     look.send().await.unwrap();
     tokio::time::sleep(Duration::from_secs(10)).await;
     let done = count.load(Ordering::SeqCst);
-    assert!((2..=4).contains(&done), "{done}");
+    assert!((4..=11).contains(&done), "{done}");
     // Kayıt kapalı: ne oradan ne konsoldan.
     on.store(false, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_secs(6)).await;

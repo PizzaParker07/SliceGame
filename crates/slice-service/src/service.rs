@@ -845,7 +845,12 @@ impl Service {
                 if was_open {
                     let maps = self.maps();
                     let id = instance.id.clone();
-                    let look = move || maps.refresh(&instance.id, &instance.folder);
+                    let look = move || {
+                        if !open {
+                            maps.live_end(&instance.id, &instance.folder);
+                        }
+                        maps.refresh(&instance.id, &instance.folder)
+                    };
                     let more = tokio::task::spawn_blocking(look).await;
                     if more.unwrap_or(false) {
                         were_open.insert(id.clone());

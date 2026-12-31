@@ -1510,6 +1510,8 @@ pub enum Event {
         textures: Textures,
     },
     /// Bu karolar değişti, görünenler yeniden istenmeli. 404 dönen karo silinmiştir.
+    /// `zoom` 255 ise 32×32 blokluk yakın karo ve aynı yerdeki 3B parçadır: haberde bunlardan
+    /// varsa yalnızca onlar değişmiştir, zoom 0 karosunun öbür parçaları durur.
     Tiles {
         server: ServerId,
         world: World,

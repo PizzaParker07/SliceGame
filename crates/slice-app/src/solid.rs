@@ -18,6 +18,7 @@ use crate::{
     motion::rise,
     shell::Shell,
     sound::{self, Sound, Taps},
+    tiles::CLOSE,
     ui::{LIME, bar, bold, c, pill, soft, tip, white},
 };
 
@@ -92,15 +93,30 @@ fn pieces(tile: Tile) -> impl Iterator<Item = (i32, i32)> {
     (0..side * side).map(move |i| (x + i % side, z + i / side))
 }
 
+/// Haberdeki karoların eskittiği parçalar. Az önce değişen bloklarda parçalar tek tek yazar; ufuk
+/// o zaman beklemez, uzak zoom'ların seyrek haberiyle yenilenir.
+fn changed(tiles: &[Tile]) -> HashSet<Spotted> {
+    let precise = tiles.iter().any(|t| t.zoom == CLOSE);
+    let each = tiles.iter().flat_map(|tile| -> Vec<Spotted> {
+        let far = ((tile.x, tile.z), true);
+        match tile.zoom {
+            CLOSE => vec![((tile.x, tile.z), false)],
+            0 if precise => Vec::new(),
+            0 => pieces(*tile).map(|at| (at, false)).chain([far]).collect(),
+            1 => (0..4)
+                .map(|i| ((tile.x * 2 + i % 2, tile.z * 2 + i / 2), true))
+                .collect(),
+            _ => Vec::new(),
+        }
+    });
+    each.collect()
+}
+
 impl Deep {
     /// Karolar değişince üstlerindeki parçalar yeniden istenir.
     pub fn stale(&mut self, world: World, tiles: &[Tile]) {
         if world == self.world {
-            let near = tiles.iter().filter(|t| t.zoom == 0);
-            for tile in near {
-                self.queue.stale.extend(pieces(*tile).map(|at| (at, false)));
-                self.queue.stale.insert(((tile.x, tile.z), true));
-            }
+            self.queue.stale.extend(changed(tiles));
         }
     }
 
@@ -764,7 +780,7 @@ mod tests {
     }
 
     /// Karo haberi gelince 16 yakın ve 1 uzak parça; hepsi ekranda.
-    fn changed(queue: &mut Queue, tile: Tile) {
+    fn mark(queue: &mut Queue, tile: Tile) {
         queue.stale.extend(pieces(tile).map(|at| (at, false)));
         queue.stale.insert(((tile.x, tile.z), true));
     }
@@ -777,7 +793,7 @@ mod tests {
             x: 0,
             z: 0,
         };
-        changed(&mut queue, tile);
+        mark(&mut queue, tile);
         // Bakılan yer karonun güneydoğusunda: (3, 3) parçası.
         let eye = [110.0, 110.0];
         let first = queue.next(std::iter::empty(), |_| true, eye, 1);
@@ -820,7 +836,7 @@ mod tests {
     #[test]
     fn changes_and_new_places_share_the_road() {
         let mut queue = Queue::default();
-        changed(
+        mark(
             &mut queue,
             Tile {
                 zoom: 0,
@@ -836,7 +852,7 @@ mod tests {
         );
         // Görünümün bıraktığı parça boşuna istenmez.
         let mut queue = Queue::default();
-        changed(
+        mark(
             &mut queue,
             Tile {
                 zoom: 0,
@@ -848,5 +864,20 @@ mod tests {
         let next = queue.next(std::iter::empty(), |at| at == kept, [0.0; 2], 1);
         assert_eq!(next, [kept]);
         assert!(queue.stale.is_empty());
+    }
+
+    #[test]
+    fn precise_news_ask_only_for_the_pieces_named() {
+        let tile = |zoom, x, z| Tile { zoom, x, z };
+        let all = changed(&[tile(0, 1, 0), tile(3, 0, 0)]);
+        assert_eq!(all.len(), 17);
+        assert!(all.contains(&((1, 0), true)) && all.contains(&((7, 3), false)));
+        // Canlı bloklar: yalnızca adı geçen parça; komşu karo 2B gölge içindir.
+        let one = changed(&[tile(0, 0, 0), tile(0, -1, 0), tile(CLOSE, 0, 2)]);
+        assert_eq!(one, HashSet::from([((0, 2), false)]));
+        // Uzak zoom'ların haberi ufku yeniler.
+        let far = changed(&[tile(1, -1, 0), tile(2, -1, 0)]);
+        let places = [(-2, 0), (-1, 0), (-2, 1), (-1, 1)];
+        assert_eq!(far, places.map(|at| (at, true)).into_iter().collect());
     }
 }
