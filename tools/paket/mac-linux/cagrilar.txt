@@ -444,6 +444,7 @@
   _fprintf
   _free
   _freeaddrinfo
+  _freeifaddrs
   _fsctl
   _fsetattrlist
   _fstat arm64
@@ -461,6 +462,7 @@
   _getentropy
   _getenv
   _gethostuuid
+  _getifaddrs
   _getpeername
   _getpid
   _getsockname
@@ -470,6 +472,7 @@
   _host_statistics64
   _hypot
   _hypotf
+  _if_indextoname
   _if_nametoindex
   _ioctl
   _kevent
@@ -574,12 +577,14 @@
   _realloc
   _realpath$DARWIN_EXTSN
   _recv
+  _recvfrom
   _rename
   _rmdir
   _sched_get_priority_max
   _sched_get_priority_min
   _sched_yield
   _send
+  _sendto
   _setattrlist
   _setgid
   _setgroups
