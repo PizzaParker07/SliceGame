@@ -1010,6 +1010,33 @@ mod tests {
         }
     }
 
+    /// İlk bakış haritayı açar; parça örülünce, yenileme hiç dönmeden yazılan blok da duyurulur.
+    #[test]
+    fn a_change_right_after_the_first_look_is_told() {
+        for (world, high) in WORLDS.into_iter().flat_map(|w| [(w, false), (w, true)]) {
+            let home = Home::new();
+            let mut land = roofed(32);
+            land.write(&home.region(world), synth::Format::New);
+            let (send, mut events) = broadcast::channel(1000);
+            let maps = Maps::new(send);
+            let before = ask(&maps, &home, world, (0, 0));
+            land.set(8, if high { 64 } else { 41 }, 8, "gold_block");
+            land.save(0, 0);
+            land.write(&home.region(world), synth::Format::New);
+            maps.refresh(&ServerId("a".into()), &home.0);
+            let mut told = false;
+            while let Ok(event) = events.try_recv() {
+                told |= matches!(event, Event::Tiles { world: of, tiles, .. }
+                    if of == world && tiles.contains(&Tile { zoom: 0, x: 0, z: 0 }));
+            }
+            assert!(told, "{world:?} {high}");
+            assert!(
+                ask(&maps, &home, world, (0, 0)) != before,
+                "{world:?} {high}"
+            );
+        }
+    }
+
     #[test]
     fn a_hidden_change_at_the_edge_renews_both_sides_in_every_world() {
         for world in WORLDS {
