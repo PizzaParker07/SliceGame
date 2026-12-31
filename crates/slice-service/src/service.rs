@@ -584,6 +584,7 @@ pub struct Inner {
     maps: Arc<Maps>,
     modrinth: Modrinth,
     items: Items,
+    rust_items: Items,
     item_shelf: itemlist::Items,
     item_pictures: Arc<itempic::Pictures>,
     icon_packs: Arc<iconpack::Packs>,
@@ -647,6 +648,7 @@ impl Service {
         let service = Self(Arc::new(Inner {
             web: Web::new(config.sources.clone())?,
             items: Items::new(&config.sources.items, &config.home)?,
+            rust_items: Items::rust(&config.sources.rust_items, &config.home)?,
             item_shelf: itemlist::Items::new(&config.home),
             item_pictures: Arc::default(),
             icon_packs: Arc::default(),
@@ -780,6 +782,10 @@ impl Service {
 
     pub(crate) fn item_shelf(&self) -> &itemlist::Items {
         &self.0.item_shelf
+    }
+
+    pub(crate) fn rust_items(&self) -> &Items {
+        &self.0.rust_items
     }
 
     pub(crate) fn icon_packs(&self) -> Arc<iconpack::Packs> {
@@ -1189,7 +1195,7 @@ impl Service {
         }
     }
 
-    fn is_rust(&self, id: &ServerId) -> bool {
+    pub(crate) fn is_rust(&self, id: &ServerId) -> bool {
         self.instance(id).is_ok_and(|i| i.game == Game::Rust)
     }
 

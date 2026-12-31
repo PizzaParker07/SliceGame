@@ -15,8 +15,10 @@ use tokio::sync::Semaphore;
 
 use crate::{Result, files, install::web_error, modrinth::body};
 
-const MOST: usize = 256 * 1024;
-const WIDEST: u32 = 512;
+/// En büyüğü Rust'ta: 4 MB'lık iki balkabağı.
+const MOST: usize = 8 * 1024 * 1024;
+/// Rust'ın resimleri 512 piksel dolayında, birkaçı daha büyük.
+const WIDEST: u32 = 2048;
 /// Bulunamayan ad bu kadar süre yeniden sorulmaz.
 const FORGET: Duration = Duration::from_secs(24 * 3600);
 /// Site yanıt vermiyorsa her simge için ayrı ayrı beklenmesin.
@@ -30,7 +32,17 @@ struct Known {
     down: Option<Instant>,
 }
 
+/// Resimler nereden?
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    /// Minecraft Item Gallery: sürüm sürüm.
+    Gallery,
+    /// `<adres>/<kısa ad>.png`; büyük gelir, küçültülüp saklanır.
+    Rust,
+}
+
 pub struct Items {
+    site: Site,
     client: reqwest::Client,
     base: String,
     folder: PathBuf,
@@ -51,6 +63,39 @@ fn valid(name: &str) -> bool {
 
 impl Items {
     pub fn new(base: &str, home: &Path) -> Result<Self> {
+        Self::of(Site::Gallery, base, home.join("esyalar"))
+    }
+
+    /// Rust'ın eşyaları.
+    pub fn rust(base: &str, home: &Path) -> Result<Self> {
+        Self::of(Site::Rust, base, home.join("rust-esyalar"))
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Çözülebilen, makul boyutta bir resim; en çok [`crate::rusticons::SIDE`] piksel.
+    pub fn picture(png: &[u8]) -> Option<image::RgbaImage> {
+        let image = decode(png)?;
+        let side = crate::rusticons::SIDE;
+        let large = image.width() > side || image.height() > side;
+        Some(if large {
+            image.thumbnail(side, side).into_rgba8()
+        } else {
+            image.into_rgba8()
+        })
+    }
+
+    fn valid(&self, name: &str) -> bool {
+        match self.site {
+            Site::Gallery => valid(name),
+            // Kısa adda nokta olur; klasör dışına çıkaracak bir şey olmaz.
+            Site::Rust => crate::itemlist::valid_short(name) && !name.starts_with('.'),
+        }
+    }
+
+    fn of(site: Site, base: &str, folder: PathBuf) -> Result<Self> {
         let client = reqwest::Client::builder()
             .user_agent(concat!("SliceGame/", env!("CARGO_PKG_VERSION")))
             .https_only(base.starts_with("https://"))
@@ -60,9 +105,10 @@ impl Items {
             .build()
             .map_err(|e| format!("Ağ istemcisi kurulamadı: {e}"))?;
         Ok(Self {
+            site,
             client,
             base: base.trim_end_matches('/').into(),
-            folder: home.join("esyalar"),
+            folder,
             known: Mutex::default(),
             turns: Semaphore::new(6),
         })
@@ -79,7 +125,7 @@ impl Items {
 
     /// `Ok(None)`: böyle bir simge yok. `Err`: şu an alınamıyor.
     pub async fn find(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        if !valid(name) {
+        if !self.valid(name) {
             return Ok(None);
         }
         let path = self.folder.join(format!("{name}.png"));
@@ -142,6 +188,16 @@ impl Items {
     }
 
     async fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        if self.site == Site::Rust {
+            let png = self.get(format!("{}/{name}.png", self.base)).await?;
+            let small = png.and_then(|png| {
+                let mut out = std::io::Cursor::new(Vec::new());
+                let image = Self::picture(&png)?;
+                image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+                Some(out.into_inner())
+            });
+            return Ok(small);
+        }
         for version in self.versions().await? {
             let url = format!("{}/images-v2/{version}/{name}.png", self.base);
             if let Some(png) = self.get(url).await?.filter(|png| is_png(png)) {
@@ -169,14 +225,18 @@ impl Items {
 
 /// Gerçekten çözülebilen, makul boyutta bir PNG mi?
 fn is_png(bytes: &[u8]) -> bool {
+    decode(bytes).is_some()
+}
+
+fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
     reader.set_format(image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(WIDEST);
     limits.max_image_height = Some(WIDEST);
-    limits.max_alloc = Some(8 * 1024 * 1024);
+    limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
-    reader.decode().is_ok()
+    reader.decode().ok()
 }
 
 #[cfg(test)]

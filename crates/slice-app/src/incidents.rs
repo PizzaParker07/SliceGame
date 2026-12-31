@@ -15,6 +15,13 @@ use crate::{
 
 /// Haritada bu kadar yeni ölümler durur.
 const RECENT_MS: u64 = 60 * 60 * 1000;
+
+/// Haritada yeri gösterilen ölümler, yeniden eskiye.
+pub fn recent(deaths: &[Death]) -> impl Iterator<Item = &Death> {
+    let now = now_ms();
+    let all = deaths.iter().rev().take(60);
+    all.filter(move |d| d.position.is_some() && now.saturating_sub(d.at_ms) < RECENT_MS)
+}
 /// Servisin tuttuğu kadar.
 const DEATHS: usize = 500;
 const REPORTS: usize = 100;
@@ -143,7 +150,7 @@ impl Shell {
         view.center = at;
         view.scale = view.scale.max(1.0);
         if let Some(live) = &mut self.live {
-            live.show_things = true;
+            live.filters.deaths = true;
         }
     }
 
@@ -287,13 +294,12 @@ impl Shell {
 
     /// Son bir saatte ölünen yerler.
     pub fn death_pins(&self) -> Vec<AnyElement> {
-        let Some(live) = self.live.as_ref().filter(|l| l.show_things) else {
+        let Some(live) = self.live.as_ref().filter(|l| l.filters.deaths) else {
             return Vec::new();
         };
-        let (now, area) = (now_ms(), self.area);
-        let recent = live.deaths.iter().rev().take(60).enumerate();
-        recent
-            .filter(|(_, d)| now.saturating_sub(d.at_ms) < RECENT_MS)
+        let area = self.area;
+        recent(&live.deaths)
+            .enumerate()
             .filter_map(|(i, death)| {
                 let height = death.position.as_ref()?.y as f32;
                 let (x, y) = self.spot_of(place(death)?, height)?;

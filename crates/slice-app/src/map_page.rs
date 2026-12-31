@@ -72,7 +72,9 @@ impl Shell {
             .children(self.numbers(cx))
             .children(self.power_card(cx))
             .children(self.pulse_card(cx))
-            .when(self.charted(), |d| d.child(self.zoom(cx)))
+            .when(self.charted(), |d| {
+                d.child(self.zoom(cx)).children(self.filters(cx))
+            })
             .children(self.card(cx))
             .children(self.state_card(cx))
             .into_any_element()
@@ -470,42 +472,6 @@ impl Shell {
                         }))
                         .child(icon("cube", 22., ink())),
                 )
-            })
-            .when(self.live.is_some(), |d| {
-                d.child(press(
-                    "house-line",
-                    "Yapıları göster ya da gizle",
-                    |s| {
-                        if let Some(live) = &mut s.live {
-                            live.show_places ^= true;
-                        }
-                    },
-                    cx,
-                ))
-            })
-            .when(self.on_rust(), |d| {
-                d.child(press(
-                    "steering-wheel",
-                    "Araçlar, dolaplar ve son ölümler",
-                    |s| {
-                        if let Some(live) = &mut s.live {
-                            live.show_things ^= true;
-                        }
-                    },
-                    cx,
-                ))
-            })
-            .when(self.live.as_ref().is_some_and(|l| l.bans_builds()), |d| {
-                d.child(press(
-                    "wall",
-                    "Ev kurulamayan yerler",
-                    |s| {
-                        if let Some(live) = &mut s.live {
-                            live.show_ban ^= true;
-                        }
-                    },
-                    cx,
-                ))
             })
             .child(press("plus", "Yakınlaş", |s| by(s, 0.35), cx))
             .child(press("minus", "Uzaklaş", |s| by(s, -0.35), cx))

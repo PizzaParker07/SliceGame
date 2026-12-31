@@ -25,11 +25,11 @@ Modlarda:
 
 ## Simgeler
 
-Arayüz bütün simgeleri tek pakette alır: `/v1/servers/<sunucu>/icons.bin` (biçimi `slice_proto::icons`). Paketi servis hazırlar (`iconpack.rs`), sürüm ve mod kümesi başına `esya-listesi/simge-*.paket` olarak saklar; aynı kümedeki sunucular paylaşır, kullanılmayan silinir. 503: hazırlanıyor, biraz sonra yeniden sor. 404: bu oyunda simge yok (Rust).
+Arayüz bütün simgeleri tek pakette alır: `/v1/servers/<sunucu>/icons.bin` (biçimi `slice_proto::icons`). Paketi servis hazırlar (`iconpack.rs`), sürüm ve mod kümesi başına `esya-listesi/simge-*.paket` olarak saklar; aynı kümedeki sunucular paylaşır, kullanılmayan silinir. 503: hazırlanıyor, biraz sonra yeniden sor. 404: sunucu kurulu değil. Pakette olmayan eşya için ne yapılacağını `Rest` söyler: `Coming` paket yenilenecek, `None` simgesi yok, `Ask` görünürse tek tek iste (`/v1/servers/<sunucu>/items/<ad>.png`).
 
 - Simgeler oyunun ve modların dosyalarından çizilir: düz eşya dokularından, blok envanterdeki duruşuyla modelinden.
-- Biçimi oyunun kodunda olanlar (sandık, yatak, kafa, 1.21.4 öncesinde çağırma yumurtası; 26.3'te onlarca eşya) siteden tamamlanır. Paket önce onlarsız gelir (`whole: false`), tamamlanınca yenilenir. Ağ yoksa sonra yeniden denenir.
-- `whole` iken pakette olmayanın simgesi yoktur; adı yazılır. Biomes O' Plenty ve Sophisticated Storage'ın 645 eşyasından 31'i böyledir, biçimleri modun kendi koduna bağlıdır.
+- Biçimi oyunun kodunda olanlar (sandık, yatak, kafa, 1.21.4 öncesinde çağırma yumurtası; 26.3'te onlarca eşya) siteden tamamlanır. Paket önce onlarsız gelir (`Rest::Coming`), tamamlanınca yenilenir. Ağ yoksa sonra yeniden denenir.
+- `Rest::None` iken pakette olmayanın simgesi yoktur; adı yazılır. Biomes O' Plenty ve Sophisticated Storage'ın 645 eşyasından 31'i böyledir, biçimleri modun kendi koduna bağlıdır.
 - 1.21.4 öncesinde yaprak, çim, deri zırh ve iksirin rengi dosyada yazmaz; oyunun varsayılan rengi elle konur.
 - 6000'den çok eşyada simgeler 64 yerine 32 pikseldir. Animasyonun ilk karesi alınır.
 - Tek tek istek de durur: `/v1/items/<ad>.png`, mod eşyası kimliğiyle (`biomesoplenty:fir_planks.png`). Paket ilk kez hazırlanırken görünen eşyalar böyle gelir.
@@ -88,7 +88,14 @@ Uzunluğu 60.000 harfi aşan eşya (içi dolu sandık gibi) ve oyunun kısaltara
 
 ## Rust
 
-Liste oyunun `Bundles/items/*.json` dosyalarındandır (2638'de 1328 eşya); Carbon gerekmez. Adlar İngilizcedir, sunucuda Türkçesi yoktur. Simge yoktur.
+Liste oyunun `Bundles/items/*.json` dosyalarındandır (2638'de 1328 eşya); Carbon gerekmez. Adlar İngilizcedir, sunucuda Türkçesi yoktur. Kısa adında boşluk olan üç eşya ("legacy bow" gibi) listede yoktur.
+
+**Simgeler** (`rusticons.rs`): sunucunun dosyalarında eşya resmi yoktur (paketlerinde yalnız 71 küçük resim var).
+
+1. Bu bilgisayarda Rust oyunu kuruluysa `steamapps/common/Rust/Bundles/items/<kısa ad>.png` okunur, hiçbir şey inmez. Steam'in olağan yerlerine ve `libraryfolders.vdf`'deki kitaplıklara bakılır. **Gerçek oyunla denenmedi**; klasör düzeni varsayımdır, yalnız sahte klasörle sınandı.
+2. Değilse ekranda görünen eşya `cdn.carbonmod.gg/items/<kısa ad>.png` adresinden iner, 64 piksele küçültülüp `rust-esyalar/` içinde saklanır. Gerçek adresle denendi: 49 eşyanın 48'i, 1,7 saniyede; sonra 0,2 saniye. 1328 eşyanın 1305'i adreste var.
+
+Hepsi yaklaşık 250 MB tuttuğu için topluca indirilmez. Adresin kullanım koşulu yayımlanmamış (`/terms` ve `/legal` yok, `robots.txt` yasak koymuyor); Carbon'dan izin alınmadı. Resimler Facepunch'ındır, repoya ve pakete girmez.
 
 Komut `inventory.giveto <SteamID64> <kısa ad> <adet>`. Gerçek sunucuda, eklentiyle oluşturulan sahte oyuncu gövdesinde denendi: eşya envantere girdi, "Couldn't find player!" ve "Invalid Item!" görüldü. "Couldn't give item (inventory full?)" oyunun kodundan okundu, görülmedi. Yığını aşan adet tek büyük yığın olarak girer (24000 odun → 2000 ve 23500). Koduna göre oyun bunu sohbette duyurur; görülmedi. Gerçek oyuncuyla denenmedi.
 

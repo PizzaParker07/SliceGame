@@ -51,17 +51,35 @@ let ust = map.no_build(0, -1, 0);      // Option<Vec<u8>>, karonun üstüne kona
 let tam = map.no_build_complete();     // false ise ekranda "yaklaşık" denmeli
 ```
 
-![Yasak yerler kırmızı](../../docs/gorseller/rustmap-yasak.jpg)
+![Liman ve deniz feneri: önceki çizim, bugünkü, oyunun kendi yanıtı](../../docs/gorseller/rustmap-yasak.jpg)
 
 - Yasak topolojide yazmaz: önemli yerlerin çevresindeki görünmez engellerden gelir (limanda 250 metre
   yarıçap). Ölçüleri `src/engeller.txt` içindedir; yerleri haritadaki prefab'lardan okunur.
-- Yol ve ray kuralı oyunun kodundandır: temelin ortası ya da bir köşesi yol veya ray topolojisine
-  değmemeli. Oyunun yükseklik toleransı hesaba katılmaz.
-- Gerçek sunucularda 4 metrede bir, oyunun kendi çarpışma sorgusuyla sınandı. Sınanan harita tabloya
-  katılmadan: 1500, 3000 ve 3500 metrede karadaki yasağın %97 – 99'u bulundu, gösterilenin %98 – 99,7'si
-  gerçekten yasaktı. Gerçek oyuncuyla temel koyarak denenmedi.
-- Yoktur: hurda yığını, dalış noktası gibi yer değiştirenler; oyuncuların dolapları; 1,5 metreden derin
-  su; zeminin eğimi ya da kayaya girme gibi öteki kurma kuralları.
+- **Yasak suda da sürer.** Temelin su derinliği kuralı yoktur (2638'in temel prefab'ında yalnız zemin
+  denetimleri var). Suda iki yere bakılır: dibe, çünkü temel oraya oturur; yüzeye, çünkü oyun suda duran
+  oyuncuya "… yakınına inşa edilemez" derken buna bakar. Kare sınırının dışındaki petrol kuleleri de
+  gösterilir. 31 Aralık 2026'ya kadar 1,5 metreden derin su boş bırakılıyordu; bu bizim yanlış
+  varsayımımızdı ve deniz fenerinin çevresini gizliyordu.
+- Temel 2,8 metrelik küptür, üst yüzü zemindedir. Ortasının ve dört köşesinin 2,5 metre yakınında yol ya
+  da ray olmamalı (`TestPlacingCloseToRoad`).
+- Gerçek sunucularda, oyunun kendi işlevleriyle (`DeployVolume.Check`, `TestPlacingCloseToRoad`,
+  `IsBuildBlockedByMonument`) 2 – 4 metrede bir sınandı. "Eksik": oyunun yasakladığı ama haritanın
+  göstermediği yer. 3800-5150 hem tabloya hem önceki sınamalara girmemiş bir haritadır.
+
+  | Boy-tohum | Karada eksik | Suda eksik | Kare dışı denizde eksik | Hepsi | Fazla gösterilen |
+  |---|---|---|---|---|---|
+  | 1500-12345 | %0,6 → 0,5 | %93,7 → 1,6 | %100 → 0,3 | %54,1 → 1,1 | %0,3 |
+  | 3000-777 | %2,5 → 0,7 | %91,7 → 0,9 | %100 → 0,0 | %28,2 → 0,7 | %0,1 |
+  | 3500-31415 | %3,4 → 1,7 | %84,8 → 1,2 | %100 → 0,5 | %20,7 → 1,6 | %0,2 |
+  | 4000-2024 | %3,8 → 1,6 | %87,1 → 1,4 | %100 → 0,5 | %18,4 → 1,6 | %0,2 |
+  | 4500-90210 | %7,5 → 2,1 | %88,7 → 1,0 | %100 → 0,7 | %20,9 → 2,0 | %0,4 |
+  | 3800-5150 | %3,5 → 1,7 | %89,5 → 1,4 | %100 → 0,8 | %19,8 → 1,6 | %0,2 |
+
+- Kalan eksik: dosyada olmayan, sunucunun açılırken kurduğu şeyler (su altı laboratuvarının koridorları,
+  deniz altındaki tüneller, odun yığınları) ve ızgaranın kenar payı. Gerçek oyuncuyla temel koyarak
+  denenmedi.
+- Yoktur: hurda yığını, dalış noktası gibi yer değiştirenler (sınamada sayılmadı); oyuncuların dolapları;
+  zeminin eğimi ya da kayaya girme gibi öteki kurma kuralları.
 - Tabloda olmayan önemli yer varsa (oyuna yeni eklenen, elle yapılmış harita)
   `no_build_complete()` `false` döner ve o yerin yalnızca düzlenmiş zemini gösterilir. Bugün eksik olan
   tek kara türü `desert_military_base_d`. Oyun güncellenince tablo yeniden ölçülmelidir.

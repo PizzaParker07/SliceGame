@@ -11,6 +11,7 @@ mod data;
 mod editor;
 mod filedraw;
 mod filepage;
+mod filters;
 mod game;
 mod guests;
 mod harms;

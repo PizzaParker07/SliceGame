@@ -93,7 +93,7 @@ fn spread(mut all: Vec<Pin>) -> Vec<Pin> {
 
 impl Shell {
     pub fn place_pins(&self, _: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(live) = self.live.as_ref().filter(|l| l.show_places) else {
+        let Some(live) = self.live.as_ref().filter(|l| l.filters.places) else {
             return Vec::new();
         };
         let (area, deep) = (self.area, self.deep().is_some());

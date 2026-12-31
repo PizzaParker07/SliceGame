@@ -52,6 +52,7 @@ mod restart;
 pub mod rules;
 mod rustdeath;
 mod rustdeed;
+mod rusticons;
 mod rustlive;
 mod rustmaps;
 mod rustmapsource;

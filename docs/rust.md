@@ -268,7 +268,12 @@ Adlar oyunun kendisinden gelir (`playerlist`).
 - `banid <kimlik> "ad" "neden"` → `Banned User: ...` ya da `... is already banned`. `unban` → `Unbanned User` ya da `... isn't banned`. `kick` bulamazsa `Player not found`; bulunca ne dediği görülmedi.
 - Yasaklar `server/dunya/cfg/bans.cfg` dosyasına yalnızca `server.writecfg` ya da `quit` ile yazılır; biz her değişiklikten sonra yazdırırız.
 
-### Araçlar, helikopterler, dolaplar
+### Araçlar, helikopterler, dolaplar, hayvanlar
+
+**Hayvanlar** (31 Aralık 2026'da eklendi; öncesinde hiç sorulmuyordu): `entity.find_entity rust.ai/agents` karadaki bütün hayvanları tek seferde verir, sonradan eklenen timsah ve kedigiller dahil; köpekbalığı ayrı yoldadır (`simpleshark`). 3500'lük gerçek haritada: `bear` 24, `polarbear` 12, `wolf2` 22, `boar` 61, `stag` 34, `chicken` 34, `snake.entity` 61, `sheep` 21, `cow` 17, `bull` 5, `crocodile` 7, `panther` 2, `simpleshark` 70. Kaplan görülmedi, adı oyunun dilinden tahmindir. Yengeç, kurbağa, tavşan, kuş sürüsü gibi süs canlıları, bilim insanları, tünel sakinleri ve leşler elenir. Sunucu açıldıktan sonra hayvanların doğması bir dakika kadar sürer. Uzaktan yalnız ayılar ve öteki yırtıcılar, yaklaşınca hepsi görünür. Sorular 2 saniyede birden sık değildir; hayvanlar her 3 – 5 soruda bir yenilenir (yaklaşık 10 saniye). Oyunun içine canlı bağlantı gelirse sıklaşabilir.
+
+**Süzgeçler** (`filters.rs`): yapılar, araçlar, hayvanlar, dolaplar, ölümler, inşaat yasağı ayrı ayrı açılıp kapanır. Açık: dolu yeşil ve sayı. Kapalı: boş, sönük ve üstü çizik. Görüntüleri `docs/gorseller/rust-hayvanlar.jpg`, `rust-suzgecler.jpg` (yakın, yasak açık) ve `rust-suzgec-kapali.jpg` (hayvanlar kapalı).
+
 
 `src/rustthings.rs`, `Ask::Things`. Adlar gerçek sunucuda üretilerek görüldü.
 

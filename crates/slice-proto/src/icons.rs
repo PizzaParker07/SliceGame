@@ -15,18 +15,28 @@ pub struct Icon {
     pub rgba: Vec<u8>,
 }
 
+/// Pakette olmayan eşya için ne yapılmalı?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// Birkaç simge daha gelecek; paket biraz sonra yeniden istenir.
+    Coming,
+    /// Simgesi yoktur.
+    None,
+    /// Görünen eşya tek tek istenir.
+    Ask,
+}
+
 pub struct Icons {
     bytes: Vec<u8>,
     index: HashMap<String, (u8, u8, usize)>,
-    /// `false`: birkaç simge daha gelecek. `true`: burada olmayanın simgesi yoktur.
-    pub whole: bool,
+    pub rest: Rest,
 }
 
-pub fn write(icons: &[Icon], whole: bool) -> Vec<u8> {
+pub fn write(icons: &[Icon], rest: Rest) -> Vec<u8> {
     let size = icons.iter().map(|i| 4 + i.name.len() + i.rgba.len());
     let mut out = Vec::with_capacity(9 + size.sum::<usize>());
     out.extend(MARK);
-    out.push(whole.into());
+    out.push(rest as u8);
     out.extend((icons.len() as u32).to_le_bytes());
     for icon in icons {
         debug_assert_eq!(
@@ -50,7 +60,12 @@ impl Icons {
             rest = tail;
             Some(head)
         };
-        let whole = take(1)?[0] == 1;
+        let rest_of = match take(1)?[0] {
+            0 => Rest::Coming,
+            1 => Rest::None,
+            2 => Rest::Ask,
+            _ => return None,
+        };
         let count = u32::from_le_bytes(take(4)?.try_into().ok()?);
         let mut index = HashMap::new();
         let mut at = 9;
@@ -67,7 +82,7 @@ impl Icons {
         Some(Self {
             bytes,
             index,
-            whole,
+            rest: rest_of,
         })
     }
 
@@ -104,15 +119,17 @@ mod tests {
             height,
             rgba: vec![fill; usize::from(width) * usize::from(height) * 4],
         };
-        let bytes = write(&[icon("stone", 2, 1, 7), icon("a:b", 1, 3, 9)], true);
+        let bytes = write(&[icon("stone", 2, 1, 7), icon("a:b", 1, 3, 9)], Rest::None);
         let icons = Icons::read(bytes.clone()).unwrap();
-        assert!(icons.whole && icons.len() == 2);
+        assert!(icons.rest == Rest::None && icons.len() == 2);
         assert_eq!(icons.get("stone"), Some((2, 1, &[7; 8][..])));
         assert_eq!(icons.get("a:b"), Some((1, 3, &[9; 12][..])));
         assert_eq!(icons.get("yok"), None);
         for end in 0..bytes.len() {
             assert!(Icons::read(bytes[..end].to_vec()).is_none(), "{end}");
         }
-        assert!(Icons::read(write(&[], false)).is_some_and(|i| i.is_empty() && !i.whole));
+        assert!(
+            Icons::read(write(&[], Rest::Ask)).is_some_and(|i| i.is_empty() && i.rest == Rest::Ask)
+        );
     }
 }

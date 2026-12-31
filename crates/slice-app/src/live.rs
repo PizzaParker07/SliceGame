@@ -18,6 +18,7 @@ use crate::{
     backups::Backups,
     data::{Person, Stack},
     filepage,
+    filters::Filters,
     game::{Tab, slider_change},
     harms::Harms,
     link::{Layer, Link, News, TileAsk},
@@ -139,10 +140,9 @@ pub struct Live {
     pub seed: Tiles,
     /// Rust: ev kurulamayan yerler.
     pub ban: Tiles,
-    pub show_ban: bool,
+    pub filters: Filters,
     /// Rust: araçlar, helikopterler, dolaplar.
     pub things: Vec<Thing>,
-    pub show_things: bool,
     /// Rust eklentileri.
     pub mods: crate::carbon::Mods,
     pub rust: Option<RustSettings>,
@@ -210,7 +210,6 @@ pub struct Live {
     /// Ağ yokken seyrekleşir.
     icons_wait: u32,
     pub places: [Vec<Place>; 3],
-    pub show_places: bool,
     pub textures: Option<Textures>,
     /// Kullanıcı düz renklerle kalmak istedi.
     pub no_textures: bool,
@@ -282,9 +281,8 @@ impl Live {
             tiles: Tiles::default(),
             seed: Tiles::distant(),
             ban: Tiles::distant(),
-            show_ban: false,
+            filters: Filters::default(),
             things: Vec::new(),
-            show_things: true,
             mods: Default::default(),
             rust: None,
             watch: None,
@@ -328,7 +326,6 @@ impl Live {
             icons_at: None,
             icons_wait: 30,
             places: Default::default(),
-            show_places: true,
             textures: None,
             no_textures: false,
             upgrade: None,
@@ -565,7 +562,7 @@ impl Shell {
                     let wanted = live.seed.want(dim, &view, area, live.most(dim));
                     live.ask_tiles(dim, wanted, Layer::Seed);
                 }
-                if live.show_ban && live.bans_builds() {
+                if live.filters.ban && live.bans_builds() {
                     let wanted = live.ban.want(dim, &view, area, live.most(dim));
                     live.ask_tiles(dim, wanted, Layer::Ban);
                 }
@@ -573,14 +570,14 @@ impl Shell {
                 if rust && live.places[dim].is_empty() && frame.is_multiple_of(300) {
                     live.asked_places[dim] = [0; 4];
                 }
-                if live.show_places {
+                if live.filters.places {
                     live.ask_places(dim, &view, area);
                 }
                 // Servis yalnızca biri bakarken sorar; sunucuya yük olmasın diye seyrek.
                 let open = matches!(live.server().map(|s| &s.state), Some(State::Running { .. }));
                 if rust
                     && mapped
-                    && live.show_things
+                    && live.filters.wants_things()
                     && open
                     && frame.is_multiple_of(300)
                     && !live.waits.values().any(|w| matches!(w, Wait::Things))
@@ -589,7 +586,11 @@ impl Shell {
                     live.ask(Ask::Things { server }, Wait::Things);
                 }
             }
-            items.into_iter().for_each(|name| live.link.item(name));
+            if let Some(server) = &live.current {
+                items
+                    .into_iter()
+                    .for_each(|name| live.link.item(server.clone(), name));
+            }
             let turn = self.turn;
             // Simgeler oyunun kendi dosyasından çıkar (~40 MB). Dokular onaylandıysa zaten inmiştir;
             // yoksa oyuncuların ekranı açılınca iner.
@@ -730,7 +731,11 @@ impl Shell {
                     deep.skin(name, skin, self.turn);
                 }
             }
-            News::Item(name, picture) => self.art.icons.got(name, picture),
+            News::Item(server, name, picture) => {
+                if live.current.as_ref() == Some(&server) {
+                    self.art.icons.got(name, picture);
+                }
+            }
             News::Icons(server, got) => {
                 if live.current.as_ref() == Some(&server) {
                     match got {
@@ -739,7 +744,7 @@ impl Shell {
                     }
                     // Hazırlanıyor ya da siteden tamamlanıyor; değilse bir daha sorulmaz.
                     live.icons_at =
-                        (!self.art.icons.is_whole()).then_some(self.turn + live.icons_wait);
+                        (self.art.icons.is_coming()).then_some(self.turn + live.icons_wait);
                     live.icons_wait = (live.icons_wait * 2).min(9000);
                 }
             }
@@ -1389,8 +1394,8 @@ impl Shell {
         live.ask(Ask::Players { server: id }, Wait::Players);
         let rust = live.server().is_some_and(|s| s.game == Game::Rust);
         live.tiles.sea = rust;
-        live.tiles.discard(self.art.icons.wait(!rust));
-        (live.icons_at, live.icons_wait) = ((!rust).then_some(self.turn), 30);
+        live.tiles.discard(self.art.icons.wait(true));
+        (live.icons_at, live.icons_wait) = (Some(self.turn), 30);
         if let Some(server) = live.current.clone() {
             live.ask(Ask::Backups { server }, Wait::Backups);
         }

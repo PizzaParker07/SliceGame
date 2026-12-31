@@ -1,7 +1,10 @@
 //! İnşaat yasağı olan yerler: önemli yerlerin görünmez engel hacimleri, yollar ve raylar.
 //!
-//! Oyun temeli 3×3 metrelik bir kutu sayar. Kutu bir engel hacmine değerse ya da ortası veya bir
-//! köşesi yol ya da ray topolojisine düşerse oraya kurulmaz.
+//! Oyun temeli 2,8 metrelik bir küp sayar. Küp bir engel hacmine değerse ya da ortasının veya bir
+//! köşesinin yakınında yol ya da ray varsa oraya kurulmaz.
+//!
+//! Temelin su derinliği kuralı yoktur, engeller de suda sürer. Suda iki yere bakılır: dibe (temel
+//! oraya oturur) ve yüzeye (oyun, suda duran oyuncuya "yakınına inşa edilemez" derken buna bakar).
 //!
 //! Hacimlerin yeri dosyadaki prefab'lardan, ölçüleri `engeller.txt`'ten gelir.
 
@@ -12,11 +15,11 @@ use crate::terrain::Terrain;
 use crate::topology;
 
 const TABLE: &str = include_str!("engeller.txt");
-/// Temelin yarı boyları ve ortasının zeminden yüksekliği, metre.
-const BASE: [f32; 3] = [1.5, 1.0, 1.5];
-const LIFT: f32 = 0.5;
-/// Bundan derin suya temel kurulmaz: orada yasak ayrıca gösterilmez.
-const SHALLOW: f32 = -1.5;
+/// Temelin yarı boyları ve ortasının üst yüzünden yüksekliği, metre. Üst yüzü zemindedir.
+const BASE: [f32; 3] = [1.4; 3];
+const LIFT: f32 = -1.4;
+/// Yolun ve rayın temele en az uzaklığı. Oyunda temel zemine tam oturunca bu kadardır.
+const VERGE: f32 = 3.0 * (1.0 - 1.4 / 9.0);
 
 const FILL: [u8; 4] = [222, 62, 48, 66];
 const STRIPE: [u8; 4] = [222, 62, 48, 116];
@@ -40,7 +43,7 @@ struct Volume {
 
 pub struct NoBuild {
     volumes: Vec<Volume>,
-    /// Yol ya da ray; tablo eksikse önemli yerlerin zemini de.
+    /// Buradaki köşeye yol ya da ray fazla yakın; tablo eksikse önemli yerlerin zemini de.
     roads: Grid<bool>,
     /// Önemli yerlerin hepsi tabloda mı.
     pub complete: bool,
@@ -112,6 +115,34 @@ fn place(volume: &Volume, prefab: &Prefab) -> Volume {
     }
 }
 
+/// `wanted` hücrelerine oyunun saydığı kadar yakın hücreler. Oyun yarıçapı kare aralıkta metre,
+/// yuvarlaklıkta hücre sayısı olarak kullanır.
+fn widened(topology: &Grid<u32>, wanted: u32, size: f32) -> Grid<bool> {
+    let side = topology.side;
+    let reach = (VERGE / (size / side as f32)).round() as i64;
+    let round = |dx: i64, dz: i64| (dx * dx + dz * dz) as f32 <= VERGE * VERGE;
+    let mut cells = vec![false; side * side];
+    for (at, bits) in topology.cells.iter().enumerate() {
+        if bits & wanted == 0 {
+            continue;
+        }
+        let (x, z) = ((at % side) as i64, (at / side) as i64);
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let near = [x + dx, z + dz].map(usize::try_from);
+                if let [Ok(x), Ok(z)] = near
+                    && x < side
+                    && z < side
+                    && round(dx, dz)
+                {
+                    cells[z * side + x] = true;
+                }
+            }
+        }
+    }
+    Grid { side, cells }
+}
+
 impl Volume {
     /// Ortası `at`'te olan temele değiyor mu.
     fn touches(&self, at: [f32; 3]) -> bool {
@@ -142,14 +173,10 @@ impl NoBuild {
         // Ölçüsü bilinmeyen önemli yerin hiç değilse düzlenmiş zemini gösterilir.
         let ground = if complete { 0 } else { topology::MONUMENT };
         let road = ground | topology::ROAD | topology::RAIL;
-        let bits = map.topology.cells.iter().map(|bits| bits & road != 0);
         Self {
             volumes: volumes.collect(),
             complete,
-            roads: Grid {
-                side: map.topology.side,
-                cells: bits.collect(),
-            },
+            roads: widened(&map.topology, road, map.size as f32),
         }
     }
 
@@ -158,10 +185,10 @@ impl NoBuild {
         let place = |v: f32| ((v / size + 0.5) * side).floor() as i64;
         let near = [
             (0.0, 0.0),
-            (-1.5, -1.5),
-            (-1.5, 1.5),
-            (1.5, -1.5),
-            (1.5, 1.5),
+            (-1.4, -1.4),
+            (-1.4, 1.4),
+            (1.4, -1.4),
+            (1.4, 1.4),
         ];
         let mut near = near.iter();
         near.any(|(dx, dz)| self.roads.at(place(x + dx), place(z + dz)))
@@ -187,20 +214,22 @@ impl NoBuild {
         let half = terrain.size / 2.0;
         let east = |i: usize| (x + (i as f64 - 0.5) * metres) as f32;
         let north = |row: usize| -(z + (row as f64 - 0.5) * metres) as f32;
-        // Temelin ortasının yüksekliği; kurulamayacak kadar derinde ya da dünyanın dışında `None`.
+        // Bakılacak iki yükseklik: zemin ve su yüzeyi. Karada ikisi aynıdır. Dünyanın kare sınırının
+        // dışında zemin bilinmez, deniz vardır; petrol kuleleri oradadır.
         let mut base = Vec::with_capacity(wide * wide);
         let mut closed = Vec::with_capacity(wide * wide);
         for row in 0..wide {
             for i in 0..wide {
                 let (px, pz) = (east(i), north(row));
                 let inside = px.abs() < half && pz.abs() < half;
-                let ground = inside.then(|| terrain.smooth_height(px, pz));
-                let dry = |ground: &f32| {
-                    *ground >= SHALLOW || terrain.water(px.into(), -f64::from(pz)) < *ground
-                };
-                let ground = ground.filter(dry);
-                closed.push(ground.is_some() && self.on_road(terrain.size, px, pz));
-                base.push(ground.map(|ground| ground + LIFT));
+                closed.push(inside && self.on_road(terrain.size, px, pz));
+                base.push(if inside {
+                    let ground = terrain.smooth_height(px, pz);
+                    let water = terrain.water(px.into(), -f64::from(pz));
+                    [ground, ground.max(water)]
+                } else {
+                    [0.0; 2]
+                });
             }
         }
         for volume in self.volumes.iter().filter(near) {
@@ -212,11 +241,11 @@ impl NoBuild {
             for row in span(-f64::from(volume.middle[2]), z) {
                 for i in span(volume.middle[0].into(), x) {
                     let at = row * wide + i;
-                    if let Some(height) = base[at]
-                        && !closed[at]
-                    {
-                        closed[at] = volume.touches([east(i), height, north(row)]);
-                    }
+                    let [ground, surface] = base[at];
+                    let touches =
+                        |height: f32| volume.touches([east(i), height + LIFT, north(row)]);
+                    closed[at] =
+                        closed[at] || touches(ground) || (surface > ground && touches(surface));
                 }
             }
         }
@@ -269,6 +298,61 @@ mod tests {
             turned([1.0, 0.0, 0.0], [0.0, 0.0, 90.0]),
             [0.0, 1.0, 0.0]
         ));
+    }
+
+    /// Deniz feneri: 100 metrelik küre kıyıda kesilmez. Kare sınırının dışındaki deniz de sayılır.
+    #[test]
+    fn bans_go_on_over_water() {
+        fn flat<T: Copy>(side: usize, cell: T) -> Grid<T> {
+            let cells = vec![cell; side * side];
+            Grid { side, cells }
+        }
+        let volume = |x: f32, radius| Volume {
+            middle: [x, 0.0, 0.0],
+            shape: Shape::Ball(radius),
+            reach: radius + 2.4,
+        };
+        // Deniz 40 metre derin.
+        let terrain = Terrain::new(MapFile {
+            saved: 0,
+            size: 1000,
+            ground: flat(33, 15072),
+            water: flat(33, 16383),
+            splat: flat(32, [0; 8]),
+            biome: flat(32, [0; 5]),
+            topology: flat(32, 0),
+            categories: Vec::new(),
+            prefabs: Vec::new(),
+            lines: Vec::new(),
+        });
+        let ban = NoBuild {
+            volumes: vec![volume(0.0, 100.0), volume(600.0, 60.0)],
+            roads: flat(1, false),
+            complete: true,
+        };
+        for (x, wanted) in [
+            (0.0, true),
+            (97.0, true),
+            (105.0, false),
+            (600.0, true),
+            (670.0, false),
+        ] {
+            let picture = ban.paint(&terrain, [x, 0.0], 1.0, 4);
+            assert_eq!(picture.is_some_and(|p| p[3] > 0), wanted, "{x}");
+        }
+    }
+
+    #[test]
+    fn verges_are_as_wide_as_the_games() {
+        let mut cells = vec![0; 81];
+        cells[4 * 9 + 4] = topology::ROAD;
+        let grid = Grid { side: 9, cells };
+        let count = |size: f32| {
+            let near = widened(&grid, topology::ROAD, size);
+            near.cells.iter().filter(|near| **near).count()
+        };
+        // 1,5 metrelik hücrede iki hücre öteye, köşeler dışında; 3 metrelikte bir hücre.
+        assert_eq!((count(13.5), count(27.0)), (21, 9));
     }
 
     #[test]

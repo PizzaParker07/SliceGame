@@ -327,6 +327,7 @@ async fn upstream(corrupt: Arc<AtomicBool>, newer: Arc<AtomicBool>) -> Sources {
         modrinth: "http://127.0.0.1:9".into(),
         modrinth_files: "http://127.0.0.1:9".into(),
         items: "http://127.0.0.1:9".into(),
+        rust_items: "http://127.0.0.1:9".into(),
         sessions: root.clone(),
         skins: root.clone(),
         steam_site: root.clone(),
