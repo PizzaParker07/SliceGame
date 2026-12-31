@@ -510,3 +510,64 @@ async fn oxide_runs_in_the_real_game() {
     b.ask(Ask::Stop { server: server() }).await;
     b.state(|s| *s == State::Stopped).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "gerçek sunucu ister"]
+async fn a_ready_map_opens_with_the_real_oxide() {
+    let (home, mut b) = bench("Oxide").await;
+    let id = b.id.clone();
+    let server = || id.clone();
+    let folder = home.join("servers").join(&id.0);
+    // Sunucunun kendi ürettiği harita, hazır harita yerine.
+    b.ask(Ask::Start { server: server() }).await;
+    b.state(|s| matches!(s, State::Running { .. })).await;
+    b.ask(Ask::Stop { server: server() }).await;
+    b.state(|s| *s == State::Stopped).await;
+    let made = fs::read_dir(folder.join("server/dunya")).unwrap().flatten();
+    let mut made = made.map(|entry| entry.path());
+    let made = made.find(|path| path.extension().is_some_and(|end| end == "map"));
+    let ready = home.join("hazir.map");
+    fs::copy(made.expect("harita üretilmedi"), &ready).unwrap();
+
+    let framework = b.ask(Ask::Framework { server: server() }).await;
+    let Reply::Framework { frameworks, .. } = framework else {
+        panic!();
+    };
+    b.work(Ask::InstallFramework {
+        server: server(),
+        framework: FrameworkKind::Oxide,
+        version: frameworks[1].latest.clone().expect("sürüm bilinmiyor"),
+    })
+    .await;
+    b.ask(Ask::SetMap {
+        server: server(),
+        map: MapChoice::File {
+            path: ready.to_str().unwrap().into(),
+        },
+        blueprints: false,
+    })
+    .await;
+    let done = |event| match event {
+        Event::BackupWork {
+            work: None, error, ..
+        } => Some(error),
+        _ => None,
+    };
+    assert_eq!(b.wait("sıfırlama", done).await, None);
+    b.ask(Ask::Start { server: server() }).await;
+    b.state(|s| matches!(s, State::Running { .. })).await;
+    b.ask(Ask::Console {
+        server: server(),
+        line: "oxide.version".into(),
+    })
+    .await;
+    b.line("Oxide.Rust Version").await;
+    b.ask(Ask::Stop { server: server() }).await;
+    b.state(|s| *s == State::Stopped).await;
+    let saves = fs::read_dir(folder.join("server/dunya")).unwrap().flatten();
+    let names: Vec<_> = saves.map(|entry| entry.file_name()).collect();
+    println!("{names:?}");
+    assert!(names.iter().any(|n| n.to_string_lossy().ends_with(".sav")));
+    b.work(Ask::RemoveFramework { server: server() }).await;
+    assert!(!folder.join("oxide-oyun").exists());
+}
