@@ -16,7 +16,7 @@ pub mod solid;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 /// Sunucunun kalıcı kimliği. Klasör adı olarak da kullanılır: `[a-z0-9-]`, 1..=40.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -244,6 +244,16 @@ pub struct RustSettings {
     pub only_here: Option<bool>,
 }
 
+/// Rust dünyası nereden gelsin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "map", rename_all = "snake_case")]
+pub enum MapChoice {
+    /// Oyun üretir. `seed` yoksa rastgele.
+    Made { seed: Option<u32>, size: u32 },
+    /// Hazır `.map` dosyasının adresi. Oyuncular da haritayı buradan indirir, herkese açık olmalıdır.
+    Url { url: String },
+}
+
 /// Rust sunucusunun sıfırlama takvimi. Gün ve saat, servisin çalıştığı bilgisayarın saatidir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WipePlan {
@@ -354,9 +364,11 @@ pub enum GameMode {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
-    /// "minecraft:diamond_sword"
+    /// "minecraft:diamond_sword", Rust'ta kısa adı: "rifle.ak".
     pub id: String,
     pub count: u32,
+    /// Minecraft: 0-8 hızlı çubuk, 9-35 çanta, 100-103 ayaktan başa zırh, -106 sol el.
+    /// Rust: 0-5 kemer, 10-33 çanta, 100-107 giyilenler.
     pub slot: i32,
 }
 
@@ -376,8 +388,11 @@ pub struct Player {
     pub position: Option<Position>,
     /// Minecraft'ta 0..=20, Rust'ta 0..=100.
     pub health: Option<f32>,
-    /// 0..=20
+    /// Minecraft'ta 0..=20, Rust'ta kalori 0..=500.
     pub food: Option<u32>,
+    /// Rust: su, 0..=250.
+    #[serde(default)]
+    pub water: Option<u32>,
     pub level: Option<u32>,
     /// Sonraki seviyeye kalan yolun oranı, 0..=1.
     pub progress: Option<f32>,
@@ -1086,7 +1101,16 @@ pub enum Ask {
         server: ServerId,
         player: String,
     },
-    /// Minecraft: oyuncunun `slot`'una koy; `None` boşaltır. Orada ne varsa yerine geçer. `was`:
+    /// Oyuncunun canı, açlığı, suyu; sınırlar [`Player`]'daki gibi. `None`: dokunma. Yalnızca oyunun
+    /// içindeki bağlantı varken.
+    SetVitals {
+        server: ServerId,
+        player: String,
+        health: Option<f32>,
+        food: Option<u32>,
+        water: Option<u32>,
+    },
+    /// Oyuncunun `slot`'una koy; `None` boşaltır. Orada ne varsa yerine geçer. `was`:
     /// arayüzün o yerde gördüğü; oyuncu o arada değiştirdiyse dokunulmaz, hata döner.
     PutItem {
         server: ServerId,
@@ -1095,7 +1119,7 @@ pub enum Ask {
         item: Option<Stack>,
         was: Option<Stack>,
     },
-    /// Minecraft: eşyayı bütün özellikleriyle (büyü, ad, içindekiler) taşır; `to` doluysa yer
+    /// Eşyayı bütün özellikleriyle (büyü, ad, içindekiler) taşır; `to` doluysa yer
     /// değiştirirler. Hiçbir durumda eşya kaybolmaz: yapılamıyorsa hata döner.
     MoveItem {
         server: ServerId,

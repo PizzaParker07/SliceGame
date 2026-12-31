@@ -233,6 +233,7 @@ fn players(text: &str, now_ms: u64) -> Option<Vec<Player>> {
             position: None,
             health: one["Health"].as_f64().map(|health| health as f32),
             food: None,
+            water: None,
             level: None,
             progress: None,
             mode: None,

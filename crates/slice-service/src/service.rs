@@ -1093,6 +1093,7 @@ impl Service {
                 None => self.move_item(&server, &player, from, to).await,
             },
             Ask::Reach { .. } | Ask::OpenGate { .. } => self.gate_answer(&ask).await,
+            Ask::SetVitals { .. } => Err("Bu özellik henüz hazır değil.".into()),
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
             Ask::CancelRestart { server } => self.cancel_restart(&server),

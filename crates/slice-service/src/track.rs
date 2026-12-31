@@ -173,6 +173,7 @@ impl Tracker {
             position: None,
             health: None,
             food: None,
+            water: None,
             level: None,
             progress: None,
             mode: None,
