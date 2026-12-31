@@ -9,6 +9,7 @@ Paketleri GitHub Actions yapar: `.github/workflows/paket.yml`. Depo herkese aç�
 | `[paket silicon]` | Yalnız Apple Silicon paketi, kısa açılış denemesiyle |
 | `[paket capraz]` | Linux'ta derlenen Apple Silicon paketi, gerçek Mac'te açılır; `[paket mac]` bunu da yapar |
 | `[rust mac]` | Apple Silicon'da gerçek Rust sunucusu, Wine ile (`rust-mac.yml`) |
+| `[rust windows]` | Windows'ta gerçek Rust sunucusu, uzun hâliyle (aynı dosya) |
 | `[test]` | Uzun testler, Windows'ta |
 | `[test mac]` | Uzun testler, Windows'ta ve iki Mac'te |
 

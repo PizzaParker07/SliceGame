@@ -1,9 +1,11 @@
+# `[rust windows]`: aynı deneme Windows'ta, uzun hâliyle; paketi beklemeden (paket.yml de koşturur).
+#
 # Mac'te gerçek Rust sunucusu: servis Wine'ı ve oyunu kendisi indirir (docs/rust.md, "Mac").
 # macOS Wine'ı engellerse karantina işareti kaldırılmaz, Rosetta yoksa kurulmaz; ikisi de raporlanır.
 #
 # Yalnız `claude/slice-paket` dalına iletisinde `[rust mac]` olan commit gönderilince başlar.
 # Oyunun dosyaları geçici klasöre iner, iş bitince silinir; önbelleğe ve artifact'a girmez.
-name: Mac'te Rust sunucusu
+name: Rust sunucusu
 
 on:
   push:
@@ -16,8 +18,8 @@ permissions:
 # Paketten ayrı grup: bu deneme süren paketi iptal etmez.
 concurrency:
   group: >-
-    rust-mac-${{ (github.event_name == 'workflow_dispatch'
-      || contains(github.event.head_commit.message, '[rust mac]'))
+    rust-${{ (github.event_name == 'workflow_dispatch'
+      || contains(github.event.head_commit.message, '[rust '))
       && github.ref || github.run_id }}
   cancel-in-progress: true
 
@@ -61,6 +63,39 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: gunluk-rust-mac
+          path: |
+            target/rust-gunluk/*.txt
+            target/rust-gunluk/*.csv
+            target/rust-gunluk/karo.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows:
+    name: Rust sunucusu (Windows)
+    if: ${{ contains(github.event.head_commit.message, '[rust windows]') }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: rust-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Servisi derle
+        run: cargo build --locked -p slice-service
+      - name: Gerçek Rust sunucusu
+        timeout-minutes: 35
+        run: python tools/paket/rust_deneme.py target/debug/slice-service.exe target/rust-gunluk
+      # Oyunun klasörleri geçicidir; yalnız günlükler ve bizim çizdiğimiz karo çıkar.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gunluk-rust-windows
           path: |
             target/rust-gunluk/*.txt
             target/rust-gunluk/*.csv

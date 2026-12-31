@@ -379,9 +379,19 @@ def main() -> None:
             assert listening(28115) == {"127.0.0.1"}, f"yalnız bu bilgisayar değil: {listening(28115)}"
             assert listening(28015) - {"127.0.0.1"}, f"dışarıya açık değil: {listening(28015)}"
             if not bare:
+                # Carbon açılışta adını yazmayabilir: sürümü sorulur, günlük klasörüne de bakılır.
+                talk.get("console", server=first, line="c.version")
+                time.sleep(3)
                 lines = talk.get("history", server=first, limit=5000)["lines"]
-                loaded = [line["text"] for line in lines if "carbon" in line["text"].lower()]
-                print("  Carbon satırı:", loaded[:1])
+                loaded = [
+                    line["text"] for line in lines
+                    if "carbon" in line["text"].lower() and "not found" not in line["text"].lower()
+                ]
+                after = [line["text"] for line in lines][-3:]
+                own = home / "servers" / first / "carbon"
+                print("  Carbon satırı:", loaded[:3], "| c.version sonrası:", after)
+                print("  carbon klasörü:", sorted(path.name for path in own.iterdir()))
+                print("  oyunun yanı:", sorted(path.name for path in (home / "rust").iterdir() if path.is_file()))
                 assert loaded, "Carbon yüklenmedi"
             asked = time.time()
             for server in (first, second):
@@ -410,6 +420,9 @@ def main() -> None:
         for path in (home / "steam").rglob("*.txt") if (home / "steam").is_dir() else []:
             if "logs" in path.parts and path.stat().st_size < 2_000_000:
                 shutil.copy(path, logs / f"steam-{path.name}")
+        for path in (home / "servers").glob("*/carbon/logs/*"):
+            if path.is_file() and path.stat().st_size < 2_000_000:
+                shutil.copy(path, logs / f"carbon-{path.stem}.txt")
         if memory:
             memory.end()
         if MAC:
