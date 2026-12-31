@@ -7,7 +7,9 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use slice_proto::{Ask, Game, GameSettings, Place, Reply, ServerId, State, Textures, World};
+use slice_proto::{
+    Ask, DeedKind, Game, GameSettings, Place, Reply, ServerId, State, Textures, World,
+};
 
 use tokio::sync::oneshot;
 
@@ -286,13 +288,14 @@ impl Service {
         player: &str,
         reason: Option<&str>,
     ) -> Result<Reply> {
-        self.rust_only(server)?;
+        let instance = self.rust_only(server)?;
         check_player(player)?;
         let command = format!("kick {player} {}", quoted(reason.unwrap_or("")));
         let answer = self.ask_rust(server, command).await?;
         if answer.starts_with("Player not found") {
             return Err("Oyuncu oyunda değil.".into());
         }
+        instance.note_rust(DeedKind::Kick, player, "", None, reason);
         Ok(Reply::Done)
     }
 
@@ -310,6 +313,7 @@ impl Service {
             let known = (data.players.iter()).find(|p| p.uuid.as_deref() == Some(player));
             known.map(|p| p.name.clone()).unwrap_or_default()
         };
+        let note = reason;
         let reason = quoted(reason.unwrap_or(""));
         let command = format!("banid {player} {} {reason}", quoted(&name));
         let answer = self.ask_rust(server, command).await?;
@@ -319,6 +323,7 @@ impl Service {
         if !answer.starts_with("Banned User") {
             return Err(format!("Yasaklanamadı. Sunucunun yanıtı: {answer}"));
         }
+        instance.note_rust(DeedKind::Ban, player, "", None, note);
         // Yasak içerideki oyuncuyu çıkarmıyor olabilir; dışarıdaysa yanıtı önemsizdir.
         let _ = self
             .ask_rust(server, format!("kick {player} {reason}"))
@@ -327,12 +332,13 @@ impl Service {
     }
 
     pub(crate) async fn unban(&self, server: &ServerId, player: &str) -> Result<Reply> {
-        self.rust_only(server)?;
+        let instance = self.rust_only(server)?;
         check_player(player)?;
         let answer = self.ask_rust(server, format!("unban {player}")).await?;
         if !answer.starts_with("Unbanned User") {
             return Err("Bu oyuncu yasaklı değil.".into());
         }
+        instance.note_rust(DeedKind::Unban, player, "", None, None);
         self.keep_bans(server).await
     }
 

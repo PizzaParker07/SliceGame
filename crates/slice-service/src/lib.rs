@@ -36,6 +36,7 @@ pub mod replace;
 mod restart;
 pub mod rules;
 mod rustdeath;
+mod rustdeed;
 mod rustmaps;
 mod rustreport;
 mod rustrun;

@@ -908,6 +908,7 @@ async fn players_are_followed_and_can_be_thrown_out() {
     assert_eq!((ali.health, ali.ping), (Some(87.5), Some(42)));
     let at = ali.position.unwrap();
     assert_eq!((at.x, at.z), (0.0, 300.0), "z güneye artmalı");
+    assert_eq!(ali.yaw, Some(270.0), "doğuya bakıyor");
     assert_eq!(b.view(&id).version, "Rust 2638");
 
     let stats = async {
@@ -1003,9 +1004,31 @@ async fn players_are_followed_and_can_be_thrown_out() {
     assert!(b.bans(&id).await.is_empty());
     assert!(b.service.answer(unban).await.is_err());
     assert_eq!(b.stop(&id).await, State::Stopped);
+
+    // Olmayan işlem yazılmaz; yasağın içerideki atması ayrı işlem değildir.
+    let deeds = b.deeds(&id).await;
+    let seen: Vec<_> = deeds
+        .iter()
+        .map(|d| (d.kind, d.name.as_deref(), d.note.as_deref()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (DeedKind::Ban, Some("Ali Veli"), Some("hile\" \"quit")),
+            (DeedKind::Unban, Some("Ali Veli"), None)
+        ]
+    );
 }
 
 impl Bench {
+    async fn deeds(&self, id: &ServerId) -> Vec<Deed> {
+        let ask = Ask::Deeds { server: id.clone() };
+        match self.service.answer(ask).await.unwrap() {
+            Reply::Deeds { deeds } => deeds,
+            other => panic!("{other:?}"),
+        }
+    }
+
     async fn backups(&self, id: &ServerId) -> Vec<Backup> {
         let ask = Ask::Backups { server: id.clone() };
         match self.service.answer(ask).await.unwrap() {
@@ -1959,6 +1982,23 @@ async fn staff_are_given_and_taken_open_or_closed() {
     assert_eq!(b.stop(&id).await, State::Stopped);
     b.service.answer(set(ALI, None, None)).await.unwrap();
     assert!(staff(&b, &id).await.is_empty());
+    // Değişmeyen yetki işlem değildir.
+    b.service.answer(set(ALI, None, None)).await.unwrap();
+    let deeds = b.deeds(&id).await;
+    let seen: Vec<_> = deeds
+        .iter()
+        .map(|d| (d.kind, d.name.as_deref().unwrap(), d.role.unwrap()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (DeedKind::Promote, "Ali", Role::Owner),
+            (DeedKind::Promote, "Can", Role::Moderator),
+            (DeedKind::Promote, "Can", Role::Owner),
+            (DeedKind::Demote, "Can", Role::Owner),
+            (DeedKind::Demote, "Ali", Role::Owner),
+        ]
+    );
 }
 
 #[tokio::test]

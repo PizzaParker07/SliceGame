@@ -3,7 +3,7 @@
 
 use std::{fs, path::PathBuf};
 
-use slice_proto::{Reply, Role, ServerId, Staff, State};
+use slice_proto::{DeedKind, Reply, Role, ServerId, Staff, State};
 
 use crate::{
     Result,
@@ -94,6 +94,7 @@ impl Service {
         let file = file(&instance);
         let known = read(&files::read_or_empty(&file)?);
         let known = known.into_iter().find(|staff| staff.player == player);
+        let before = known.as_ref().map(|staff| staff.role);
         let name = {
             let data = instance.lock();
             let playing = data
@@ -106,12 +107,20 @@ impl Service {
                 .or_else(|| known?.name)
                 .unwrap_or_default()
         };
+        let note = || {
+            if before != role {
+                let kind = role.map_or(DeedKind::Demote, |_| DeedKind::Promote);
+                let role = role.or(before);
+                instance.note_rust(kind, player, &name, role, None);
+            }
+            Ok(Reply::Done)
+        };
         if !Self::is_open(&instance)? {
             let folder = file.parent().ok_or("Yetkili dosyasının yeri bilinmiyor.")?;
             fs::create_dir_all(folder).map_err(|e| format!("cfg klasörü açılamadı: {e}"))?;
             let text = change(&files::read_or_empty(&file)?, player, &name, role);
             files::write_atomic(&file, text.as_bytes())?;
-            return Ok(Reply::Done);
+            return note();
         }
         // Yeni ad da yazılsın diye önce eskisi kaldırılır; olmayanı kaldırmak zararsızdır.
         for command in ["removeowner", "removemoderator"] {
@@ -128,7 +137,7 @@ impl Service {
         if now.map(|staff| staff.role) != role {
             return Err("Sunucu yetkiyi değiştirmedi.".into());
         }
-        Ok(Reply::Done)
+        note()
     }
 }
 

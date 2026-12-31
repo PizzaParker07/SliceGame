@@ -222,6 +222,8 @@ Adlar oyunun kendisinden gelir (`playerlist`), yüz yoktur.
 | `entity.find_entity ...` | yalnızca `playerlistpos` okunamazsa, 5 sn | **13 ms**, varlık sayısıyla artar; `find_id` de 8 ms |
 
 - `server.playerlistpos` bağlı oyuncuları yerleriyle verir, varlıkları taramaz (`SteamID DisplayName POS ROT`). **Dolu hâli gerçek oyuncuyla görülmedi**; üç kez okunamazsa `status` + `find_entity` yoluna geçilir.
+- `Player.yaw`: `ROT`'un ortadaki sayısı. Oyunda 0 kuzey sayılır (Unity'nin ölçüsü, z kuzeye artar), Minecraft'ta 0 güney; 180 eklenir. **Gerçek oyuncuyla doğrulanmadı**, bakışın mı gövdenin mi yönü olduğu da bilinmiyor.
+- İşlem geçmişi (`rustdeed.rs`): yalnız panelin atma, yasaklama, yasak kaldırma ve yetki işlemleri. Oyun içinden ya da konsola elle yazılarak yapılanlar kaydedilmez, o satırlar gerçek oyuncuyla görülmedi.
 - `playerlist` alanları yayımlanmış örneklerden: `SteamID`, `DisplayName`, `Ping`, `ConnectedSeconds`, `Health`, `Address`... Oyuncunun IP adresi alınmaz.
 - WebSocket `ping`'ine yanıt vermez; ping atan istemci 40 saniyede bir kopar. Biz atmayız.
 - Sohbet: `Channel` 0 herkes, 1 takım, 2 sunucu (`say`; `UserId` 0).
