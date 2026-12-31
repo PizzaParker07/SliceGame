@@ -1318,6 +1318,65 @@ async fn a_hidden_change_shows_within_seconds_while_someone_looks() {
     assert!(saves() > before);
 }
 
+/// Yönetim protokolü varken sık kayıt oradan istenir; yetkili çevrimiçiyken de konsola yazılmaz.
+#[tokio::test]
+async fn looking_closely_saves_through_the_quiet_door() {
+    use tokio_tungstenite::tungstenite::Message as Frame;
+    let mut w = world().await;
+    let id = installed(&mut w).await;
+    let folder = w.home.0.join("servers").join(&id.0);
+    fs::write(folder.join("ops.json"), r#"[{"name":"Ali","level":4}]"#).unwrap();
+    let c = &mut w.client;
+    start(c, &id).await;
+    c.console(&id, "gir").await;
+    let properties = fs::read_to_string(folder.join("server.properties")).unwrap();
+    let mut lines = properties.lines();
+    let port = lines.find_map(|line| line.strip_prefix("management-server-port="));
+    let port: u16 = port.unwrap().parse().unwrap();
+    let door = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let on = Arc::new(AtomicBool::new(true));
+    let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (open, saved) = (on.clone(), count.clone());
+    tokio::spawn(async move {
+        let (stream, _) = door.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            let Ok(text) = message.to_text() else { return };
+            let asked: serde_json::Value = serde_json::from_str(text).unwrap();
+            let result = match asked["method"].as_str().unwrap() {
+                "minecraft:serversettings/autosave" => open.load(Ordering::SeqCst),
+                "minecraft:server/save" => {
+                    assert_eq!(asked["params"]["flush"], false);
+                    saved.fetch_add(1, Ordering::SeqCst);
+                    true
+                }
+                other => panic!("{other}"),
+            };
+            let reply = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
+            socket.send(Frame::text(reply.to_string())).await.unwrap();
+        }
+    });
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let look = http.get(format!("http://{}/v1/servers/{}/look", w.address, id.0));
+    let look = look.header("authorization", format!("Bearer {TOKEN}"));
+    let log = || fs::read_to_string(folder.join("komutlar.txt")).unwrap_or_default();
+    // Bakılmadan sorulmaz.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let typed = log().matches("save-all").count();
+    look.send().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let done = count.load(Ordering::SeqCst);
+    assert!((2..=4).contains(&done), "{done}");
+    // Kayıt kapalı: ne oradan ne konsoldan.
+    on.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(count.load(Ordering::SeqCst) <= done + 1);
+    assert_eq!(log().matches("save-all").count(), typed);
+}
+
 // ---- Yedekler ----
 
 impl Client {

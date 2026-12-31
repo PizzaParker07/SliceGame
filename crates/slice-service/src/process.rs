@@ -277,6 +277,7 @@ pub async fn supervise(
         commands: stdin.clone(),
         old,
         no_flush: oldest::no_flush(version.as_deref()),
+        quiet: QuietSave::default(),
     };
     let mut meter = pid.and_then(Meter::new);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -291,7 +292,7 @@ pub async fn supervise(
                 watch.line(&raw, stderr);
                 // Çantaya bakan, süren soruların bitmesini bir sonraki tura dek beklemesin.
                 if watch.tracker.bag_wanted() {
-                    ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
+                    ask(&mut watch, &stdin, deadline.is_none());
                 }
             }
             Some(message) = input.recv() => match message {
@@ -336,7 +337,7 @@ pub async fn supervise(
                 }
                 Input::Save { reply, fresh } => {
                     watch.tracker.want_save(reply, fresh, Instant::now());
-                    ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
+                    ask(&mut watch, &stdin, deadline.is_none());
                 }
                 Input::Give { order, reply } => {
                     let command = watch.giving.ask(order, reply, Instant::now());
@@ -369,7 +370,7 @@ pub async fn supervise(
                 }
                 Input::Inventory { player, reply } => {
                     watch.tracker.want_inventory(player, reply);
-                    ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
+                    ask(&mut watch, &stdin, deadline.is_none());
                 }
             },
             () = released(&mut watch.hold) => {
@@ -395,7 +396,7 @@ pub async fn supervise(
                 watch.send_some(command.as_deref());
                 let command = watch.hold.as_mut().and_then(|h| h.tick(Instant::now()));
                 watch.after_hold(command);
-                ask(&mut watch.tracker, instance, &stdin, watch.ready && deadline.is_none());
+                ask(&mut watch, &stdin, deadline.is_none());
                 if watch.tracker.take_changed() {
                     instance.set_players(watch.tracker.players());
                 }
@@ -434,17 +435,80 @@ async fn released(hold: &mut Option<Hold>) {
     }
 }
 
-fn ask(tracker: &mut Tracker, instance: &Instance, stdin: &mpsc::Sender<String>, allowed: bool) {
-    if !allowed {
+fn ask(watch: &mut Watch<'_>, stdin: &mpsc::Sender<String>, open: bool) {
+    if !watch.ready || !open {
         return;
     }
+    let (now, instance) = (Instant::now(), watch.instance);
+    let tracker = &mut watch.tracker;
     tracker.slow_tps = instance.slow_pace();
-    let now = Instant::now();
-    tracker.quick_save = instance.near_watched()
-        && tracker.quick_save_due(now)
-        && saves_quietly(instance.folder(), tracker.names());
+    watch.quiet.hear(tracker, now);
+    let quick = instance.near_watched() && !watch.quiet.is_busy() && tracker.quick_save_due(now);
+    let quietly = quick && watch.quiet.start(instance, tracker, now);
+    tracker.quick_save = quick && !quietly && saves_quietly(instance.folder(), tracker.names());
     for command in tracker.questions(now, instance.watched(), instance.map_watched()) {
         let _ = stdin.try_send(command);
+    }
+}
+
+/// Harita için yönetim protokolüyle sık kayıt: konsolda ve sohbette görünmez.
+#[derive(Default)]
+struct QuietSave {
+    running: Option<Saving>,
+    /// Protokol yok; bu ana kadar yalnız konsol yolu denenir.
+    absent_until: Option<Instant>,
+}
+
+struct Saving {
+    /// Bundan önceki kayıt; olmadıysa sayaç ona döner.
+    before: Option<Instant>,
+    /// Sonuç ve ne kadar sürdüğü.
+    done: oneshot::Receiver<(Option<bool>, Duration)>,
+}
+
+impl QuietSave {
+    fn is_busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// `false`: protokol yok.
+    fn start(&mut self, instance: &Arc<Instance>, tracker: &mut Tracker, now: Instant) -> bool {
+        if self.absent_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        let (send, done) = oneshot::channel();
+        let instance = instance.clone();
+        tokio::spawn(async move {
+            let saved = instance.quiet_save(false).await;
+            let _ = send.send((saved, now.elapsed()));
+        });
+        self.running = Some(Saving {
+            before: tracker.quiet_save_began(now),
+            done,
+        });
+        true
+    }
+
+    fn hear(&mut self, tracker: &mut Tracker, now: Instant) {
+        const AGAIN: Duration = Duration::from_secs(60);
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let (saved, took) = match running.done.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => return,
+            Err(oneshot::error::TryRecvError::Closed) => (None, Duration::ZERO),
+            Ok(saved) => saved,
+        };
+        match saved {
+            Some(true) => tracker.quiet_save_ended(took, now),
+            // Kayıt kapalı: sıradaki zamanı gelince yine sorulur.
+            Some(false) => {}
+            None => {
+                tracker.quiet_save_failed(running.before);
+                self.absent_until = Some(now + AGAIN);
+            }
+        }
+        self.running = None;
     }
 }
 
@@ -523,6 +587,7 @@ struct Watch<'a> {
     /// Yanıtları bugünküne çevrilecek kadar eski (1.12 ve öncesi).
     old: bool,
     no_flush: bool,
+    quiet: QuietSave,
 }
 
 impl Watch<'_> {

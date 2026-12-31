@@ -271,7 +271,6 @@ impl Instance {
     ///
     /// Protokolün kaydı `save-off`'u da çiğner. Yedeğin kopyaladığı dosyalar değişmesin diye önce
     /// kaydın açık olduğu sorulur.
-    #[allow(dead_code, reason = "harita yenilemesi çağıracak")]
     pub async fn quiet_save(&self, flush: bool) -> Option<bool> {
         if !matches!(self.lock().state, State::Running { .. }) {
             return None;

@@ -98,7 +98,7 @@ Arayüz haritaya **yakından** bakarken (3B ya da zoom 0–1) 15 sn'de bir `GET 
 - son okunan TPS 18'in altında değil,
 - kimse `save-off` yazmamış; yazdıysa büyük olasılıkla yedek alıyordur ve kopyalanan dünyaya yazmak yedeği bozar.
 
-Yakından bakılıyorsa ve sürüm 1.13 ya da yenisiyse aralık 4 sn'ye iner. Kayıt uzun sürerse süresinin 20 katı kadar beklenir (en çok 120 sn), TPS 19,5'in altındaysa üç kat seyrekleşir. Bu yalnızca **sohbete düşmeyecekse** yapılır: oyun `save-all`'ın sonucunu çevrimiçi yetkililere de yazar ("[Server: Saved the game]"). Çevrimiçi yetkili varsa ve `broadcast-console-to-ops` açıksa iki dakikalık aralık kalır. Kullanıcının ayarına dokunulmaz.
+Yakından bakılıyorsa ve sürüm 1.13 ya da yenisiyse aralık 4 sn'ye iner. Kayıt uzun sürerse süresinin 20 katı kadar beklenir (en çok 120 sn), TPS 19,5'in altındaysa üç kat seyrekleşir. 1.21.9'dan beri sık kayıt yönetim protokolüyle istenir (`Instance::quiet_save`); 26.3'ün kodunda bu yol yalnızca günlüğe yazar, sohbete yazmaz. Protokol yoksa konsoldan `save-all`, ama yalnızca **sohbete düşmeyecekse**: oyun `save-all`'ın sonucunu çevrimiçi yetkililere de yazar ("[Server: Saved the game]"). Çevrimiçi yetkili varsa ve `broadcast-console-to-ops` açıksa iki dakikalık aralık kalır. Kullanıcının ayarına dokunulmaz.
 
 Eskiyen 3B parçalar bir bakışta en çok yarım saniye örülür, en uzun süredir örülmeyen önce: oyun durmadan yazsa da sıra hepsine gelir.
 

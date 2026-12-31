@@ -277,7 +277,22 @@ impl Tracker {
         let due = self
             .asked_save
             .is_none_or(|at| now.duration_since(at) >= every);
-        due && !self.old && !self.saving_off && !self.players.is_empty()
+        let healthy = self.tps.is_none_or(|tps| tps >= HEALTHY_TPS);
+        due && healthy && !self.old && !self.saving_off && !self.players.is_empty()
+    }
+
+    /// Kayıt konsoldan değil yönetim protokolüyle isteniyor. Önceki isteğin anını döner.
+    pub fn quiet_save_began(&mut self, now: Instant) -> Option<Instant> {
+        self.asked_save.replace(now)
+    }
+
+    pub fn quiet_save_ended(&mut self, took: Duration, now: Instant) {
+        self.saved = Some(now);
+        self.save_took = took;
+    }
+
+    pub fn quiet_save_failed(&mut self, before: Option<Instant>) {
+        self.asked_save = before;
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
