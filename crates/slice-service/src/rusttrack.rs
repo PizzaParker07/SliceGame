@@ -147,8 +147,10 @@ impl Tracker {
                     let id = player.uuid.as_deref().unwrap_or("");
                     let place = places.get(id).copied();
                     found |= place.is_some();
-                    if place.is_some() && player.position != place {
-                        (player.position, self.changed) = (place, true);
+                    if let Some((place, yaw)) = place {
+                        let new = (Some(place), Some(yaw));
+                        self.changed |= (player.position, player.yaw) != new;
+                        (player.position, player.yaw) = new;
                     }
                 }
                 if !self.players.is_empty() {
@@ -165,10 +167,13 @@ impl Tracker {
                     entities(text).into_iter().map(|e| (e.id, e)).collect();
                 for player in &mut self.players {
                     let entity = player.uuid.as_ref().and_then(|id| self.entities.get(id));
-                    let place = entity.and_then(|id| places.get(id)).map(Entity::position);
-                    if player.position != place {
-                        (player.position, self.changed) = (place, true);
-                    }
+                    let entity = entity.and_then(|id| places.get(id));
+                    let new = (
+                        entity.map(Entity::position),
+                        entity.map(|entity| yaw(entity.angle)),
+                    );
+                    self.changed |= (player.position, player.yaw) != new;
+                    (player.position, player.yaw) = new;
                 }
             }
             What::Monuments => {
@@ -193,7 +198,7 @@ impl Tracker {
     fn meet(&mut self, mut new: Vec<Player>) {
         for player in &mut new {
             if let Some(old) = self.players.iter().find(|old| old.uuid == player.uuid) {
-                player.position = old.position;
+                (player.position, player.yaw) = (old.position, old.yaw);
                 // Saniyeye yuvarlandığı için her seferinde biraz oynar.
                 if old.joined_ms.abs_diff(player.joined_ms) < 5000 {
                     player.joined_ms = old.joined_ms;
@@ -240,13 +245,20 @@ fn players(text: &str, now_ms: u64) -> Option<Vec<Player>> {
     Some(players)
 }
 
+/// Oyunda 0 kuzey, bizde (Minecraft'taki gibi) güney; ikisi de saat yönünde. Tam dereceye
+/// yuvarlanır: duran oyuncu her soruda değişmiş sayılmasın.
+fn yaw(turn: f32) -> f32 {
+    (turn.round() + 180.0).rem_euclid(360.0)
+}
+
 /// `server.playerlistpos`: SteamID, ad, yer, dönüş. Adda ayraç olabilir, sondan okunur.
-fn positions(text: &str) -> HashMap<String, Position> {
+fn positions(text: &str) -> HashMap<String, (Position, f32)> {
     let read = |line: &str| {
         let id = line.split_whitespace().next().filter(|id| steam_id(id))?;
         let mut groups = line.trim_end().rsplit('(').map(|g| g.split(')').next());
-        let _turn = triple(groups.next()??)?;
-        Some((id.to_owned(), position(triple(groups.next()??)?)))
+        let turn = triple(groups.next()??)?;
+        let place = position(triple(groups.next()??)?);
+        Some((id.to_owned(), (place, yaw(turn[1]))))
     };
     text.lines().filter_map(read).collect()
 }

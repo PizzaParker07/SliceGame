@@ -174,6 +174,12 @@ async fn talk(service: &Service, events: &mut Receiver<Event>, id: &ServerId) {
     };
     service.answer(unban).await.unwrap();
     assert!(bans().await.is_empty());
+    let ask = Ask::Deeds { server: id.clone() };
+    let Ok(Reply::Deeds { deeds }) = service.answer(ask).await else {
+        panic!("işlemler yok");
+    };
+    let last = deeds[deeds.len() - 2..].iter().map(|deed| deed.kind);
+    assert!(last.eq([DeedKind::Ban, DeedKind::Unban]), "{deeds:?}");
 }
 
 /// Kayıt dosyasının son yazıldığı an.
