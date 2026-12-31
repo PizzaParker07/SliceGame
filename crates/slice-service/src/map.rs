@@ -424,6 +424,24 @@ impl Maps {
         more.unwrap_or(false)
     }
 
+    /// Oyunun belleğinde az önce değişen bloklar, diske yazılmaları beklenmeden. Bir tikin
+    /// değişiklikleri tek çağrıda gelmeli, sırası değişim sırasıdır; `block` durumun tamamıdır,
+    /// hava `None`. Çabuk döner ama kısa süre kilit bekleyebilir: `spawn_blocking` içinden çağır.
+    pub fn live_blocks(
+        self: &Arc<Self>,
+        server: &ServerId,
+        folder: &Path,
+        world: World,
+        changes: Vec<BlockChange>,
+    ) {
+        let _ = (server, folder, world, changes);
+    }
+
+    /// Sunucu kapandı ya da aracıyla bağlantı koptu: bundan sonra yalnız diske güvenilir.
+    pub fn live_end(&self, server: &ServerId, folder: &Path) {
+        let _ = (server, folder);
+    }
+
     /// Kuşbakışı aynı kalan ama yer altı ya da çatı altı değişen parçaları bulur, karosunu
     /// duyurur. Yalnızca istenmiş parçalara bakılır. `told`: zaten duyurulan
     /// karolar; arayüz oradaki parçaları kendisi yeniden isteyecek.
