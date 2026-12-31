@@ -9,7 +9,7 @@ use std::sync::Arc;
 use slice_proto::{Event, Game, Reply, RustSettings, ServerId, State};
 
 use crate::{
-    Result,
+    Result, rustplus,
     service::{Instance, Record, Service, not_restoring},
 };
 
@@ -22,6 +22,7 @@ pub fn values(settings: &RustSettings) -> Vec<(&'static str, String)> {
     let texts = [
         ("server.description", &settings.description),
         ("server.headerimage", &settings.header_image),
+        ("server.logoimage", &settings.logo_image),
         ("server.url", &settings.website),
     ];
     let switches = [
@@ -35,6 +36,7 @@ pub fn values(settings: &RustSettings) -> Vec<(&'static str, String)> {
         ("env.daylength", settings.day_minutes),
         ("server.idlekick", settings.idle_kick_minutes),
         ("relationshipmanager.maxteamsize", settings.max_team),
+        ("server.saveinterval", settings.save_seconds),
     ];
     let texts = texts.map(|(name, value)| (name, value.as_deref().map(escape)));
     let switches = switches.map(|(name, value)| (name, value.map(|on| on.to_string())));
@@ -85,6 +87,7 @@ fn read(settings: &mut RustSettings, name: &str, value: &str) {
         }
         "server.description" => settings.description = text(),
         "server.headerimage" => settings.header_image = text(),
+        "server.logoimage" => settings.logo_image = text(),
         "server.url" => settings.website = text(),
         "server.pve" => settings.pve = switch(),
         "env.progresstime" => settings.time_passes = switch(),
@@ -94,13 +97,14 @@ fn read(settings: &mut RustSettings, name: &str, value: &str) {
         "env.daylength" => settings.day_minutes = whole(),
         "server.idlekick" => settings.idle_kick_minutes = whole(),
         "relationshipmanager.maxteamsize" => settings.max_team = whole(),
+        "server.saveinterval" => settings.save_seconds = whole(),
         "decay.scale" => settings.decay = number(),
         _ => {}
     }
 }
 
 /// Bütün alanların adları.
-fn names() -> Vec<&'static str> {
+pub fn names() -> Vec<&'static str> {
     let full = RustSettings {
         description: Some(String::new()),
         header_image: Some(String::new()),
@@ -114,9 +118,30 @@ fn names() -> Vec<&'static str> {
         idle_kick_minutes: Some(0),
         max_team: Some(0),
         decay: Some(0.0),
-        only_here: None,
+        logo_image: Some(String::new()),
+        save_seconds: Some(600),
+        ..RustSettings::default()
     };
     values(&full).into_iter().map(|(name, _)| name).collect()
+}
+
+/// Yalnız açılışta verilen ayarlar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub only_here: bool,
+    /// Rust+ portu; kapalıysa `None`.
+    pub plus: Option<u16>,
+    pub extra: String,
+}
+
+impl Opened {
+    pub fn of(record: &Record) -> Self {
+        Self {
+            only_here: only_here(record),
+            plus: rustplus::wanted(record),
+            extra: record.extra.clone(),
+        }
+    }
 }
 
 /// Sunucuya yalnız bu bilgisayardan mı girilsin?
@@ -141,7 +166,21 @@ pub fn over(base: &RustSettings, top: &RustSettings) -> RustSettings {
         max_team: top.max_team.or(base.max_team),
         decay: top.decay.or(base.decay),
         only_here: top.only_here.or(base.only_here),
+        logo_image: top.logo_image.or(base.logo_image),
+        save_seconds: top.save_seconds.or(base.save_seconds),
+        rust_plus: top.rust_plus.or(base.rust_plus),
+        rust_plus_port: top.rust_plus_port.or(base.rust_plus_port),
     }
+}
+
+/// Oyuna ya da oyunculara verilecek adres.
+pub fn check_link(link: &str) -> Result<()> {
+    let web = link.starts_with("https://") || link.starts_with("http://");
+    let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\');
+    if !web || link.contains(odd) || link.len() > LONGEST_LINK {
+        return Err("Adres http:// ya da https:// ile başlamalı, boşluk içermemeli.".into());
+    }
+    Ok(())
 }
 
 fn check(change: &RustSettings) -> Result<()> {
@@ -151,15 +190,15 @@ fn check(change: &RustSettings) -> Result<()> {
     if long(&change.description, LONGEST_TEXT) {
         return Err(format!("Açıklama en çok {LONGEST_TEXT} karakter olabilir."));
     }
-    for link in [&change.header_image, &change.website]
-        .into_iter()
-        .flatten()
-    {
-        let web = link.starts_with("https://") || link.starts_with("http://");
-        let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\');
-        if !link.is_empty() && (!web || link.contains(odd) || link.len() > LONGEST_LINK) {
-            return Err("Adres http:// ya da https:// ile başlamalı, boşluk içermemeli.".into());
-        }
+    let links = [&change.header_image, &change.logo_image, &change.website];
+    for link in links.into_iter().flatten().filter(|link| !link.is_empty()) {
+        check_link(link)?;
+    }
+    if (change.save_seconds).is_some_and(|n| !(60..=3600).contains(&n)) {
+        return Err("Dünya 1 ile 60 dakika arasında bir kaydedilebilir.".into());
+    }
+    if (change.rust_plus_port).is_some_and(|port| !rustplus::PORTS.contains(&port)) {
+        return Err("Rust+ portu 10000 ile 65535 arasında olmalı.".into());
     }
     if change.day_minutes.is_some_and(|n| !(1..=1440).contains(&n)) {
         return Err("Bir gün 1 ile 1440 dakika arasında sürebilir.".into());
@@ -206,7 +245,7 @@ impl Service {
         }
     }
 
-    /// Hemen geçerli olur ve sonraki açılışlarda da verilir. `only_here` yalnız açılışta verilir.
+    /// Hemen geçerli olur ve sonraki açılışlarda da verilir. [`Opened`]'dakiler yalnız açılışta.
     pub(crate) async fn set_rust(&self, server: &ServerId, change: RustSettings) -> Result<Reply> {
         check(&change)?;
         let instance = self.rust_only(server)?;
@@ -271,10 +310,12 @@ fn known(instance: &Instance) -> (RustSettings, bool) {
     } else {
         over(&data.record.rust_seen, &data.record.rust)
     };
-    let only_here = only_here(&data.record);
-    settings.only_here = Some(only_here);
+    settings.only_here = Some(only_here(&data.record));
+    settings.rust_plus = Some(data.record.rust.rust_plus == Some(true));
+    settings.rust_plus_port = Some(rustplus::port(&data.record));
     let running = open || matches!(data.state, State::Starting { .. });
-    let restart = running && data.open_here.is_some_and(|now| now != only_here);
+    let restart =
+        running && (data.opened.as_ref()).is_some_and(|now| *now != Opened::of(&data.record));
     (settings, restart)
 }
 
@@ -317,7 +358,9 @@ mod tests {
             idle_kick_minutes: Some(0),
             max_team: Some(4),
             decay: Some(0.5),
-            only_here: None,
+            logo_image: Some("https://a.b/l.png".into()),
+            save_seconds: Some(300),
+            ..RustSettings::default()
         };
         let mut back = RustSettings::default();
         for (name, sent) in values(&settings) {
@@ -329,7 +372,7 @@ mod tests {
             read(&mut back, name, &shown);
         }
         assert_eq!(back, settings);
-        assert_eq!(names().len(), 12);
+        assert_eq!(names().len(), 14);
     }
 
     #[test]
@@ -358,6 +401,18 @@ mod tests {
             },
             RustSettings {
                 decay: Some(-1.0),
+                ..base()
+            },
+            RustSettings {
+                save_seconds: Some(5),
+                ..base()
+            },
+            RustSettings {
+                rust_plus_port: Some(80),
+                ..base()
+            },
+            RustSettings {
+                logo_image: Some("file:///etc/x.png".into()),
                 ..base()
             },
             RustSettings {

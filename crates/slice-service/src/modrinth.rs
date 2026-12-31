@@ -793,10 +793,15 @@ fn busy(wait: Duration) -> String {
 }
 
 /// Yanıtın gövdesi; bildirilen boyuta güvenmeden sınırlanır.
-pub async fn body(mut reply: Response, most: usize) -> Result<Vec<u8>> {
+pub async fn body(reply: Response, most: usize) -> Result<Vec<u8>> {
+    take(reply, most, "Modrinth'in yanıtı beklenmedik kadar büyük.").await
+}
+
+/// `big`: `most`'tan büyükse söylenecek.
+pub async fn take(mut reply: Response, most: usize, big: &str) -> Result<Vec<u8>> {
     let size = reply.headers().get(header::CONTENT_LENGTH);
     let size = size.and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
-    let too_big = || "Modrinth'in yanıtı beklenmedik kadar büyük.".to_owned();
+    let too_big = || big.to_owned();
     if size.is_some_and(|size| size > most) {
         return Err(too_big());
     }

@@ -123,6 +123,8 @@ fn intent(record: &Record, plan: &WipePlan) -> Result<Intent> {
         seed: seed.to_string(),
         world_size,
         planned: true,
+        // Takvim haritayı değiştirmez; hazır harita kalır.
+        map: record.map.clone(),
     })
 }
 

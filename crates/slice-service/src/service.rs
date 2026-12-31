@@ -26,7 +26,7 @@ use crate::{
     backup::Shelf,
     console,
     deeds::{self, Deeds},
-    facepunch,
+    extra, facepunch,
     faces::Faces,
     files::{self, now_ms},
     gate::{Gates, Net},
@@ -142,6 +142,12 @@ pub struct Record {
     /// Kullanıcı modemde kapı açılsın istedi.
     #[serde(default)]
     pub gate: bool,
+    /// Rust: hazır harita. `None`: oyun üretir.
+    #[serde(default)]
+    pub map: Option<crate::rustmapsource::Source>,
+    /// Ek başlangıç parametreleri (bkz. `extra.rs`).
+    #[serde(default)]
+    pub extra: String,
 }
 
 fn paper() -> Software {
@@ -190,8 +196,10 @@ pub struct Data {
     pub outdated: Option<bool>,
     /// Rust: çalışan sunucunun Steam bağlantısı, bkz. [`Server::steam`].
     pub steam: Option<bool>,
-    /// Rust: sunucu en son yalnız bu bilgisayara açılarak mı başlatıldı?
-    pub open_here: Option<bool>,
+    /// Rust: sunucunun en son açılırken aldığı, sonradan değişmeyen ayarlar.
+    pub opened: Option<crate::rustset::Opened>,
+    /// Rust+: Facepunch internetten ulaşabildi mi?
+    pub companion: Option<bool>,
     /// Süren yeniden başlatma sayımı.
     pub count: crate::restart::Count,
     pub gauge: crate::gauge::Gauge,
@@ -392,6 +400,8 @@ impl Instance {
             restarts: record.upkeep.restarts.clone(),
             restart_at_ms: data.count.at(),
             alarms: record.upkeep.alarms,
+            map: (record.game == Game::Rust).then(|| crate::rustmapsource::shown(record)),
+            extra: record.extra.clone(),
             id: self.id.clone(),
             name: record.name.clone(),
             game: record.game,
@@ -942,7 +952,10 @@ impl Service {
                 server: self.create(server)?,
             }),
             Ask::AcceptEula { server } => self.accept_eula(&server),
-            Ask::Configure { server, change } => self.configure(&server, change),
+            Ask::Configure { server, change } => {
+                self.check_extra(&server, &change).await?;
+                self.configure(&server, change)
+            }
             Ask::Update { server, version } => self.update(&server, version),
             Ask::Versions { software } => Ok(Reply::Versions {
                 versions: self.web().versions(software).await?,
@@ -1025,6 +1038,12 @@ impl Service {
                 seed,
                 world_size,
             } => self.wipe(&server, blueprints, seed.as_deref(), world_size),
+            Ask::SetMap {
+                server,
+                map,
+                blueprints,
+            } => self.set_map(&server, map, blueprints).await,
+            Ask::CheckMap { map } => self.check_map(&map).await,
             Ask::PlanWipe { server, plan } => self.plan_wipe(&server, plan).await,
             Ask::Staff { server } => self.staff(&server).await,
             Ask::SetStaff {
@@ -1167,6 +1186,8 @@ impl Service {
             },
             rust_seen: Default::default(),
             gate: false,
+            map: None,
+            extra: String::new(),
             upkeep: Default::default(),
         };
         let instance = Arc::new(Instance {
@@ -1233,6 +1254,9 @@ impl Service {
         record.port = change.port.unwrap_or(record.port);
         record.slots = change.slots.unwrap_or(record.slots);
         record.memory_mb = change.memory_mb.unwrap_or(record.memory_mb);
+        if let Some(extra) = &change.extra {
+            record.extra = extra::check(instance.game, extra)?;
+        }
         let memory = (instance.game == Game::Minecraft).then_some(record.memory_mb);
         check_limits(record.port, record.slots, memory)?;
         check_port(&servers, id, record.port)?;
@@ -1270,11 +1294,17 @@ impl Service {
         record.rust.clone_from(&data.record.rust);
         record.rust_seen.clone_from(&data.record.rust_seen);
         record.upkeep.clone_from(&data.record.upkeep);
+        record.map.clone_from(&data.record.map);
+        record.gate = data.record.gate;
         instance.save(&record)?;
         data.record = record;
         let state = data.state.clone();
         instance.set(&mut data, state);
         drop(data);
+        if instance.game == Game::Rust {
+            // Ek parametre yeniden başlatmayı bekliyor olabilir.
+            crate::rustset::tell(instance);
+        }
         self.rename_open_rust(instance);
         Ok(Reply::Done)
     }
@@ -1663,6 +1693,7 @@ impl Service {
             self.maps(),
         );
         args.extend(live.await);
+        args.extend(extra::parts(&record.extra));
         args.splice(0..0, start[..own].iter().cloned());
         args.extend_from_slice(&start[own..]);
         let no_gui = oldest::no_gui(Some(&installed.version));
@@ -1885,7 +1916,8 @@ impl Data {
             updating: false,
             outdated: None,
             steam: None,
-            open_here: None,
+            opened: None,
+            companion: None,
             count: Default::default(),
             gauge: Default::default(),
             invite_only: false,

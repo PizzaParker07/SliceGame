@@ -175,6 +175,13 @@ pub struct Server {
     pub restart_at_ms: Option<u64>,
     #[serde(default)]
     pub alarms: Alarms,
+    /// Rust: dünyanın geldiği yer. `None`: Minecraft. `Made`'in tohumu ve boyu, henüz
+    /// bilinmiyorsa yukarıdaki `seed` ve `world_size` ile birlikte dolar.
+    #[serde(default)]
+    pub map: Option<MapChoice>,
+    /// Kullanıcının eklediği başlangıç parametreleri; yoksa boş (bkz. [`Change::extra`]).
+    #[serde(default)]
+    pub extra: String,
     #[serde(flatten)]
     pub state: State,
 }
@@ -188,6 +195,21 @@ pub struct Reach {
     pub internet: Option<String>,
     pub port: u16,
     pub gate: Gate,
+    /// Rust+ telefon uygulaması. `None`: kapalı ya da Minecraft.
+    #[serde(default)]
+    pub companion: Option<Companion>,
+}
+
+/// Rust+ açıkken bağlantısı.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Companion {
+    /// TCP.
+    pub port: u16,
+    /// Modemdeki kapısı; [`Ask::OpenGate`] istenmişse oyununkiyle birlikte açılır.
+    pub gate: Gate,
+    /// Facepunch'ın sunucusu internetten bu porta ulaşabildi mi? Oyunun kendi denetimidir.
+    /// `false` ise oyun Rust+'ı bu açılışta kapatmıştır. `None`: henüz belli değil.
+    pub reached: Option<bool>,
 }
 
 /// Modemdeki kapının durumu. Kapı yalnız kullanıcı isterse açılır ([`Ask::OpenGate`]).
@@ -213,7 +235,8 @@ pub enum Gate {
 }
 
 /// Rust sunucusunun ayarları. Okurken `None`: henüz bilinmiyor. Değiştirirken `None`: dokunma,
-/// boş yazı: sil. `only_here` dışındakiler açık sunucuda hemen geçerli olur.
+/// boş yazı: sil. `only_here`, `rust_plus` ve `rust_plus_port` dışındakiler açık sunucuda hemen geçerli
+/// olur.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RustSettings {
@@ -221,6 +244,8 @@ pub struct RustSettings {
     pub description: Option<String>,
     /// Sunucunun sayfasındaki geniş resmin adresi, http ya da https.
     pub header_image: Option<String>,
+    /// Sunucunun logosunun adresi, http ya da https.
+    pub logo_image: Option<String>,
     pub website: Option<String>,
     /// Oyuncular birbirine zarar veremez.
     pub pve: Option<bool>,
@@ -242,6 +267,12 @@ pub struct RustSettings {
     /// Yalnız bu bilgisayardan girilebilir. Okurken hep doludur, seçileni söyler; açık sunucuda
     /// yeniden başlatınca geçerli olur.
     pub only_here: Option<bool>,
+    /// Dünya kaç saniyede bir kaydedilsin: 60..=3600.
+    pub save_seconds: Option<u32>,
+    /// Rust+ telefon uygulaması bağlanabilsin. Okurken hep doludur; yeniden başlatınca geçerli olur.
+    pub rust_plus: Option<bool>,
+    /// Rust+ portu (TCP), 1024..=65535. Okurken hep doludur; yeniden başlatınca geçerli olur.
+    pub rust_plus_port: Option<u16>,
 }
 
 /// Rust dünyası nereden gelsin.
@@ -252,6 +283,19 @@ pub enum MapChoice {
     Made { seed: Option<u32>, size: u32 },
     /// Hazır `.map` dosyasının adresi. Oyuncular da haritayı buradan indirir, herkese açık olmalıdır.
     Url { url: String },
+    /// Bu bilgisayardaki `.map` dosyası; servis kendine kopyalar. Oyuncular haritayı indiremez:
+    /// yalnız bu bilgisayardan girilebilir. İsterken dosyanın yolu, okurken yalnızca adıdır.
+    File { path: String },
+}
+
+/// Hazır harita dosyasının incelemesi.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapCheck {
+    /// Dosyanın adı.
+    pub name: String,
+    pub bytes: u64,
+    /// Haritanın kenarı, metre.
+    pub size: u32,
 }
 
 /// Rust sunucusunun sıfırlama takvimi. Gün ve saat, servisin çalıştığı bilgisayarın saatidir.
@@ -324,6 +368,10 @@ pub struct Change {
     pub memory_mb: Option<u32>,
     /// Açık sunucuda hemen geçerli olur.
     pub invite_only: Option<bool>,
+    /// Ek başlangıç parametreleri: Rust'ta `+server.x 5`, Minecraft'ta Java seçenekleri (`-XX:…`).
+    /// Boş yazı siler. SliceGame'in yönettiklerini değiştiremez; o zaman nedeni söylenir.
+    #[serde(default)]
+    pub extra: Option<String>,
 }
 
 /// Minecraft dünyaları. Rust'ta tek dünya vardır ve `Overworld` sayılır.
@@ -985,6 +1033,18 @@ pub enum Ask {
         #[serde(default)]
         world_size: Option<u32>,
     },
+    /// Rust: dünyayı başka bir haritayla değiştirir. [`Ask::Wipe`] gibi eski dünyayı siler ve aynı
+    /// yolu izler: önce yedek, sonra duyuru, kapanış, yeni dünya.
+    SetMap {
+        server: ServerId,
+        map: MapChoice,
+        /// Öğrenilen planlar da silinsin.
+        blueprints: bool,
+    },
+    /// `.map` dosyasını ya da adresini inceler, bir şey değiştirmez. Adresteki dosya indirilir.
+    CheckMap {
+        map: MapChoice,
+    },
     Bans {
         server: ServerId,
     },
@@ -1311,6 +1371,9 @@ pub enum Reply {
     StatsPast {
         points: Vec<StatPoint>,
     },
+    MapCheck {
+        check: MapCheck,
+    },
     Reach {
         reach: Reach,
     },
@@ -1339,7 +1402,7 @@ pub enum Reply {
     },
     RustSettings {
         settings: RustSettings,
-        /// `only_here` değişti, açık sunucuda yeniden başlatınca geçerli olacak.
+        /// Yalnız açılışta verilen bir ayar değişti, yeniden başlatınca geçerli olacak.
         #[serde(default)]
         restart: bool,
     },
@@ -1417,6 +1480,8 @@ pub enum Reply {
 /// İstenmeden gelen haberler. `Hello` sonrası hepsi yollanır.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+// En büyüğü `Server`; seyrek gider, kutulamak bütün kullananları zorlaştırırdı.
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     Server {
         server: Server,
@@ -1595,6 +1660,8 @@ mod tests {
             restarts: None,
             restart_at_ms: None,
             alarms: Alarms::default(),
+            map: None,
+            extra: String::new(),
         };
         let event = ToClient::Event {
             event: Event::Server { server },

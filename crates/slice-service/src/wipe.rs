@@ -14,6 +14,7 @@ use crate::{
     process::Running,
     rustdeath,
     rustmaps::data_folder,
+    rustmapsource::{self, Source},
     service::{Instance, Service},
     wipeplan::next_here,
     work::{Job, Kind, end_job, not_busy},
@@ -40,14 +41,17 @@ pub struct Intent {
     /// Takvimden geldi.
     #[serde(default)]
     pub planned: bool,
+    /// Yeni dünyanın hazır haritası; yoksa oyun üretir.
+    #[serde(default)]
+    pub map: Option<Source>,
 }
 
 fn doomed(name: &str, blueprints: bool) -> bool {
     WORLD.iter().any(|start| name.starts_with(start))
         || blueprints && name.starts_with(BLUEPRINTS)
-        // Elle konmuş haritanın kaydı `proceduralmap` ile başlamaz.
-        || name.ends_with(".sav")
-        || name.contains(".sav.")
+        // Hazır haritanınkiler `proceduralmap` ile başlamaz.
+        || [".sav", ".map", ".navmesh"].iter().any(|end| name.ends_with(end))
+        || [".sav.", "_occlusion_", "_oceanpatrol_"].iter().any(|part| name.contains(part))
 }
 
 fn erase(folder: &Path, blueprints: bool) -> Result<()> {
@@ -80,10 +84,12 @@ pub fn finish(instance: &Instance) -> Result<()> {
     let intent: Intent =
         serde_json::from_slice(&text).map_err(|_| format!("{INTENT} okunamıyor."))?;
     erase(instance.folder(), intent.blueprints)?;
+    rustmapsource::tidy(instance.folder(), intent.map.as_ref());
     {
         let mut data = instance.lock();
         data.record.seed = Some(intent.seed);
         data.record.world_size = Some(intent.world_size);
+        data.record.map = intent.map;
         if intent.planned {
             data.record.wipes += 1;
             let plan = data.record.wipe_plan.as_ref();
@@ -112,6 +118,11 @@ impl Service {
             return Err("Sıfırlama yalnızca Rust sunucularında var.".into());
         }
         let record = instance.lock().record.clone();
+        // Hazır harita, yeni bir tohum ya da boy istenmedikçe kalır.
+        let map = record
+            .map
+            .clone()
+            .filter(|_| seed.is_none() && world_size.is_none());
         let seed = match seed.map(str::trim) {
             None => record.seed.clone(),
             Some("") => None,
@@ -124,6 +135,7 @@ impl Service {
             seed: seed.to_string(),
             world_size,
             planned: false,
+            map,
         };
         self.begin_wipe(&instance, intent)?;
         Ok(Reply::Done)
@@ -227,6 +239,10 @@ mod tests {
             "proceduralmap.1000.12345.291_occlusion_3.dat",
             "relationship.291.db",
             "sv.files.291.db",
+            "koy_485806401.map",
+            "koy.291.sav",
+            "koy_485806401_occlusion_3.dat",
+            "koy_485806401_oceanpatrol_1.dat",
         ];
         let kept = [
             "clans.291.db",

@@ -14,7 +14,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use slice_proto::{Ask, Event, Game, Gate, Reach, Reply, ServerId, State};
+use slice_proto::{Ask, Companion, Event, Game, Gate, Reach, Reply, ServerId, State};
 use tokio::{sync::Notify, time::Instant};
 
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
     files::{self, now_ms},
     igd::{self, Fault, Igd, Modem, Rule},
     rcon::Access,
-    rustset,
+    rustplus, rustset,
     service::{Instance, Service},
 };
 
@@ -89,7 +89,7 @@ struct Held {
 struct Work {
     book: Option<Book>,
     modem: Option<Modem>,
-    held: HashMap<ServerId, Held>,
+    held: HashMap<Key, Held>,
     looked: Option<Instant>,
     leftovers: Option<Instant>,
     told: HashMap<ServerId, Reach>,
@@ -99,7 +99,7 @@ struct Work {
 struct Seen {
     home: Option<Ipv4Addr>,
     internet: Option<Ipv4Addr>,
-    gates: HashMap<ServerId, Gate>,
+    gates: HashMap<Key, Gate>,
     /// Kullanıcı yeniden istedi: sıradaki deneme beklenmez.
     again: Vec<ServerId>,
 }
@@ -113,9 +113,16 @@ pub struct Gates {
     wake: Notify,
 }
 
-/// Bir sunucunun kapıyla ilgili hâli.
+/// Hangi sunucunun, oyununun mu Rust+'ının mı kapısı?
+type Key = (ServerId, bool);
+
+/// Bir sunucunun kapıyla ilgili hâli. Rust+'ınki ayrıdır: açılamazsa oyununkini düşürmesin.
 struct Want {
     id: ServerId,
+    /// Rust+'ın kapısı.
+    plus: bool,
+    /// Facepunch Rust+'a ulaşabildi mi? Yalnız Rust+'ınkinde.
+    reached: Option<bool>,
     on: bool,
     running: bool,
     /// Kapı açılamayacaksa nedeni.
@@ -125,9 +132,34 @@ struct Want {
 }
 
 impl Want {
+    fn key(&self) -> Key {
+        (self.id.clone(), self.plus)
+    }
+
     fn open(&self) -> bool {
         self.on && self.running && self.barred.is_none() && !self.doors.is_empty()
     }
+}
+
+/// Rust+ açıksa onun kapısı.
+fn want_plus(instance: &Instance) -> Option<Want> {
+    if instance.game != Game::Rust {
+        return None;
+    }
+    let game = want(instance);
+    let data = instance.lock();
+    // Açık sunucuda, açılırken verilen geçerlidir.
+    let port = match data.opened.as_ref().filter(|_| game.running) {
+        Some(opened) => opened.plus,
+        None => rustplus::wanted(&data.record),
+    }?;
+    Some(Want {
+        plus: true,
+        reached: data.companion.filter(|_| game.running),
+        doors: vec![Door { port, tcp: true }],
+        port,
+        ..game
+    })
 }
 
 fn want(instance: &Instance) -> Want {
@@ -135,7 +167,9 @@ fn want(instance: &Instance) -> Want {
     let record = &data.record;
     // Kapanırken oyuncular daha içeride olabilir.
     let running = matches!(data.state, State::Running { .. } | State::Stopping);
-    let only_here = data.open_here.filter(|_| running);
+    let only_here = (data.opened.as_ref())
+        .filter(|_| running)
+        .map(|opened| opened.only_here);
     let only_here = only_here.unwrap_or_else(|| rustset::only_here(record));
     let rust = instance.game == Game::Rust;
     let doors = match instance.game {
@@ -143,7 +177,7 @@ fn want(instance: &Instance) -> Want {
             port: record.port,
             tcp: true,
         }],
-        // Yönetim portu (WebRCON) ve Rust+ burada yoktur, hiç açılmaz.
+        // Yönetim portu (WebRCON) burada yoktur, hiç açılmaz. Rust+ için bkz. [`want_plus`].
         Game::Rust => {
             let query = Access::read(instance.folder()).map(|access| access.query);
             let ports = [Some(record.port), query].into_iter().flatten();
@@ -152,6 +186,8 @@ fn want(instance: &Instance) -> Want {
     };
     Want {
         id: instance.id.clone(),
+        plus: false,
+        reached: None,
         on: record.gate,
         running,
         barred: (rust && only_here).then_some(
@@ -229,22 +265,29 @@ impl Gates {
         }
     }
 
-    fn reach(&self, want: &Want) -> Reach {
+    fn reach(&self, want: &Want, plus: Option<&Want>) -> Reach {
         let seen = self.seen();
-        let gate = if !want.on {
-            Gate::Shut
-        } else if let Some(reason) = want.barred {
-            refused(reason)
-        } else if !want.running {
-            Gate::Waiting
-        } else {
-            seen.gates.get(&want.id).cloned().unwrap_or(Gate::Opening)
+        let gate = |want: &Want| {
+            if !want.on {
+                Gate::Shut
+            } else if let Some(reason) = want.barred {
+                refused(reason)
+            } else if !want.running {
+                Gate::Waiting
+            } else {
+                (seen.gates.get(&want.key()).cloned()).unwrap_or(Gate::Opening)
+            }
         };
         Reach {
             home: seen.home.map(|address| address.to_string()),
             internet: seen.internet.map(|address| address.to_string()),
             port: want.port,
-            gate,
+            gate: gate(want),
+            companion: plus.map(|plus| Companion {
+                port: plus.port,
+                gate: gate(plus),
+                reached: plus.reached,
+            }),
         }
     }
 
@@ -519,16 +562,18 @@ impl Service {
             work.book = Some(book);
         }
         gates.look_around(work).await;
-        let wants: Vec<Want> = self.all().iter().map(|one| want(one)).collect();
+        let all = self.all();
+        let wants = all.iter().flat_map(|one| [Some(want(one)), want_plus(one)]);
+        let wants: Vec<Want> = wants.flatten().collect();
 
         // Önce kapanacaklar.
-        let stays = |id: &ServerId, held: &Held| {
-            let same = |want: &Want| want.id == *id && want.open() && want.doors == held.doors;
+        let stays = |key: &Key, held: &Held| {
+            let same = |want: &Want| want.key() == *key && want.open() && want.doors == held.doors;
             !leaving && wants.iter().any(same)
         };
-        let ended: Vec<ServerId> = (work.held.iter())
-            .filter(|(id, held)| !stays(id, held))
-            .map(|(id, _)| id.clone())
+        let ended: Vec<Key> = (work.held.iter())
+            .filter(|(key, held)| !stays(key, held))
+            .map(|(key, _)| key.clone())
             .collect();
         for id in ended {
             gates.seen().gates.remove(&id);
@@ -542,7 +587,7 @@ impl Service {
             return;
         }
         for id in std::mem::take(&mut gates.seen().again) {
-            if let Some(held) = work.held.get_mut(&id) {
+            for (_, held) in work.held.iter_mut().filter(|(key, _)| key.0 == id) {
                 held.next = Instant::now();
             }
         }
@@ -551,7 +596,7 @@ impl Service {
         for want in wants.iter().filter(|want| want.open()) {
             let due = work
                 .held
-                .get(&want.id)
+                .get(&want.key())
                 .is_none_or(|held| held.next <= Instant::now());
             if !due {
                 continue;
@@ -564,13 +609,20 @@ impl Service {
                 check
             };
             work.held.insert(
-                want.id.clone(),
+                want.key(),
                 Held {
                     doors: want.doors.clone(),
                     next: Instant::now() + next,
                 },
             );
-            gates.seen().gates.insert(want.id.clone(), gate);
+            let old = gates.seen().gates.insert(want.key(), gate.clone());
+            if want.plus
+                && gate == Gate::Open
+                && old != Some(Gate::Open)
+                && let Ok(instance) = self.instance(&want.id)
+            {
+                self.try_companion_again(&instance);
+            }
             self.tell_reach(work, &wants);
         }
     }
@@ -579,17 +631,19 @@ impl Service {
     fn tell_reach(&self, work: &mut Work, wants: &[Want]) {
         work.told
             .retain(|id, _| wants.iter().any(|want| want.id == *id));
-        for want in wants {
-            let reach = self.gates().reach(want);
+        for want in wants.iter().filter(|want| !want.plus) {
+            let plus = wants.iter().find(|plus| plus.plus && plus.id == want.id);
+            let reach = self.gates().reach(want, plus);
             let told = work.told.get(&want.id);
-            if told == Some(&reach) || told.is_none() && !want.on {
+            let quiet = !want.on && plus.is_none();
+            if told == Some(&reach) || told.is_none() && quiet {
                 continue;
             }
             self.publish(Event::Reach {
                 server: want.id.clone(),
                 reach: reach.clone(),
             });
-            if want.on {
+            if !quiet {
                 work.told.insert(want.id.clone(), reach);
             } else {
                 work.told.remove(&want.id);
@@ -623,7 +677,7 @@ impl Service {
                     }
                 }
                 Ok(Reply::Reach {
-                    reach: gates.reach(&want(&instance)),
+                    reach: gates.reach(&want(&instance), want_plus(&instance).as_ref()),
                 })
             }
             Ask::OpenGate { server, on } => {

@@ -533,6 +533,10 @@ fn the_real_server_keeps_its_settings() {
             events: Some(false),
             idle_kick_minutes: Some(0),
             max_team: Some(3),
+            logo_image: Some("https://ornek.com/logo.png".into()),
+            save_seconds: Some(300),
+            rust_plus: Some(false),
+            rust_plus_port: Some(28_100),
         };
         start(&service, &mut events, &id).await;
         println!("oyunun varsayılanları: {:?}", read(&service, &id).await);
