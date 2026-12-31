@@ -65,6 +65,8 @@ pub struct Tracker {
     /// SteamID64 → varlık kimliği.
     entities: HashMap<String, u64>,
     pub fps: Option<f32>,
+    /// Arayüz kapalıyken kare hızının sorulma aralığı.
+    pub slow_info: Duration,
     /// Dünyadaki varlık sayısı.
     pub entity_count: Option<u32>,
     /// Sunucunun sürümü, örneğin "2638".
@@ -89,7 +91,15 @@ impl Tracker {
                 true,
             ),
             (What::Monuments, GIVE_UP, !self.has_places),
-            (What::Info, INFO, watched || self.version.is_none()),
+            (
+                What::Info,
+                if watched || self.version.is_none() {
+                    INFO
+                } else {
+                    self.slow_info
+                },
+                true,
+            ),
             (What::Direct, PLAYERS, watched && anyone && direct),
             // Yeni giren hemen bulunsun.
             (

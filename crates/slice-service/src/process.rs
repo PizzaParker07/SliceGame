@@ -389,8 +389,7 @@ pub async fn supervise(
                 if let Some(meter) = &mut meter
                     && let Some(stats) = meter.read(watch.tracker.tps)
                 {
-                    instance.lock().tps = stats.tps;
-                    instance.send(Event::Stats { server: instance.id.clone(), stats });
+                    instance.measured(stats);
                 }
                 if !killed && deadline.is_some_and(|d| Instant::now() >= d) {
                     killed = true;
@@ -426,6 +425,7 @@ fn ask(tracker: &mut Tracker, instance: &Instance, stdin: &mpsc::Sender<String>,
     if !allowed {
         return;
     }
+    tracker.slow_tps = instance.slow_pace();
     for command in tracker.questions(Instant::now(), instance.watched(), instance.map_watched()) {
         let _ = stdin.try_send(command);
     }

@@ -182,6 +182,7 @@ pub struct Data {
     pub open_here: Option<bool>,
     /// Süren yeniden başlatma sayımı.
     pub count: crate::restart::Count,
+    pub gauge: crate::gauge::Gauge,
     /// Son okunan TPS; süreç yokken `None`.
     pub tps: Option<f32>,
     /// `server.properties` içindekinin son okunan hâli.
@@ -665,6 +666,7 @@ impl Service {
                 .into_iter()
                 .chain(work)
                 .chain(plugins)
+                .chain(data.gauge.active(&instance.id))
                 .collect::<Vec<_>>()
             })
             .collect()
@@ -897,10 +899,9 @@ impl Service {
             Ask::Deeds { server } => Ok(Reply::Deeds {
                 deeds: deeds::list(self.instance(&server)?.folder()),
             }),
-            Ask::Items { .. }
-            | Ask::Give { .. }
-            | Ask::StatsPast { .. }
-            | Ask::SetAlarms { .. } => Err("Bu özellik henüz hazır değil.".into()),
+            Ask::Items { .. } | Ask::Give { .. } => {
+                Err("Bu özellik henüz hazır değil.".into())
+            }
             Ask::ReadPlugin { server, path } => self.read_plugin(&server, path).await,
             Ask::AddPlugin {
                 server,
@@ -983,6 +984,8 @@ impl Service {
             Ask::Start { server } => self.start(&self.instance(&server)?),
             Ask::Stop { server } => self.stop(&self.instance(&server)?, false),
             Ask::Restart { server } => self.restart(&self.instance(&server)?),
+            Ask::StatsPast { server, hours } => self.stats_past(&server, hours).await,
+            Ask::SetAlarms { server, alarms } => self.set_alarms(&server, alarms),
             Ask::PlanRestarts { server, plan } => self.plan_restarts(&server, plan),
             Ask::RestartIn { server, minutes } => self.restart_in(&server, minutes),
             Ask::CancelRestart { server } => self.cancel_restart(&server),
@@ -1459,6 +1462,7 @@ impl Service {
         // Oyun dosyaları bıraktı: bekleyen eklenti değişiklikleri şimdi uygulanır.
         let settled = instance.clone();
         let _ = tokio::task::spawn_blocking(move || settle_changes(&settled)).await;
+        instance.stop_measuring();
         let again = {
             let mut data = instance.lock();
             data.input = None;
@@ -1739,6 +1743,7 @@ impl Data {
             steam: None,
             open_here: None,
             count: Default::default(),
+            gauge: Default::default(),
             invite_only: false,
             tps: None,
             restart: false,

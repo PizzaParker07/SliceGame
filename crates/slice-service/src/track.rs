@@ -108,6 +108,8 @@ pub struct Tracker {
     /// Biri `save-off` yazdı; büyük olasılıkla yedek alıyor.
     saving_off: bool,
     pub tps: Option<f32>,
+    /// Arayüz kapalıyken TPS'in sorulma aralığı; geçmiş ve uyarılar içindir.
+    pub slow_tps: Duration,
     /// Oyuncu listesi son `take_changed` çağrısından beri değişti.
     changed: bool,
 }
@@ -130,6 +132,7 @@ impl Tracker {
             // Olmayan komutu sorma: "Unknown command" yanıtı başka sorununkiyle karışabilir.
             has_tps: (old && matches!(software, Software::Vanilla | Software::Fabric))
                 .then_some(false),
+            slow_tps: Duration::from_secs(60),
             ..Self::default()
         }
     }
@@ -317,7 +320,8 @@ impl Tracker {
                 ask(What::Mode, name, get(" playerGameType"));
             }
         }
-        if watched && self.has_tps != Some(false) && due(self.asked_tps, TPS) {
+        let every = if watched { TPS } else { self.slow_tps };
+        if self.has_tps != Some(false) && due(self.asked_tps, every) {
             self.asked_tps = Some(now);
             ask(What::Tps, "", self.tps_command.unwrap_or("tps").into());
         }
@@ -753,9 +757,18 @@ mod tests {
     }
 
     #[test]
-    fn nobody_watching_means_no_questions() {
+    fn nobody_watching_means_only_a_rare_question() {
         let (mut t, now) = with_ali();
-        assert!(t.questions(now, false, false).is_empty());
+        t.slow_tps = Duration::from_secs(60);
+        // Geçmiş için yalnız hız, dakikada bir; oyuncular sorulmaz.
+        t.asked_tps = Some(now);
+        assert!(t.questions(now + TPS, false, false).is_empty());
+        let later = now + Duration::from_secs(60);
+        assert_eq!(t.questions(later, false, false), ["tps"]);
+        assert!(t.swallow("TPS from last 1m, 5m, 15m: *19.5, 19.9, 20.0", later));
+        assert_eq!(t.tps, Some(19.5));
+        let soon = later + Duration::from_secs(59);
+        assert!(t.questions(soon, false, false).is_empty());
     }
 
     #[test]

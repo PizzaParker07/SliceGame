@@ -620,3 +620,59 @@ fn the_real_server_restarts_as_planned() {
         stop(&service, &mut events, &id).await;
     });
 }
+
+/// Arayüz kapalıymış gibi: haber dinlenmeden ölçülmeli. İki buçuk dakika sürer.
+#[test]
+#[ignore = "gerçek sunucuyu açar"]
+fn the_real_server_is_measured_and_warns() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (service, mut events) = open();
+        let id = service.servers()[0].id.clone();
+        let set = |memory_above_mb| Ask::SetAlarms {
+            server: id.clone(),
+            alarms: Alarms {
+                memory_above_mb,
+                speed_below: Some(1000.0),
+                after_seconds: 5,
+            },
+        };
+        start(&service, &mut events, &id).await;
+        service.answer(set(Some(500))).await.unwrap();
+        drop(events);
+        tokio::time::sleep(Duration::from_secs(130)).await;
+        let past = Ask::StatsPast {
+            server: id.clone(),
+            hours: 1,
+        };
+        let Ok(Reply::StatsPast { points }) = service.answer(past).await else {
+            panic!("geçmiş yok");
+        };
+        println!("{points:#?}");
+        let mut events = service.events();
+        let on = |event: &Event| matches!(event, Event::Alarm { on: true, .. });
+        let alarms = service
+            .snapshot()
+            .into_iter()
+            .filter(on)
+            .collect::<Vec<_>>();
+        println!("{alarms:?}");
+        assert_eq!(alarms.len(), 2);
+        assert!(points.len() >= 2 && points.last().unwrap().fps.is_some());
+
+        service.answer(set(None)).await.unwrap();
+        let ended = async {
+            loop {
+                if let Ok(Event::Alarm {
+                    on: false, kind, ..
+                }) = events.recv().await
+                {
+                    return kind;
+                }
+            }
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+        assert_eq!(ended, Ok(AlarmKind::Memory));
+        stop(&service, &mut events, &id).await;
+    });
+}

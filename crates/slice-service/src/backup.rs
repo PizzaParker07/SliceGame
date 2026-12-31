@@ -22,7 +22,7 @@ const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Sunucu klasörünün kökünde yedeklenmeyenler: yeniden indirilen ya da üretilenler.
 /// Geri dönüşte eski klasörden yenisine geçerler.
-pub const REMADE: [&str; 15] = [
+pub const REMADE: [&str; 16] = [
     ".fabric",
     "libraries",
     "versions",
@@ -30,6 +30,7 @@ pub const REMADE: [&str; 15] = [
     "logs",
     "crash-reports",
     "slice-harita",
+    crate::past::FILE,
     ".console_history",
     // Rust: ortak oyun dosyalarına giden bağ.
     "Bundles",
