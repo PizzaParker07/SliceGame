@@ -456,7 +456,10 @@ impl Shell {
             self.selected = self.longest();
         }
         let picked = self.selected.filter(|i| !self.gone.contains(i));
-        let picked = picked.map(|i| self.people[i].name.clone());
+        // Rust oyuncusunu SteamID ayırır.
+        let picked = picked
+            .and_then(|i| self.player_id(i))
+            .map(SharedString::from);
         let looking = matches!(self.page, Page::Map | Page::Players);
         let shelf = self.page == Page::Backups;
         let plugins = self.page == Page::Plugins;
@@ -673,7 +676,8 @@ impl Shell {
                 }
             }
             News::Face(name, Some(face)) => {
-                if let Some(i) = self.people.iter().position(|p| p.name == name) {
+                let whose = |p: &Person| p.name == name || p.steam.as_deref() == Some(&*name);
+                if let Some(i) = self.people.iter().position(whose) {
                     let old = std::mem::replace(&mut self.art.faces[i], face);
                     live.tiles.discard(Some(old));
                 }
@@ -817,7 +821,8 @@ impl Shell {
             }
             (Reply::Players { players }, Some(Wait::Players)) => self.seat(players),
             (Reply::Inventory { items }, Some(Wait::Inventory(name))) => {
-                if let Some(person) = self.people.iter_mut().find(|p| p.name == name) {
+                let whose = |p: &&mut Person| p.name == name || p.steam.as_deref() == Some(&*name);
+                if let Some(person) = self.people.iter_mut().find(whose) {
                     fill_bags(person, items);
                 }
             }
@@ -1023,7 +1028,8 @@ impl Shell {
                 player,
                 items,
             } if mine(&server) => {
-                if let Some(person) = self.people.iter_mut().find(|p| p.name == player) {
+                let whose = |p: &&mut Person| p.name == player || p.steam.as_ref() == Some(&player);
+                if let Some(person) = self.people.iter_mut().find(whose) {
                     fill_bags(person, items);
                 }
             }
@@ -1200,6 +1206,8 @@ impl Shell {
         self.pulse = None;
         self.desk = None;
         self.carry = None;
+        self.aim = None;
+        self.vital = None;
         self.bodies.clear();
         self.follow = false;
         self.unread = 0;
@@ -1516,6 +1524,10 @@ impl Shell {
     fn seat(&mut self, players: Vec<Player>) {
         let (rust, now) = (self.on_rust(), Instant::now());
         let mut here = Vec::new();
+        let setting = self
+            .live
+            .as_ref()
+            .is_some_and(|l| crate::players::is_setting(&l.waits));
         for player in players {
             let i = self.find_player(&player, rust);
             here.push(i);
@@ -1529,7 +1541,13 @@ impl Shell {
             let full = if rust { 5.0 } else { 1.0 };
             person.hearts = player.health.map(|h| tenth(h / full));
             person.ping = player.ping;
-            person.food = player.food.map(|f| tenth(f as f32));
+            let meal = if rust { 25.0 } else { 1.0 };
+            person.food = player.food.map(|f| tenth(f as f32 / meal));
+            // Az önce değiştirilen değerin eskisi araya girmesin.
+            if !setting {
+                (person.health, person.kcal, person.water) =
+                    (player.health, player.food, player.water);
+            }
             person.level = player.level;
             person.progress = player.progress.unwrap_or(0.0);
             person.mode = player.mode.map(|m| match m {
@@ -1571,6 +1589,12 @@ impl Shell {
             let i = self.people.iter().position(free);
             i.unwrap_or_else(|| self.add_person(&player.name))
         });
+        if self.people[i].steam.is_none()
+            && let Some(live) = &self.live
+        {
+            // Steam'deki profil resmi.
+            live.link.face(id.clone().into());
+        }
         self.people[i].steam = Some(id.clone());
         self.people[i].name = player.name.clone().into();
         i
@@ -1647,6 +1671,12 @@ pub fn opening(room: Room, center: Spot) -> View {
 }
 
 fn fill_bags(person: &mut Person, items: Vec<Item>) {
+    person.searched = true;
+    if person.steam.is_some() {
+        let stack = |item: Item| (item.slot, Stack::from_id(&item.id, item.count));
+        person.pack = items.into_iter().map(stack).collect();
+        return;
+    }
     person.hotbar = Default::default();
     person.bag = vec![None; 27];
     person.armour = Default::default();

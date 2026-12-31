@@ -25,6 +25,7 @@ mod motion;
 mod pages;
 mod people;
 mod places;
+mod players;
 mod plugins;
 mod power;
 mod pulse;

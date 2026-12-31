@@ -118,7 +118,7 @@ impl Game {
                 one(&list)
             }
             "server.playerlistpos" => one(
-                "SteamID DisplayName POS ROT \n76561198000000001 Ali Veli (0.00, 60.00, -300.00) (0.00, 90.00, 0.00) \n",
+                "SteamID DisplayName POS ROT \n76561198000000001 Ali Veli (0.00, 60.00, -300.00) (1.00, 0.00, 0.00) \n",
             ),
             "status" => one(
                 "hostname: x\n\nid                name      ping connected addr owner violation \
@@ -293,6 +293,57 @@ impl Game {
     }
 }
 
+/// Oyunun içindeki uç gibi (`rustagent/`): tek oyuncunun çantasını tutar.
+fn live() {
+    use std::io::{BufRead, BufReader};
+    const ALI: &str = "76561198000000001";
+    let door = fs::read_to_string(std::env::var("SLICE_CANLI").unwrap()).unwrap();
+    let (port, secret) = door.trim().split_once('\n').unwrap();
+    let mut out = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    writeln!(out, "{secret}\nH\ttick\ttrue").unwrap();
+    let mut bag: BTreeMap<i32, String> = BTreeMap::from([(0, "rock 1".to_owned())]);
+    let mut picked = false;
+    let lines = BufReader::new(out.try_clone().unwrap()).lines();
+    for line in lines.map_while(Result::ok) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let mut done = "done";
+        match parts[..] {
+            ["W", "1"] => {
+                writeln!(out, "V\t{ALI}\t60.5\t250\t99\nP\t{ALI}\t5\t60\t-7\t90\nG").unwrap();
+            }
+            ["S", who] => picked = who == ALI,
+            ["I", _, ALI, slot, new, count, was, had] => {
+                let slot = slot.parse().unwrap();
+                let there = bag.get(&slot).cloned().unwrap_or(" 0".into());
+                if there != format!("{was} {had}") {
+                    done = "changed";
+                } else if new.is_empty() {
+                    bag.remove(&slot);
+                } else {
+                    bag.insert(slot, format!("{new} {count}"));
+                }
+            }
+            ["M", _, ALI, from, to] => {
+                let (from, to) = (from.parse().unwrap(), to.parse().unwrap());
+                let (one, other) = (bag.remove(&from), bag.remove(&to));
+                bag.extend(one.map(|item| (to, item)));
+                bag.extend(other.map(|item| (from, item)));
+            }
+            ["V", _, ALI, health, food, water] => {
+                writeln!(out, "V\t{ALI}\t{health}\t{food}\t{water}").unwrap();
+            }
+            _ => {}
+        }
+        if matches!(parts[0], "I" | "M" | "V") {
+            writeln!(out, "R\t{}\t{done}", parts[1]).unwrap();
+        }
+        if picked && parts[0] != "V" && parts[0] != "W" {
+            let items: String = bag.iter().map(|(k, v)| format!("{k} {v};")).collect();
+            writeln!(out, "E\t{ALI}\t{items}").unwrap();
+        }
+    }
+}
+
 /// Carbon gibi: açıp kapatınca bellektekini dosyaya yazar, dosyayı yalnız istenince okur.
 fn module(command: &str) -> String {
     static KEPT: Mutex<BTreeMap<String, serde_json::Value>> = Mutex::new(BTreeMap::new());
@@ -359,6 +410,9 @@ async fn game(args: Vec<String>) {
     let order = order.trim().to_owned();
     println!("[UnityMemory] motorun ayrıntısı");
     println!("Bootstrap Startup");
+    if order == "canli" {
+        std::thread::spawn(live);
+    }
     // Oyun açılırken yetkilileri dosyadan okur.
     if let Ok(staff) = fs::read_to_string("server/dunya/cfg/users.cfg") {
         fs::write("yetkili.txt", staff).unwrap();

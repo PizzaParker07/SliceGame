@@ -24,7 +24,7 @@ use crate::{
     flood::Skipped,
     process::{self, Input, Meter, Running},
     rcon::{self, Access, Link, Message, News},
-    rustdeath,
+    rustdeath, rustlive,
     rustmaps::data_folder,
     rustreport, rustset,
     rustthings::Things,
@@ -176,6 +176,7 @@ fn spawn(
     args: &[OsString],
     carbon: Launch,
     wine: Option<&Wine>,
+    door: Option<OsString>,
 ) -> Result<tokio::process::Child> {
     let program = steam::program(game);
     let (mut command, extra) = match wine {
@@ -194,6 +195,7 @@ fn spawn(
         .args(args)
         .args(extra)
         .envs(carbon.env)
+        .envs(door.map(|door| (rustlive::DOOR, door)))
         .current_dir(place)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -227,6 +229,7 @@ impl Service {
             Err(reason) => return State::Crashed { reason },
         };
         let end = supervise(instance, child, input, &access, self.config()).await;
+        instance.agent.end();
         instance.forget();
         self.rest_wine().await;
         if end.spoiled {
@@ -296,8 +299,10 @@ impl Service {
             wine.prepare(self.web(), &mut show).await?;
         }
         instance.show_step("Oyun dosyaları yükleniyor");
+        // Oyun `HarmonyMods`'u programının yanında arar; Oxide'da o, sunucunun kendi kopyasıdır.
         let program = carbon.game.clone().unwrap_or(game);
-        let child = spawn(&place, &program, &args, carbon, wine.as_ref())?;
+        let door = instance.attach_rust(&program, wine.as_ref()).await;
+        let child = spawn(&place, &program, &args, carbon, wine.as_ref(), door)?;
         // Kilit bırakılmadan: kapanan başka sunucu Wine'ı bunun altından kapatmasın.
         instance.remember(child.id());
         Ok((child, access))
@@ -857,6 +862,7 @@ impl Watch<'_> {
             }
         }
         self.tracker.slow_info = self.instance.slow_pace();
+        self.tracker.follow(&self.instance.agent, Instant::now());
         for what in (self.tracker).questions(Instant::now(), self.instance.watched()) {
             if let Some((id, _)) = ROUTINE.iter().find(|(_, own)| *own == what) {
                 link.ask(*id, what.command());

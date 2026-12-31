@@ -38,7 +38,7 @@ const LEFT_OUT: [&str; 11] = [
     "steamapps",
     "server",
     "cfg",
-    // Carbon'lu sunucu bunları oyunun yanına yazıyor.
+    // Canlı bağlantının ucu kopyaya ayrıca konur; öteki Carbon'un günlüğü.
     "HarmonyMods",
     "harmony_log.txt",
     // Windows sunucusunda Steam'in kendi dosyaları.
