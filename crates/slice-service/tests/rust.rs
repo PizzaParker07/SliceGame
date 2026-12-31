@@ -146,12 +146,12 @@ async fn sources() -> Sources {
             serde_json::json!({"name": name, "size": carbon.len(), "digest": digest,
                 "browser_download_url": format!("http://{host}/carbon/paket")})
         };
-        if path == "/esya/rifle.ak.png" {
-            let mut png = std::io::Cursor::new(Vec::new());
-            image::RgbaImage::from_pixel(512, 512, image::Rgba([9, 8, 7, 255]))
-                .write_to(&mut png, image::ImageFormat::Png)
+        if path == "/esya/rifle.ak.webp" {
+            let mut webp = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(128, 128, image::Rgba([9, 8, 7, 255]))
+                .write_to(&mut webp, image::ImageFormat::WebP)
                 .unwrap();
-            return std::future::ready(png.into_inner().into_response());
+            return std::future::ready(webp.into_inner().into_response());
         }
         let carbon = match path {
             "/carbon/surumler" => {

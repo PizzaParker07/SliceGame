@@ -9,18 +9,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+use image::ImageFormat;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 
 use crate::{Result, files, install::web_error, modrinth::body};
 
-/// En büyüğü Rust'ta: 4 MB'lık iki balkabağı.
+/// Bir resim için fazlasıyla yeter.
 const MOST: usize = 8 * 1024 * 1024;
-/// Rust'ın resimleri 512 piksel dolayında, birkaçı daha büyük.
+/// Kurulu Rust oyununun resimleri 512 piksel dolayında, birkaçı daha büyük.
 const WIDEST: u32 = 2048;
 /// Bulunamayan ad bu kadar süre yeniden sorulmaz.
 const FORGET: Duration = Duration::from_secs(24 * 3600);
+/// Rust'ın adresi bizimdir; yeni eklenen eşya bir gün beklemesin.
+const FORGET_RUST: Duration = Duration::from_secs(3600);
 /// Site yanıt vermiyorsa her simge için ayrı ayrı beklenmesin.
 const REST: Duration = Duration::from_secs(60);
 
@@ -37,7 +40,7 @@ struct Known {
 enum Site {
     /// Minecraft Item Gallery: sürüm sürüm.
     Gallery,
-    /// `<adres>/<kısa ad>.png`; büyük gelir, küçültülüp saklanır.
+    /// `<adres>/<kısa ad>.webp`; 128 piksel gelir, küçültülüp PNG olarak saklanır.
     Rust,
 }
 
@@ -76,8 +79,12 @@ impl Items {
     }
 
     /// Çözülebilen, makul boyutta bir resim; en çok [`crate::rusticons::SIDE`] piksel.
-    pub fn picture(png: &[u8]) -> Option<image::RgbaImage> {
-        let image = decode(png)?;
+    pub fn picture(bytes: &[u8]) -> Option<image::RgbaImage> {
+        let format = match bytes {
+            [b'R', b'I', b'F', b'F', ..] => ImageFormat::WebP,
+            _ => ImageFormat::Png,
+        };
+        let image = decode(bytes, format)?;
         let side = crate::rusticons::SIDE;
         let large = image.width() > side || image.height() > side;
         Some(if large {
@@ -136,7 +143,11 @@ impl Items {
         {
             let known = self.known();
             let recent = |at: Option<&Instant>, rest| at.is_some_and(|at| at.elapsed() < rest);
-            if recent(known.missing.get(name), FORGET) {
+            let forget = match self.site {
+                Site::Gallery => FORGET,
+                Site::Rust => FORGET_RUST,
+            };
+            if recent(known.missing.get(name), forget) {
                 return Ok(None);
             }
             if recent(known.down.as_ref(), REST) {
@@ -189,11 +200,11 @@ impl Items {
 
     async fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>> {
         if self.site == Site::Rust {
-            let png = self.get(format!("{}/{name}.png", self.base)).await?;
-            let small = png.and_then(|png| {
+            let webp = self.get(format!("{}/{name}.webp", self.base)).await?;
+            let small = webp.and_then(|webp| {
                 let mut out = std::io::Cursor::new(Vec::new());
-                let image = Self::picture(&png)?;
-                image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+                let image = Self::picture(&webp)?;
+                image.write_to(&mut out, ImageFormat::Png).ok()?;
                 Some(out.into_inner())
             });
             return Ok(small);
@@ -225,12 +236,12 @@ impl Items {
 
 /// Gerçekten çözülebilen, makul boyutta bir PNG mi?
 fn is_png(bytes: &[u8]) -> bool {
-    decode(bytes).is_some()
+    decode(bytes, ImageFormat::Png).is_some()
 }
 
-fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
+fn decode(bytes: &[u8], format: ImageFormat) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    reader.set_format(image::ImageFormat::Png);
+    reader.set_format(format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(WIDEST);
     limits.max_image_height = Some(WIDEST);
