@@ -61,7 +61,7 @@ final class Wire {
             // Servis kapandı; oyun etkilenmez.
         } finally {
             closed = true;
-            Hook.watch(false);
+            Hook.end();
             OUT.clear();
         }
     }

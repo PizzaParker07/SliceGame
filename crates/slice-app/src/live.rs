@@ -1341,7 +1341,13 @@ impl Shell {
         let person = person.map(|i| &self.people[i]);
         let mut names: Vec<SharedString> = person
             .into_iter()
-            .flat_map(|p| p.hotbar.iter().chain(&p.bag).chain(&p.armour))
+            .flat_map(|p| {
+                p.hotbar
+                    .iter()
+                    .chain(&p.bag)
+                    .chain(&p.armour)
+                    .chain([&p.left])
+            })
             .flatten()
             .map(|stack| stack.key.clone())
             .collect();

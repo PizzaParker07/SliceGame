@@ -28,6 +28,8 @@ public final class Hook {
     private static final Set<String> WALKING = new HashSet<>();
 
     private static volatile boolean watched;
+    /** Hat koptu ya da bir şey ters gitti. */
+    private static volatile boolean silent;
     private static volatile String selected;
     private static Set<Spot> spots = new LinkedHashSet<>();
     private static Constructor<?> pos;
@@ -40,6 +42,15 @@ public final class Hook {
         watched = on;
     }
 
+    static void end() {
+        silent = true;
+        watched = false;
+        selected = null;
+        synchronized (Hook.class) {
+            spots.clear();
+        }
+    }
+
     static void select(String player) {
         selected = player;
     }
@@ -50,7 +61,7 @@ public final class Hook {
 
     /** {@code LevelChunk.setBlockState}'in başı; blok birazdan değişecek. */
     public static void block(Object chunk, Object at) {
-        if (!watched) return;
+        if (silent) return;
         try {
             Spot spot = new Spot(chunk, number(at, "getX"), number(at, "getY"), number(at, "getZ"));
             if (pos == null) pos = blockPos(at);
@@ -66,22 +77,18 @@ public final class Hook {
     public static void tick(Object server) {
         try {
             ticks++;
-            if (watched) blocks();
-            else forget();
+            // Bloklar uygulama kapalıyken de söylenir: açılınca harita doğru olsun.
+            if (!silent) blocks();
+            if (!watched && !PLACES.isEmpty()) {
+                // Yeniden bakılınca herkesin yeri baştan söylensin.
+                PLACES.clear();
+                WALKING.clear();
+            }
             for (String[] move; (move = MOVES.poll()) != null; ) swap(server, move);
             if (watched && ticks % 2 == 0) people(server);
             if (ticks % 4 == 0) bag(server);
         } catch (Throwable e) {
             fail("tick", e);
-        }
-    }
-
-    /** Bakan yok; yeniden bakılınca herkesin yeri baştan söylensin. */
-    private static void forget() {
-        PLACES.clear();
-        WALKING.clear();
-        synchronized (Hook.class) {
-            spots.clear();
         }
     }
 
@@ -240,8 +247,7 @@ public final class Hook {
 
     /** Bir kez söylenir ve o kanca susar: aynı hata her tikte yinelenirdi. */
     private static void fail(String where, Throwable e) {
-        watched = false;
-        selected = null;
+        end();
         Wire.send("X\t" + where + "\t" + String.valueOf(e).replace('\n', ' ').replace('\t', ' '));
     }
 

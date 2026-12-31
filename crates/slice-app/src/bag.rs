@@ -13,7 +13,7 @@ use crate::{
     art::{Art, Picture, crisp, figure},
     data::{MODES, Person, Stack},
     icons::icon,
-    live::Wait,
+    live::{self, Wait},
     people::matching,
     shell::{Field, Shell},
     sound::{self, Sound, Taps},
@@ -178,8 +178,8 @@ impl Shell {
         let Some(live) = &self.live else { return };
         if !self.bodies.contains_key(&name) {
             live.link.skin(name.clone());
-            self.bodies
-                .insert(name, crisp(&front(&figure(i), false), 12));
+            let body = front(&figure(live::seed(&name)), false);
+            self.bodies.insert(name, crisp(&body, 12));
         }
     }
 
