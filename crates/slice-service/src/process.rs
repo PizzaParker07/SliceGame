@@ -455,7 +455,12 @@ fn ask(watch: &mut Watch<'_>, stdin: &mpsc::Sender<String>, open: bool) {
     let tracker = &mut watch.tracker;
     tracker.slow_tps = instance.slow_pace();
     watch.quiet.hear(tracker, now);
-    let quick = instance.near_watched() && !watch.quiet.is_busy() && tracker.quick_save_due(now);
+    tracker.follow(&instance.agent, now);
+    // Değişen bloklar canlı geliyorsa dünyayı sık kaydettirmeye gerek yok.
+    let quick = instance.near_watched()
+        && !instance.agent.tells_blocks()
+        && !watch.quiet.is_busy()
+        && tracker.quick_save_due(now);
     let quietly = quick && watch.quiet.start(instance, tracker, now);
     tracker.quick_save = quick && !quietly && saves_quietly(instance.folder(), tracker.names());
     for command in tracker.questions(now, instance.watched(), instance.map_watched()) {

@@ -943,6 +943,15 @@ impl Shell {
             {
                 live.boosts = Some(modules);
             }
+            Event::Inventory {
+                server,
+                player,
+                items,
+            } if mine(&server) => {
+                if let Some(person) = self.people.iter_mut().find(|p| p.name == player) {
+                    fill_bags(person, items);
+                }
+            }
             Event::Reach { server, reach } if mine(&server) => live.reach = Some(reach),
             Event::Alarm {
                 server,

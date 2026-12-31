@@ -66,6 +66,8 @@ Adlar ve aralıklar 26.3'ün kodundan okundu (`SlotRanges`).
 
 **Sürümler:** 1.17+ `item replace`, 1.13 – 1.16 `replaceitem`. 1.12.2 ve öncesinde açık hata döner: `replaceitem` 1.8'de var, ama o sürümler envanteri söylemez. Orada ne olduğu bilinmeden üstüne yazmak eşya kaybettirir.
 
+Taşıma, oyunun içindeki canlı bağlantı (`agent.rs`) kuruluysa önce onunla yapılır: iki yer tek seferde değişir, boş yer gerekmez. Aşağıdakiler bağlantı yokken ve koyarken geçerlidir.
+
 **Kayıp olmaması:**
 
 - Yer, işlemden hemen önce taze okunur; `was` tutmuyorsa dokunulmaz.

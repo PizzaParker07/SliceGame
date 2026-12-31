@@ -1418,6 +1418,13 @@ pub enum Event {
         server: ServerId,
         reach: Reach,
     },
+    /// Bakılan oyuncunun çantası değişti. Oyunla canlı bağlantı varken gelir; yoksa
+    /// [`Ask::Inventory`] ile sorulur.
+    Inventory {
+        server: ServerId,
+        player: String,
+        items: Vec<Item>,
+    },
     /// Yeri değişen oyuncular. Listede olmayan yerinde duruyordur.
     Moves {
         server: ServerId,

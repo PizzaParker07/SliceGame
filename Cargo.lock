@@ -5478,6 +5478,7 @@ dependencies = [
  "slice-proto",
  "slice-rustmap",
  "slice-seed",
+ "socket2",
  "sysinfo 0.40.5",
  "tar",
  "thread-priority",
