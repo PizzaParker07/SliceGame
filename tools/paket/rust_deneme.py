@@ -382,7 +382,12 @@ def main() -> None:
             assert offer["latest"], "Oxide'ın sürümü öğrenilemedi (ağ ya da GitHub sınırı)"
             try:
                 finish("install_framework", "plugin_work", framework="oxide", version=offer["latest"])
-            except AssertionError as error:
+            except (AssertionError, RuntimeError) as error:
+                if MAC and "şimdilik derlenmiyor" in str(error):
+                    print(f"  Mac'te kapalı, beklendiği gibi: {error}")
+                    assert not (folder / "oxide-oyun").exists()
+                    passed("Oxide'ın Mac'te kurulmaması")
+                    return
                 if "uymuyor" not in str(error):
                     raise
                 print(f"  ATLANDI: Oxide bugünkü oyuna henüz çıkmamış: {error}")
@@ -428,8 +433,41 @@ def main() -> None:
             until("stopped", 2 * 60)
             passed(now)
 
+        def carbon_plugin() -> None:
+            """Carbon eklentiyi gerçekten derleyip çalıştırıyor mu? Ayar dosyasını yalnız çalışan
+            eklenti yazar; burada önceden yoktur."""
+            nonlocal now
+            now = "Carbon eklentisi"
+            offer = next(f for f in talk.get("framework", server=server)["frameworks"] if f["kind"] == "carbon")
+            assert offer["latest"], "Carbon'un sürümü öğrenilemedi (ağ ya da GitHub sınırı)"
+            finish("install_framework", "plugin_work", framework="carbon", version=offer["latest"])
+            read = talk.get("read_plugin", server=server, path=str(PLUGIN))
+            finish("add_plugin", "plugin_work", path=str(PLUGIN), sha256=read["sha256"])
+            wrote = home / "servers" / server / "carbon/configs/SliceDeneme.json"
+            assert not wrote.exists(), "ayar dosyası eklenti çalışmadan vardı"
+            talk.get("start", server=server)
+            until("running", 8 * 60 * PATIENCE)
+            end, listed, state = time.time() + 120, "", None
+            while time.time() < end:
+                talk.get("console", server=server, line="c.plugins")
+                time.sleep(5)
+                lines = [line["text"] for line in talk.get("history", server=server, limit=5000)["lines"]]
+                listed = next((line for line in reversed(lines) if "Slice Deneme" in line or "SliceDeneme" in line), "")
+                found = talk.get("plugins", server=server)["plugins"]
+                state = next((p for p in found if p["file"].startswith("SliceDeneme")), None)
+                if listed and wrote.is_file():
+                    break
+            print("  c.plugins:", listed.strip()[:200], "| ayar dosyası:", wrote.is_file(), "| eklenti:", state)
+            assert wrote.is_file(), "eklenti çalışmadı: ayar dosyasını yazmadı"
+            assert listed, "c.plugins eklentiyi saymadı"
+            assert state and not state["trouble"], state
+            talk.get("stop", server=server)
+            until("stopped", 2 * 60)
+            passed(now)
+
         if short:
             ready_map()
+            carbon_plugin()
             oxide()
         if not short:
             now = "kapalıyken yedek"
